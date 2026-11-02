@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>分子 / 晶体 Web 查看器 · 总览与技术路线（v1.10.0）</title>
+<style>
+  :root{
+    --bg:#f6f8fc; --card:#ffffff; --ink:#16203a; --muted:#5b6c85; --line:#e2e8f2;
+    --accent:#2d6cdf; --accent2:#0a84ff; --ok:#1f9d55; --warn:#c8811a; --danger:#d0453b;
+    --v1:#2d6cdf; --v2:#7b52d8; --v3:#1f9d55; --v4:#d0453b;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+       line-height:1.7;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 28px 80px}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+
+  /* ---------- Hero ---------- */
+  .hero{background:linear-gradient(135deg,#1c2b4a 0%,#2d4a86 55%,#3b6bd6 100%);color:#fff;padding:52px 0 44px;margin-bottom:34px}
+  .hero .wrap{padding-bottom:0}
+  .hero h1{margin:0 0 10px;font-size:31px;letter-spacing:.3px}
+  .hero .sub{font-size:16px;opacity:.92;margin:0 0 20px;max-width:760px}
+  .badges{display:flex;flex-wrap:wrap;gap:9px;margin-bottom:22px}
+  .badge{background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.3);
+         padding:4px 11px;border-radius:20px;font-size:12.5px;white-space:nowrap}
+  .badge.hot{background:rgba(255,255,255,.9);color:#1c2b4a;font-weight:600}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:12px;max-width:900px}
+  .stat{background:rgba(255,255,255,.11);border:1px solid rgba(255,255,255,.22);border-radius:10px;padding:11px 13px}
+  .stat b{display:block;font-size:21px;line-height:1.25}
+  .stat span{font-size:11.5px;opacity:.85}
+
+  /* ---------- 目录 ---------- */
+  .toc{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin-bottom:34px}
+  .toc h4{margin:0 0 10px;font-size:13px;color:var(--muted);letter-spacing:1px;font-weight:700}
+  .toc ol{margin:0;padding-left:22px;columns:2;column-gap:32px}
+  .toc li{margin:3px 0;font-size:14px}
+
+  /* ---------- 章节 ---------- */
+  section{margin-bottom:46px}
+  h2{font-size:23px;margin:0 0 6px;padding-bottom:10px;border-bottom:2px solid var(--line);display:flex;align-items:baseline;gap:10px}
+  h2 .num{font-size:13px;color:#fff;background:var(--accent);border-radius:5px;padding:2px 8px;font-weight:700;position:relative;top:-2px}
+  h3{font-size:17px;margin:26px 0 10px;color:#1c2b4a}
+  h4{font-size:14.5px;margin:18px 0 8px;color:#2c3a55}
+  p{margin:9px 0}
+  .lead{color:var(--muted);font-size:15px;margin:8px 0 18px}
+  ul,ol{margin:8px 0;padding-left:22px}
+  li{margin:4px 0}
+  code{font-family:var(--mono);font-size:12.5px;background:#eef2f9;border:1px solid var(--line);
+       padding:1px 5px;border-radius:4px;color:#24406e}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin:14px 0}
+
+  /* ---------- 网格卡片 ---------- */
+  .grid{display:grid;gap:14px;margin:14px 0}
+  .g2{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+  .g3{grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+  .g4{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+  .tile{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:15px 17px}
+  .tile h5{margin:0 0 7px;font-size:14.5px;display:flex;align-items:center;gap:7px}
+  .tile p{margin:0;font-size:13px;color:var(--muted)}
+  .dot{width:9px;height:9px;border-radius:50%;flex:0 0 auto}
+
+  /* ---------- 表格 ---------- */
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:var(--card)}
+  th,td{border:1px solid var(--line);padding:8px 11px;text-align:left;vertical-align:top}
+  th{background:#eef2f9;font-weight:600;color:#1c2b4a}
+  td.mid{text-align:center}
+
+  /* ---------- 版本卡 ---------- */
+  .ver{border-radius:12px;background:var(--card);border:1px solid var(--line);
+       border-left:5px solid var(--vc);overflow:hidden;margin:18px 0}
+  .ver.v1{--vc:var(--v1)} .ver.v2{--vc:var(--v2)} .ver.v3{--vc:var(--v3)} .ver.v4{--vc:var(--v4)}
+  .ver .head{padding:14px 20px;background:linear-gradient(90deg,color-mix(in srgb,var(--vc) 9%,transparent),transparent);
+             display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
+  .ver .head .tag{font-size:12px;font-weight:700;color:#fff;background:var(--vc);padding:3px 9px;border-radius:5px}
+  .ver .head h3{margin:0;font-size:18px}
+  .ver .head .when{font-size:12.5px;color:var(--muted);margin-left:auto}
+  .ver .body{padding:6px 20px 20px}
+  .ver .body .blk{margin:16px 0 0}
+  .ver .body .blk > .lb{font-size:12px;font-weight:700;letter-spacing:.6px;color:var(--vc);
+                        text-transform:uppercase;margin-bottom:6px}
+  .ver ul{margin:0}
+  .ver li{font-size:13.5px;margin:5px 0}
+
+  .risk{border-left:3px solid var(--warn);background:#fffaf0;padding:10px 14px;margin:10px 0;font-size:13.5px;border-radius:0 8px 8px 0}
+  .risk b{color:var(--warn)}
+  .note{border-left:3px solid var(--accent);background:#f2f6fd;padding:10px 14px;margin:10px 0;font-size:13.5px;border-radius:0 8px 8px 0}
+
+  figure{margin:18px 0;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+  figure svg{display:block;width:100%;height:auto}
+  figcaption{font-size:12.5px;color:var(--muted);margin-top:10px;text-align:center}
+
+  footer{border-top:1px solid var(--line);padding-top:20px;color:var(--muted);font-size:13px}
+  .kv{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+  .kv span{background:#eef2f9;border:1px solid var(--line);border-radius:6px;padding:3px 9px;font-size:12.5px}
+  @media(max-width:720px){ .toc ol{columns:1} .hero h1{font-size:25px} }
+</style>
+</head>
+<body>
+
+<!-- ===================== HERO ===================== -->
+<div class="hero">
+  <div class="wrap">
+    <h1>分子 / 晶体 Web 查看器 · 总览与技术路线</h1>
+    <p class="sub">
+      一个在浏览器里完成「读结构 / 体数据 → 交互查看 → 出论文级高清图」的零安装工具。
+      本白皮书说明它<b>现在能做什么</b>、<b>技术上是怎么做到的</b>，以及
+      <b>v2 编辑器 / v3 计算软件适配器 / v4 对话式 agent</b> 三个后续大版本的规划。
+    </p>
+    <div class="badges">
+      <span class="badge hot">v1.10.0 · 首个发行版</span>
+      <span class="badge">2026-10-27</span>
+      <span class="badge">three.js 0.169</span>
+      <span class="badge">WebGL2</span>
+      <span class="badge">无构建 · 原生 ESM</span>
+      <span class="badge">完全离线</span>
+      <span class="badge">零第三方运行时依赖</span>
+    </div>
+    <div class="stats">
+      <div class="stat"><b>43</b><span>源码模块</span></div>
+      <div class="stat"><b>8 182</b><span>代码行</span></div>
+      <div class="stat"><b>9</b><span>类输入格式</span></div>
+      <div class="stat"><b>118</b><span>元素</span></div>
+      <div class="stat"><b>4</b><span>出图格式</span></div>
+      <div class="stat"><b>153</b><span>离线自检项</span></div>
+      <div class="stat"><b>49</b><span>端到端回归项</span></div>
+    </div>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <div class="toc">
+    <h4>目录</h4>
+    <ol>
+      <li><a href="#pos">定位：为什么是「查看器」先行</a></li>
+      <li><a href="#feat">当前能力全景（v1）</a></li>
+      <li><a href="#arch">技术路线与架构</a></li>
+      <li><a href="#tech">关键技术详解</a></li>
+      <li><a href="#road">未来大版本规划（v2 / v3 / v4）</a></li>
+      <li><a href="#risk">跨版本的主要挑战与取舍</a></li>
+      <li><a href="#princ">贯穿始终的技术原则</a></li>
+    </ol>
+  </div>
+
+<!-- ===================== 1 定位 ===================== -->
+<section id="pos">
+  <h2><span class="num">1</span>定位：为什么是「查看器」先行</h2>
+  <p class="lead">
+    面向钠电电解液溶剂化团簇这类体系的 DFT 后处理：读 Gaussian / Multiwfn 的 cube、VASP 的 CHGCAR，
+    在浏览器内实时抽等值面（MO 相位面、ESP 面），并把结果出成可直接放进论文的图。
+  </p>
+
+  <figure>
+    <svg viewBox="0 0 900 190" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,sans-serif">
+      <defs>
+        <marker id="ar" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto">
+          <path d="M0,0 L8,3 L0,6 z" fill="#8fa2bd"/>
+        </marker>
+      </defs>
+      <!-- 版本节点 -->
+      <g>
+        <rect x="20" y="70" width="180" height="66" rx="10" fill="#e8f0fd" stroke="#2d6cdf" stroke-width="2"/>
+        <text x="110" y="94" text-anchor="middle" font-size="14" font-weight="700" fill="#2d6cdf">v1 · 查看与渲染器</text>
+        <text x="110" y="114" text-anchor="middle" font-size="11.5" fill="#456">读 · 看 · 出图（已发行）</text>
+        <text x="110" y="130" text-anchor="middle" font-size="10.5" fill="#1f9d55" font-weight="700">✓ v1.10.0</text>
+      </g>
+      <line x1="205" y1="103" x2="238" y2="103" stroke="#8fa2bd" stroke-width="2" marker-end="url(#ar)"/>
+
+      <g>
+        <rect x="243" y="70" width="180" height="66" rx="10" fill="#f1ecfd" stroke="#7b52d8" stroke-width="2"/>
+        <text x="333" y="94" text-anchor="middle" font-size="14" font-weight="700" fill="#7b52d8">v2 · 编辑器</text>
+        <text x="333" y="114" text-anchor="middle" font-size="11.5" fill="#456">改结构：增删原子 / 改键</text>
+        <text x="333" y="130" text-anchor="middle" font-size="10.5" fill="#5b6c85">数据模型升级</text>
+      </g>
+      <line x1="428" y1="103" x2="461" y2="103" stroke="#8fa2bd" stroke-width="2" marker-end="url(#ar)"/>
+
+      <g>
+        <rect x="466" y="70" width="200" height="66" rx="10" fill="#e7f6ee" stroke="#1f9d55" stroke-width="2"/>
+        <text x="566" y="94" text-anchor="middle" font-size="14" font-weight="700" fill="#1f9d55">v3 · 计算软件适配器</text>
+        <text x="566" y="114" text-anchor="middle" font-size="11.5" fill="#456">生成输入 + 解析输出</text>
+        <text x="566" y="130" text-anchor="middle" font-size="10.5" fill="#5b6c85">Gaussian / ORCA / VASP / CP2K</text>
+      </g>
+      <line x1="671" y1="103" x2="704" y2="103" stroke="#8fa2bd" stroke-width="2" marker-end="url(#ar)"/>
+
+      <g>
+        <rect x="709" y="70" width="170" height="66" rx="10" fill="#fdeceb" stroke="#d0453b" stroke-width="2"/>
+        <text x="794" y="94" text-anchor="middle" font-size="14" font-weight="700" fill="#d0453b">v4 · 对话式 agent</text>
+        <text x="794" y="114" text-anchor="middle" font-size="11.5" fill="#456">自然语言问 / 下指令</text>
+        <text x="794" y="130" text-anchor="middle" font-size="10.5" fill="#5b6c85">工具调用白名单</text>
+      </g>
+
+      <text x="110" y="168" text-anchor="middle" font-size="11" fill="#5b6c85">只出不进 · 数据模型稳定</text>
+      <text x="333" y="168" text-anchor="middle" font-size="11" fill="#5b6c85">atoms → 可编辑结构（破坏性）</text>
+      <text x="566" y="168" text-anchor="middle" font-size="11" fill="#5b6c85">依赖 v1/v2 的稳定结构</text>
+      <text x="794" y="168" text-anchor="middle" font-size="11" fill="#5b6c85">需要前三者有动作可调</text>
+    </svg>
+    <figcaption>图 1 · 四个大版本的定位与依赖顺序</figcaption>
+  </figure>
+
+  <div class="note">
+    <b>为什么顺序不能颠倒：</b>v1 只「读和画」，数据模型是稳定的 <code>cube 记录 + atoms 数组</code>；
+    v2 要把 <code>atoms</code> 换成「可编辑结构」，是<b>破坏性升级</b>，必须单独一个大版本；
+    v3 是「与外部程序对话」的 I/O 层，依赖稳定的结构；
+    v4 需要前三者都已有<b>白名单动作</b>可供调用。所以 v1 先做成「只出不进」的查看器。
+  </div>
+</section>
+
+<!-- ===================== 2 当前能力 ===================== -->
+<section id="feat">
+  <h2><span class="num">2</span>当前能力全景（v1.10.0）</h2>
+
+  <h3>2.1 读入</h3>
+  <div class="grid g3">
+    <div class="tile"><h5><span class="dot" style="background:#2d6cdf"></span>体数据</h5>
+      <p><code>.cub</code> <code>.cube</code>（Gaussian / Multiwfn / cubegen）、
+      <code>CHGCAR</code> <code>LOCPOT</code> <code>PARCHG</code>（VASP）。自带原子坐标，可抽等值面。</p></div>
+    <div class="tile"><h5><span class="dot" style="background:#1f9d55"></span>结构</h5>
+      <p><code>POSCAR/CONTCAR</code>、<code>.xyz</code>、<code>.pdb</code>、<code>.mol2</code>、
+      <code>.mol</code>(V2000/V3000)、<code>.cif</code>、<code>.crd</code>。只看结构、不能抽面。</p></div>
+    <div class="tile"><h5><span class="dot" style="background:#c8811a"></span>背景图</h5>
+      <p><code>.png</code> <code>.jpg</code> <code>.webp</code> <code>.bmp</code> <code>.gif</code>，拖进来即当背景。</p></div>
+  </div>
+  <p><b>识别策略</b>：扩展名优先 + 内容嗅探兜底；大网格（任一维 &gt; 160）自动块平均降采样。</p>
+  <div class="note">
+    所有格式<b>按官方定义解析</b>：POSCAR 三种缩放因子写法 / <code>Selective dynamics</code> / Cartesian 也乘 s、
+    MDL V3000、CHARMM CRD 多行 <code>*</code> 标题与 <code>EXT</code>、CIF「loop 体换行无意义」、cube 负格点数表示 Å、PDB altLoc 过滤。
+    <b>CIF 会应用空间群对称操作</b>展开成完整晶胞（特殊位置自动去重）。
+    文件不规范时（如 Multiwfn 转置写法 POSCAR）会兜底修正<b>并给出警告</b>，绝不静默改写几何。
+  </div>
+
+  <h3>2.2 看什么</h3>
+  <div class="grid g2">
+    <div class="tile"><h5><span class="dot" style="background:#2d6cdf"></span>分子与材质</h5>
+      <p>球棍 / 空间填充(CPK) / 棍式 / 线式四种模式，5 种原子质感；118 种元素两套配色
+      （<b>VMD Name</b> 碳=青，默认，历史出图不变；<b>CPK / Jmol</b> 碳=灰，与 PyMOL/Chimera 一致）。</p></div>
+    <div class="tile"><h5><span class="dot" style="background:#7b52d8"></span>等值面</h5>
+      <p>marching cubes 实时三角化；MO 双相位、ESP（按密度面 + ESP 数据着色）一键预设；
+      色标 6 种（BWR / RWB / 冷暖 / 彩虹 / 灰阶 / 蓝红），值域可自动取 p25–p75 或手调。</p></div>
+    <div class="tile"><h5><span class="dot" style="background:#1f9d55"></span>周期与盒子</h5>
+      <p>按<b>完整晶胞向量</b>复制原子（含跨边界成键），每轴独立设镜像数；晶胞盒子只画单元晶胞，三条棱按轴三色标注。
+      载入带晶胞结构自动开盒子。</p></div>
+    <div class="tile"><h5><span class="dot" style="background:#c8811a"></span>视图与导航器</h5>
+      <p>正交 / 透视双相机、4 个视角预设、留白可调、背景纯色/渐变/图片。
+      <b>Z 轴朝上</b>（晶体学惯例，与 VESTA / OVITO / Blender 一致）；
+      左下角 Blender 风格导航器可直接拖动旋转、点轴球对齐（出图时不画）。</p></div>
+    <div class="tile"><h5><span class="dot" style="background:#d0453b"></span>多子窗口与分屏</h5>
+      <p>页面内「子窗口」（不是浏览器弹窗，不被拦截）+ 标签栏（✖ 关闭）；
+      单窗 / 横屏 / 竖屏 / 网格下拉；「联动」勾选按钮点亮后所有子窗口一起转/平移/缩放。</p></div>
+    <div class="tile"><h5><span class="dot" style="background:#0a84ff"></span>成键与化学式</h5>
+      <p>默认 <code>0.35 Å &lt; d &lt; 1.15×(共价半径和)</code> 且排除碱/碱土金属（Na⁺…O 不画棍），面板可调比例；
+      状态栏按 Hill 式显示组成与相对分子质量。</p></div>
+  </div>
+
+  <h3>2.3 出什么</h3>
+  <table>
+    <thead><tr><th style="width:22%">能力</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>图片出图</td><td>800–4000 px；<b>PNG / JPEG / BMP / TIFF</b> 四种（BMP、TIFF 为<b>零依赖手写编码器</b>）；JPEG 带质量滑块；可选<b>透明背景</b>直接叠进 PPT / Illustrator。</td></tr>
+      <tr><td>分屏三选项</td><td><b>当前子窗口</b> / <b>逐个</b>（各导出一张，文件名带 <code>_pNofM</code>）/ <b>拼成一张</b>（保持窗口宽高比，与屏幕所见一致）。</td></tr>
+      <tr><td>结构导出</td><td>右键 → 导出 → 结构（当前内置 XYZ，新增格式走 <code>registerWriter</code>，界面自动出现）。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ===================== 3 架构 ===================== -->
+<section id="arch">
+  <h2><span class="num">3</span>技术路线与架构</h2>
+  <p class="lead">三条硬性路线选择决定了整个项目的形态：<b>无构建</b>、<b>离线优先</b>、<b>单向分层</b>。</p>
+
+  <h3>3.1 技术路线选择</h3>
+  <table>
+    <thead><tr><th style="width:20%">决策</th><th style="width:34%">做法</th><th>换来什么 / 代价</th></tr></thead>
+    <tbody>
+      <tr><td><b>无构建</b></td><td>原生 ES Modules + <code>importmap</code>，<code>src/</code> 直接跑</td>
+          <td>改完刷新即生效、无工具链腐化；代价是没有 tree-shaking，<code>lib/</code> 全量 vendored 约 1.4 MB。</td></tr>
+      <tr><td><b>离线优先</b></td><td><code>lib/</code> vendored three + lil-gui；只有 HEAD 探测失败才回退 CDN</td>
+          <td>内网 / 涉密机可用；代价是仓库里带第三方大文件。</td></tr>
+      <tr><td><b>零依赖运行时</b></td><td>BMP / TIFF 编码器手写；启动脚本只用系统自带 PowerShell</td>
+          <td>不需要 npm / Python / Anaconda；代价是要自己保证字节格式正确（TIFF 的 IFD 就踩过坑）。</td></tr>
+      <tr><td><b>浏览器内计算</b></td><td>marching cubes 在前端跑</td>
+          <td>等值面值可实时拖动；代价是大网格要降采样。</td></tr>
+    </tbody>
+  </table>
+
+  <h3>3.2 分层与依赖方向（单向向下）</h3>
+  <figure>
+    <svg viewBox="0 0 900 300" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,sans-serif">
+      <defs>
+        <marker id="ar2" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto">
+          <path d="M0,0 L8,3 L0,6 z" fill="#7d8ca6"/>
+        </marker>
+      </defs>
+      <text x="450" y="24" text-anchor="middle" font-size="13" font-weight="700" fill="#16203a">main.js（只做装配，不含业务）</text>
+
+      <rect x="330" y="40" width="240" height="34" rx="7" fill="#1c2b4a"/>
+      <text x="450" y="61" text-anchor="middle" font-size="12.5" fill="#fff">src/main.js · bootstrap + URL 钩子 + __viewer</text>
+
+      <!-- 三个上层 -->
+      <rect x="60" y="108" width="220" height="52" rx="8" fill="#e8f0fd" stroke="#2d6cdf" stroke-width="1.6"/>
+      <text x="170" y="128" text-anchor="middle" font-size="13" font-weight="700" fill="#2d6cdf">app/</text>
+      <text x="170" y="147" text-anchor="middle" font-size="11" fill="#456">状态 · 数据 · 业务动作</text>
+
+      <rect x="340" y="108" width="220" height="52" rx="8" fill="#f1ecfd" stroke="#7b52d8" stroke-width="1.6"/>
+      <text x="450" y="128" text-anchor="middle" font-size="13" font-weight="700" fill="#7b52d8">view/</text>
+      <text x="450" y="147" text-anchor="middle" font-size="11" fill="#456">three.js 场景</text>
+
+      <rect x="620" y="108" width="220" height="52" rx="8" fill="#e7f6ee" stroke="#1f9d55" stroke-width="1.6"/>
+      <text x="730" y="128" text-anchor="middle" font-size="13" font-weight="700" fill="#1f9d55">ui/</text>
+      <text x="730" y="147" text-anchor="middle" font-size="11" fill="#456">lil-gui 面板（叶子层）</text>
+
+      <!-- 下层 -->
+      <rect x="200" y="196" width="220" height="52" rx="8" fill="#fdf3e6" stroke="#c8811a" stroke-width="1.6"/>
+      <text x="310" y="216" text-anchor="middle" font-size="13" font-weight="700" fill="#c8811a">io/</text>
+      <text x="310" y="235" text-anchor="middle" font-size="11" fill="#456">读写文件 · 格式注册表</text>
+
+      <rect x="480" y="196" width="220" height="52" rx="8" fill="#fdeceb" stroke="#d0453b" stroke-width="1.6"/>
+      <text x="590" y="216" text-anchor="middle" font-size="13" font-weight="700" fill="#d0453b">geom/</text>
+      <text x="590" y="235" text-anchor="middle" font-size="11" fill="#456">纯算法（MC / 晶格 / 成键）</text>
+
+      <!-- 箭头 -->
+      <line x1="450" y1="76" x2="170" y2="106" stroke="#7d8ca6" stroke-width="1.6" marker-end="url(#ar2)"/>
+      <line x1="450" y1="76" x2="450" y2="106" stroke="#7d8ca6" stroke-width="1.6" marker-end="url(#ar2)"/>
+      <line x1="450" y1="76" x2="730" y2="106" stroke="#7d8ca6" stroke-width="1.6" marker-end="url(#ar2)"/>
+
+      <line x1="170" y1="162" x2="300" y2="194" stroke="#7d8ca6" stroke-width="1.6" marker-end="url(#ar2)"/>
+      <line x1="450" y1="162" x2="580" y2="194" stroke="#7d8ca6" stroke-width="1.6" marker-end="url(#ar2)"/>
+      <line x1="620" y1="140" x2="500" y2="196" stroke="#7d8ca6" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#ar2)"/>
+
+      <!-- hooks -->
+      <path d="M170 140 C 120 260, 700 270, 730 160" fill="none" stroke="#7b52d8" stroke-width="1.6" stroke-dasharray="5 4"/>
+      <text x="450" y="278" text-anchor="middle" font-size="11.5" fill="#7b52d8">
+        app → ui 的反向通知一律走 hooks（默认空函数）：避免 app ⇄ ui 循环依赖
+      </text>
+      <text x="450" y="292" text-anchor="middle" font-size="11" fill="#5b6c85">
+        ui/ 是叶子层，只有它可以同时知道业务与视图；app/ 绝不 import ui/
+      </text>
+    </svg>
+    <figcaption>图 2 · 分层依赖方向（虚线为 hooks 解耦的反向通知）</figcaption>
+  </figure>
+
+  <h3>3.3 数据流水线：从文件到像素</h3>
+  <figure>
+    <svg viewBox="0 0 900 250" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,sans-serif">
+      <defs>
+        <marker id="ar3" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto">
+          <path d="M0,0 L8,3 L0,6 z" fill="#7d8ca6"/>
+        </marker>
+      </defs>
+      <g font-size="11.5" fill="#16203a">
+        <rect x="16" y="26" width="118" height="40" rx="7" fill="#eef2f9" stroke="#c8d4e6"/>
+        <text x="75" y="44" text-anchor="middle" font-weight="700">文件 / 拖放</text>
+        <text x="75" y="58" text-anchor="middle" fill="#5b6c85">File 对象</text>
+
+        <rect x="150" y="26" width="128" height="40" rx="7" fill="#eef2f9" stroke="#c8d4e6"/>
+        <text x="214" y="44" text-anchor="middle" font-weight="700">嗅探 + 解析</text>
+        <text x="214" y="58" text-anchor="middle" fill="#5b6c85">io/ · 按官方定义</text>
+
+        <rect x="294" y="26" width="122" height="40" rx="7" fill="#e8f0fd" stroke="#2d6cdf">
+        </rect>
+        <text x="355" y="44" text-anchor="middle" font-weight="700" fill="#2d6cdf">cube 记录</text>
+        <text x="355" y="58" text-anchor="middle" fill="#456">store.cubes</text>
+
+        <line x1="138" y1="46" x2="148" y2="46" stroke="#7d8ca6" marker-end="url(#ar3)"/>
+        <line x1="282" y1="46" x2="292" y2="46" stroke="#7d8ca6" marker-end="url(#ar3)"/>
+      </g>
+
+      <!-- 分叉 -->
+      <path d="M355 70 L355 92" stroke="#7d8ca6" stroke-width="1.6"/>
+      <path d="M230 92 L480 92" stroke="#7d8ca6" stroke-width="1.6"/>
+      <path d="M230 92 L230 108" stroke="#7d8ca6" stroke-width="1.6" marker-end="url(#ar3)"/>
+      <path d="M480 92 L480 108" stroke="#7d8ca6" stroke-width="1.6" marker-end="url(#ar3)"/>
+
+      <g font-size="11.5">
+        <rect x="128" y="110" width="204" height="40" rx="7" fill="#e7f6ee" stroke="#1f9d55"/>
+        <text x="230" y="128" text-anchor="middle" font-weight="700" fill="#1f9d55">结构分支</text>
+        <text x="230" y="142" text-anchor="middle" fill="#456">detectBonds → 球/棍/线几何</text>
+
+        <rect x="378" y="110" width="204" height="40" rx="7" fill="#f1ecfd" stroke="#7b52d8"/>
+        <text x="480" y="128" text-anchor="middle" font-weight="700" fill="#7b52d8">体数据分支</text>
+        <text x="480" y="142" text-anchor="middle" fill="#456">marching cubes → 等值面</text>
+      </g>
+
+      <path d="M230 152 L230 168 L355 168 L355 182" stroke="#7d8ca6" stroke-width="1.6" marker-end="url(#ar3)"/>
+      <path d="M480 152 L480 168 L355 168" stroke="#7d8ca6" stroke-width="1.6"/>
+
+      <rect x="256" y="184" width="198" height="40" rx="7" fill="#fdf3e6" stroke="#c8811a"/>
+      <text x="355" y="202" text-anchor="middle" font-size="11.5" font-weight="700" fill="#c8811a">pane.group（场景）</text>
+      <text x="355" y="216" text-anchor="middle" font-size="11" fill="#456">周期镜像 · 晶胞盒子 · 材质</text>
+
+      <path d="M355 226 L355 238" stroke="#7d8ca6" stroke-width="1.6" marker-end="url(#ar3)"/>
+      <rect x="150" y="240" width="410" height="0" fill="none"/>
+
+      <!-- 右侧渲染 -->
+      <g font-size="11.5">
+        <rect x="612" y="110" width="256" height="40" rx="7" fill="#e8f0fd" stroke="#2d6cdf"/>
+        <text x="740" y="128" text-anchor="middle" font-weight="700" fill="#2d6cdf">逐子窗口渲染</text>
+        <text x="740" y="142" text-anchor="middle" fill="#456">scissor 视口 + 各自相机</text>
+
+        <rect x="612" y="184" width="124" height="40" rx="7" fill="#eef2f9" stroke="#c8d4e6"/>
+        <text x="674" y="202" text-anchor="middle" font-weight="700">实时预览</text>
+        <text x="674" y="216" text-anchor="middle" fill="#5b6c85">渲染循环</text>
+
+        <rect x="744" y="184" width="124" height="40" rx="7" fill="#fdeceb" stroke="#d0453b"/>
+        <text x="806" y="202" text-anchor="middle" font-weight="700" fill="#d0453b">出图</text>
+        <text x="806" y="216" text-anchor="middle" fill="#5b6c85">PNG/JPEG/BMP/TIFF</text>
+      </g>
+      <path d="M582 204 L610 204" stroke="#7d8ca6" stroke-width="1.6" marker-end="url(#ar3)"/>
+      <path d="M740 152 L740 182" stroke="#7d8ca6" stroke-width="1.6"/>
+      <path d="M674 182 L674 206" stroke="#7d8ca6" stroke-width="1.6"/>
+      <path d="M806 182 L806 206" stroke="#7d8ca6" stroke-width="1.6"/>
+      <path d="M674 204 L740 204 M740 204 L806 204" stroke="#7d8ca6" stroke-width="1.6"/>
+    </svg>
+    <figcaption>图 3 · 从文件到像素的流水线；体数据分支可实时响应等值面值拖动</figcaption>
+  </figure>
+
+  <h3>3.4 多子窗口：同一页面内的多视口</h3>
+  <p>
+    不弹浏览器新窗口（会被安全策略拦），改成页面内「子窗口」：每个 pane 自带一组相机、一个 OrbitControls、一个 <code>THREE.Group</code>。
+    渲染时用 scissor 把画布切成若干块，每块只让对应 pane 的 group 可见并画它自己的相机。
+  </p>
+  <figure>
+    <svg viewBox="0 0 900 190" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,sans-serif">
+      <rect x="40" y="24" width="380" height="140" rx="8" fill="#f6f8fc" stroke="#c8d4e6"/>
+      <text x="230" y="18" text-anchor="middle" font-size="12" font-weight="700" fill="#16203a">横屏（lr）：n 个一排</text>
+      <g>
+        <rect x="56" y="40" width="112" height="108" rx="5" fill="#e8f0fd" stroke="#2d6cdf"/>
+        <text x="112" y="98" text-anchor="middle" font-size="12" fill="#2d6cdf">pane 1</text>
+        <rect x="176" y="40" width="112" height="108" rx="5" fill="#f1ecfd" stroke="#7b52d8"/>
+        <text x="232" y="98" text-anchor="middle" font-size="12" fill="#7b52d8">pane 2</text>
+        <rect x="296" y="40" width="112" height="108" rx="5" fill="#e7f6ee" stroke="#1f9d55"/>
+        <text x="352" y="98" text-anchor="middle" font-size="12" fill="#1f9d55">pane 3</text>
+      </g>
+      <rect x="480" y="24" width="380" height="140" rx="8" fill="#f6f8fc" stroke="#c8d4e6"/>
+      <text x="670" y="18" text-anchor="middle" font-size="12" font-weight="700" fill="#16203a">网格（grid）</text>
+      <g>
+        <rect x="500" y="40" width="160" height="48" rx="5" fill="#e8f0fd" stroke="#2d6cdf"/>
+        <text x="580" y="69" text-anchor="middle" font-size="12" fill="#2d6cdf">pane 1</text>
+        <rect x="672" y="40" width="160" height="48" rx="5" fill="#f1ecfd" stroke="#7b52d8"/>
+        <text x="752" y="69" text-anchor="middle" font-size="12" fill="#7b52d8">pane 2</text>
+        <rect x="500" y="100" width="160" height="48" rx="5" fill="#e7f6ee" stroke="#1f9d55"/>
+        <text x="580" y="129" text-anchor="middle" font-size="12" fill="#1f9d55">pane 3</text>
+        <rect x="672" y="100" width="160" height="48" rx="5" fill="#fdf3e6" stroke="#c8811a" stroke-dasharray="5 4"/>
+        <text x="752" y="129" text-anchor="middle" font-size="12" fill="#c8811a">（空）</text>
+      </g>
+      <text x="450" y="180" text-anchor="middle" font-size="11.5" fill="#5b6c85">
+        每块按自己的宽高比写投影矩阵（syncAspects + updateFrustum 必须成对调用），否则画面会被拉伸
+      </text>
+    </svg>
+    <figcaption>图 4 · 分屏布局与逐块视锥；空格子由整块 clear 兜底，不会残留上一帧</figcaption>
+  </figure>
+</section>
+
+<!-- ===================== 4 关键技术 ===================== -->
+<section id="tech">
+  <h2><span class="num">4</span>关键技术详解</h2>
+
+  <div class="grid g2">
+    <div class="card">
+      <h4>① Marching cubes 实时等值面</h4>
+      <p>在浏览器内做 MC 三角化，所以<b>等值面值可以用滑块实时拖</b>，不必反复回服务器算。
+      大网格（任一维 &gt; 160）先块平均降采样；<code>geom/</code> 全是纯函数，便于单测、也便于将来搬进 Web Worker。</p>
+      <p class="kv"><span>geom/marching_cubes.js</span><span>geom/iso_builder.js</span></p>
+    </div>
+
+    <div class="card">
+      <h4>② 周期性显示：两步走</h4>
+      <p>平移向量必须取<b>完整晶胞向量</b> <code>Cᵢ = dims[i]·axes[i]</code>（Å）——<code>axes[i]</code> 只是相邻格点步长（约 0.1 Å），
+      直接用它会让镜像与本体重合并产生几百条伪键。</p>
+      <p>等值面跨边界要<b>两步</b>：两端各补 1 层幽灵层 → 再按<b>分数坐标</b>裁剪。
+      着色采样必须开 wrap 模式按周期回绕，否则边界会出现颜色断层。</p>
+    </div>
+
+    <div class="card">
+      <h4>③ 相机：Z-up + 逐块视锥</h4>
+      <p>世界「上」是 <b>+Z</b>（晶体学 c 轴朝上）。改 up 后必须同步 OrbitControls 的旋转极轴（它只在构造时读一次 up）。</p>
+      <p>正交相机的可见区域只由 <code>left/right/top/bottom</code> 决定，<b>与 viewport 矩形无关</b>；
+      所以「算宽高比」与「写投影矩阵」<b>必须成对调用</b>，否则旧宽高比被硬拉成新矩形形状（分屏拉伸的根因）。</p>
+    </div>
+
+    <div class="card">
+      <h4>④ 出图：透明三要素与手写编码器</h4>
+      <p>透明背景要三处齐改：<code>alpha:true</code> + 渲染时跳过背景 + <code>setClearColor(0,0)</code>；
+      <b>不要</b>把 <code>premultipliedAlpha</code> 设 false（会出现黑边）。</p>
+      <p>BMP / TIFF 为手写零依赖编码器。TIFF 是<b>小端 II + 魔数 42 + IFD 偏移 8</b>，
+      <code>BitsPerSample</code>(SHORT×3) 必须存在 IFD 之外的独立偏移（曾因内联写入导致图片「打不开」）。</p>
+    </div>
+
+    <div class="card">
+      <h4>⑤ 访问器代理：per-pane 状态</h4>
+      <p>切到多子窗口后，全局单例会串台。做法是让 <code>S.root / camera / center</code> 与
+      <code>state.showMol / showCell / molMode …</code> 都变成<b>指向「活动子窗口」的访问器</b>，
+      落到 <code>session.active.disp</code>。于是老代码写 <code>state.showCell</code> 依旧正确，语义自动变成「当前窗口的」。</p>
+    </div>
+
+    <div class="card">
+      <h4>⑥ 元素表与成键判据集中化</h4>
+      <p><code>io/periodic_table.js</code>（零依赖）是<b>唯一元素数据来源</b>：118 种元素的符号/序数/原子量/vdW/共价半径/价电子/电负性/族周期区 + 两套配色。
+      成键判据 <code>BOND</code> 也从这里派生，保证「代码判据」与「界面滑块」同源，不会静默不一致。</p>
+    </div>
+
+    <div class="card">
+      <h4>⑦ 格式解析按官方定义</h4>
+      <p>每种格式的规则写在对应函数的<b>头部注释</b>里：POSCAR 三值逐轴缩放与负缩放因子（=目标体积）、
+      CIF 的 loop 体按 token 重新分组（换行无意义）+ 空间群展开、CRD 的 10F8.3 粘连负数扫描器、MDL V3000、PDB altLoc。</p>
+      <p>解析告警走 <code>warnings[]</code> 通道，且必须在 <code>rebuildAll</code> <b>之后</b>再打状态栏，否则会被「分子：… n 键」覆盖。</p>
+    </div>
+
+    <div class="card">
+      <h4>⑧ 扩展点：六类注册表</h4>
+      <p>v2/v3/v4 直接挂上来即可，不用改核心，且全部同时暴露到 <code>window.__viewer</code>：</p>
+      <p class="kv"><span>registerFormat</span><span>registerWriter</span><span>registerFeature</span>
+         <span>registerInputGenerator</span><span>registerOutputParser</span><span>registerChatAdapter</span></p>
+    </div>
+  </div>
+
+  <div class="note">
+    <b>回归保障：</b>离线单测 <code>node tools/selftest.mjs</code>（153 项：元素表 / 成键边界 / 各格式解析 / TIFF 字节）+
+    端到端回归 <code>node tools/regress.mjs</code>（49 项：无头 Edge + CDP，含真实鼠标事件与出图产物像素校验）。
+    发行包本身也过这套回归。
+  </div>
+</section>
+
+<!-- ===================== 5 未来规划 ===================== -->
+<section id="road">
+  <h2><span class="num">5</span>未来大版本规划</h2>
+  <p class="lead">每个版本按「增加的功能 → 技术路线 → 关键技术 → 主要挑战」四段展开。</p>
+
+  <!-- v2 -->
+  <div class="ver v2">
+    <div class="head">
+      <span class="tag">v2</span><h3>编辑器 —— 在浏览器里改结构</h3>
+      <span class="when">继 v1 之后 · 数据模型破坏性升级</span>
+    </div>
+    <div class="body">
+      <div class="blk"><div class="lb">增加的功能</div>
+        <ul>
+          <li>增删原子、改元素、改坐标（拖拽或数值输入）、增删键、改键级</li>
+          <li>撤销 / 重做（快照栈）</li>
+          <li>选择集：点选 / 框选 / 按元素或按残基选</li>
+          <li>与等值面共存时的「结构已修改」提示</li>
+        </ul>
+      </div>
+      <div class="blk"><div class="lb">技术路线</div>
+        <ul>
+          <li>新增 <code>src/model/structure.js</code>：<code>{ atoms:[{id,Z,xyz,label}], bonds:[{i,j,order}], cell, editable }</code></li>
+          <li><code>view/molecule.js</code> 改为从 structure 读；<code>detectBonds()</code> 降级为「初始猜测」，之后以 <code>structure.bonds</code> 为准</li>
+          <li>面板做成 <code>features/edit_molecule.js</code>（<code>registerFeature</code>），不侵入核心</li>
+          <li>新增 <code>bus</code> 事件：<code>STRUCTURE_DIRTY</code>（改了未重建）/ <code>STRUCTURE_COMMIT</code>（已提交需重建）</li>
+        </ul>
+      </div>
+      <div class="blk"><div class="lb">关键技术</div>
+        <ul>
+          <li>拾取：<code>S.raycaster</code> + 球体 mesh 的 <code>userData.atomId</code></li>
+          <li>拖拽改坐标：屏幕位移 → 相机平面内的世界位移（正交/透视两套换算）</li>
+          <li>撤销栈只存 <code>atoms/bonds</code> 轻量副本，<b>不</b>存 Float32Array 全量快照</li>
+        </ul>
+      </div>
+      <div class="blk"><div class="lb">主要挑战</div>
+        <div class="risk"><b>周期显示下编辑：</b>镜像里的原子是复制品，编辑必须作用到「单元内原子的<b>分数坐标</b>」，
+        否则一改就跳回。倾向方案：编辑时自动关闭周期显示，或只允许在单元晶胞内拖拽。</div>
+        <div class="risk"><b>体数据失配：</b>结构一改，原 cube 网格与原子不再对应。必须显式提示「体数据可能不再匹配」，
+        不能假装等值面仍然有效。</div>
+        <div class="risk"><b>影响面最大：</b>这是四个版本里唯一改动核心数据模型的版本，
+        <code>io/</code> 写出、导出 XYZ、化学式统计都要同步改造。</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- v3 -->
+  <div class="ver v3">
+    <div class="head">
+      <span class="tag">v3</span><h3>计算化学 / 计算材料软件适配器</h3>
+      <span class="when">Gaussian 参考实现已就位 · 其余待补</span>
+    </div>
+    <div class="body">
+      <div class="blk"><div class="lb">增加的功能</div>
+        <ul>
+          <li><b>生成输入</b>：Gaussian（<code>.gjf</code>/<code>.com</code>）、ORCA、VASP（POSCAR+INCAR+KPOINTS）、CP2K；带常用 route 模板（opt+freq / 单点 / TD-DFT / SMD 溶剂化）</li>
+          <li><b>解析输出</b>：<code>.log</code>/<code>.out</code>/<code>OUTCAR</code> 提能量、收敛、频率、电荷、热力学量</li>
+          <li><b>几何回送 + 轨迹动画</b>：把优化步几何送回查看器逐帧播放</li>
+          <li><b>更多导出</b>：pdb / cif / poscar / mol2 / cube / <b>PLY / OBJ</b> 网格 + 批量出图</li>
+        </ul>
+      </div>
+      <div class="blk"><div class="lb">技术路线</div>
+        <ul>
+          <li>全部走已有注册表：<code>registerInputGenerator</code> / <code>registerOutputParser</code> / <code>registerWriter</code></li>
+          <li>面板各自一个 feature：<code>gen_input.js</code>、<code>calc_results.js</code>、<code>export_batch.js</code></li>
+          <li>解析只提数值走 <code>OutputParser</code>；输出里含体数据（如 CHGCAR）仍走 <code>registerFormat</code> 直接画</li>
+          <li>电荷 / 多重度默认从文件名推断（<code>_anion</code> / <code>_radical</code>），面板可改</li>
+        </ul>
+      </div>
+      <div class="blk"><div class="lb">关键技术</div>
+        <ul>
+          <li>输出解析用<b>容错扫描</b>而非严格正则：Gaussian / VASP 各版本字段写法有差异，
+          要靠关键词锚点 + 上下文窗口定位（现有 <code>detect</code> 已放宽为多关键词命中）</li>
+          <li>轨迹动画：每帧<b>只换位置、不重建材质</b>，否则几十帧会很卡</li>
+          <li>PLY/OBJ 导出：<code>isosurface.mesh.geometry</code> 已有 position/index，注意单位是 Å、二进制更省体积</li>
+        </ul>
+      </div>
+      <div class="blk"><div class="lb">主要挑战</div>
+        <div class="risk"><b>格式正确性是硬指标：</b>生成的 <code>.gjf</code> 必须能直接跑通；VASP 的 <code>POTCAR</code> 涉及版权，
+        <b>只能给占位说明，不能内置</b>。</div>
+        <div class="risk"><b>输出解析鲁棒性：</b>大文件（几百 MB 的 OUTCAR）不能整体读进内存，需要流式 / 尾部截断解析；
+        不同程序、不同版本的输出格式差异要靠回归样本固化。</div>
+        <div class="risk"><b>轨迹内存：</b>长轨迹逐帧几何会吃内存，需要按需加载与帧采样策略。</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- v4 -->
+  <div class="ver v4">
+    <div class="head">
+      <span class="tag">v4</span><h3>对话式 agent —— 自然语言问体系、下指令</h3>
+      <span class="when">适配层与场景摘要已就位</span>
+    </div>
+    <div class="body">
+      <div class="blk"><div class="lb">增加的功能</div>
+        <ul>
+          <li>问当前体系：「这个等值面值合适吗」「当前结构是什么、分子量多少」</li>
+          <li>下指令：「把 ESP 面透明度降到 0.2」「添加一个等值面」「生成 B3LYP/6-31G(d) 的 opt+freq 输入」</li>
+          <li>流式回答 + 面板消息列表</li>
+        </ul>
+      </div>
+      <div class="blk"><div class="lb">技术路线</div>
+        <ul>
+          <li>后端转发代理（<b>Key 只留服务端</b>），前端 <code>chat/index.js</code> 只做适配与上下文组装</li>
+          <li>发送前把 <code>buildContextSummary()</code> 作为 system 上下文（只出统计，<b>不外传体数据</b>）</li>
+          <li><b>工具调用</b>：给模型一份可执行动作表，让它输出<b>结构化指令</b>而不是直接改代码</li>
+        </ul>
+        <p style="margin:8px 0 0;font-size:13px">
+          <code>TOOLS = { setParam(path,value), addIso(), exportPNG(), buildInput(id,opt) }</code></p>
+      </div>
+      <div class="blk"><div class="lb">关键技术</div>
+        <ul>
+          <li>白名单动作 + <b>参数范围校验</b>（数值必须落在控件 <code>min..max</code> 内）</li>
+          <li>流式 <code>onDelta</code> 渲染，避免长回答卡界面</li>
+          <li>与 v2 的撤销栈联动：agent 的每一次修改都应可撤销</li>
+        </ul>
+      </div>
+      <div class="blk"><div class="lb">主要挑战</div>
+        <div class="risk"><b>安全边界：</b>不把体数据发给模型；不在页面里存 Key；
+        动作必须白名单 + 范围校验，否则一次幻觉就可能把参数改成荒谬值或触发大量导出。</div>
+        <div class="risk"><b>可解释性：</b>agent 改了什么必须在界面上<b>可见可撤销</b>，不能静默生效；
+        否则用户不敢用。</div>
+        <div class="risk"><b>依赖前三版：</b>v4 的能力上限取决于 v1 的参数面、v2 的结构动作、v3 的计算动作是否都已是白名单函数。</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- v1.x 打磨 -->
+  <div class="ver v1">
+    <div class="head">
+      <span class="tag">v1.x</span><h3>不占大版本的打磨项</h3>
+      <span class="when">随手可做，随时插入</span>
+    </div>
+    <div class="body">
+      <div class="blk"><div class="lb">候选</div>
+        <table>
+          <thead><tr><th style="width:30%">项</th><th>说明</th><th style="width:16%">倾向归入</th></tr></thead>
+          <tbody>
+            <tr><td>会话保存 / 载入</td><td><code>state</code> + 每个 iso 参数（不含 mesh）+ 文件名序列化成 JSON，一键恢复</td><td class="mid">v2</td></tr>
+            <tr><td>SSAO / 描边 / 色条</td><td>论文风格描边、colorbar 随图导出、等值面剖切（clipping plane）</td><td class="mid">v1.x</td></tr>
+            <tr><td>性能</td><td>等值面重建搬进 Web Worker（<code>iso_builder.js</code> 已是纯函数）；体数据 Uint8 量化传 Worker</td><td class="mid">v1.x</td></tr>
+            <tr><td>移动端</td><td>触摸手势、面板折叠（当前 GUI 宽 320 在手机上偏宽）</td><td class="mid">v1.x</td></tr>
+            <tr><td>多方案对比</td><td>两个 <code>root</code> 各组偏移（共享材质要 clone）</td><td class="mid">v2</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== 6 挑战 ===================== -->
+<section id="risk">
+  <h2><span class="num">6</span>跨版本的主要挑战与取舍</h2>
+  <table>
+    <thead><tr><th style="width:24%">挑战</th><th style="width:38%">为什么难</th><th>当前 / 计划中的取舍</th></tr></thead>
+    <tbody>
+      <tr><td><b>数据模型的稳定性</b></td>
+          <td>一旦 <code>atoms</code> 变成可编辑结构，所有读它的地方（渲染、成键、导出、统计）都要同步</td>
+          <td>推迟到 v2 单独做；v1 保持「只出不进」，用访问器代理先把多子窗口这件事稳住</td></tr>
+      <tr><td><b>体数据与结构的耦合</b></td>
+          <td>等值面依附于 cube 网格；结构一改就失配，而用户往往察觉不到</td>
+          <td>显式提示 + 状态栏告警通道（<code>warnings[]</code>），不静默假装有效</td></tr>
+      <tr><td><b>周期性语义</b></td>
+          <td>「平移向量」「分数坐标」「幽灵层」「采样回绕」四处都要一致，错一处就是伪键或颜色断层</td>
+          <td>统一约定 + 单测固化；平移一律用完整晶胞向量 <code>Cᵢ = dims[i]·axes[i]</code></td></tr>
+      <tr><td><b>无构建带来的约束</b></td>
+          <td>没有打包器，第三方只能全量 vendored；模块多了要自己保证不出现循环依赖</td>
+          <td>单向分层 + <code>hooks.js</code> 解耦 + <code>S</code> 集中管理可变单例（禁止在别处 <code>let</code> 复制引用）</td></tr>
+      <tr><td><b>出图的字节级正确性</b></td>
+          <td>手写编码器没有库兜底，错一个字段就是「文件打不开」</td>
+          <td>用第三方 <code>tiffinfo</code> + 像素回读做产物校验（<code>tools/tif_test.mjs</code>）</td></tr>
+      <tr><td><b>外部程序格式的多样性</b></td>
+          <td>Gaussian / VASP / ORCA / CP2K 各自版本间输出字段还在变</td>
+          <td>容错扫描 + 关键词锚点；靠回归样本库固化，不追求一次写全</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ===================== 7 原则 ===================== -->
+<section id="princ">
+  <h2><span class="num">7</span>贯穿始终的技术原则</h2>
+  <div class="grid g2">
+    <div class="tile"><h5><span class="dot" style="background:#2d6cdf"></span>零安装、可离线</h5>
+      <p>不引入 npm / Python / Anaconda 依赖；第三方全量 vendored，CDN 仅作兜底。</p></div>
+    <div class="tile"><h5><span class="dot" style="background:#7b52d8"></span>单向分层 + hooks 解耦</h5>
+      <p><code>app → io → geom → view → ui</code> 单向向下；反向通知一律走默认空函数的 <code>hooks</code>，杜绝循环依赖。</p></div>
+    <div class="tile"><h5><span class="dot" style="background:#1f9d55"></span>算法层保持纯函数</h5>
+      <p><code>geom/</code> 不碰 DOM、不碰业务状态 —— 便于单测，也为将来搬进 Web Worker 留好路。</p></div>
+    <div class="tile"><h5><span class="dot" style="background:#c8811a"></span>唯一数据源</h5>
+      <p>元素表、成键判据、版本号各自只有一个来源，避免「代码判据是 A、界面显示 B」的静默不一致。</p></div>
+    <div class="tile"><h5><span class="dot" style="background:#d0453b"></span>扩展点优先</h5>
+      <p>新能力优先做成注册表里的一个条目，而不是改核心；六类注册表已全部暴露到 <code>__viewer</code>。</p></div>
+    <div class="tile"><h5><span class="dot" style="background:#0a84ff"></span>坑写在代码里</h5>
+      <p>每处「为什么会这样写」都记在函数头注释与 <code>ARCHITECTURE.md §5</code>；回归测试固化行为，不靠记忆。</p></div>
+  </div>
+</section>
+
+<footer>
+  <p><b>相关文档</b></p>
+  <div class="kv">
+    <span><a href="../README.md">README.md</a> · 快速开始与能力清单</span>
+    <span><a href="../docs/ARCHITECTURE.md">ARCHITECTURE.md</a> · 分层、数据模型、关键约定</span>
+    <span><a href="../docs/DEV_GUIDE.md">DEV_GUIDE.md</a> · 加格式 / 加导出 / 加功能的操作步骤</span>
+    <span><a href="../docs/ROADMAP.md">ROADMAP.md</a> · 版本规划与落点</span>
+    <span><a href="../CHANGELOG.md">CHANGELOG.md</a> · 逐版变更与根因</span>
+  </div>
+  <p style="margin-top:16px">
+    分子 / 晶体 Web 查看器 v1.10.0（2026-10-27）· 版本常量唯一来源 <code>src/app/version.js</code> ·
+    运行时可用 <code>__viewer.version</code> 查询。本页为自包含静态文档，无外部依赖。
+  </p>
+</footer>
+
+</div>
+</body>
+</html>

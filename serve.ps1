@@ -1,0 +1,189 @@
+# serve.ps1 -- Zero-dependency static file server for the viewer (Windows PowerShell 5.1+)
+#
+# Why a server at all: the app is plain ES modules, so it must be loaded over http://
+# (file:// blocks module loading). This script implements a minimal HTTP/1.1 server on
+# a raw TcpListener, so it needs NO Python / Node / Anaconda / extra packages -- only
+# the PowerShell that ships with Windows.
+#
+# Note: HttpListener would require an URL ACL reservation (admin rights), so we use a
+# TcpListener bound to 127.0.0.1 instead. Loopback only -- nothing is exposed to the LAN.
+#
+# Usage:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File serve.ps1 [-Port 8000] [-NoOpen]
+#
+# IMPORTANT: this file is deliberately ASCII-only (no CJK comments, no path literals).
+# Windows PowerShell 5.1 reads BOM-less scripts as ANSI; UTF-8 CJK bytes would then be
+# mis-decoded and can swallow newlines, producing bogus parse errors. All paths are
+# derived at runtime from $PSScriptRoot, so a non-ASCII project folder is fine.
+
+param(
+  [int]$Port = 8000,
+  [string]$Root = $PSScriptRoot,
+  [switch]$NoOpen
+)
+
+$ErrorActionPreference = 'Stop'
+
+$rootFull = [IO.Path]::GetFullPath($Root)
+if (-not (Test-Path -LiteralPath $rootFull -PathType Container)) {
+  Write-Host "Root not found: $rootFull" -ForegroundColor Red
+  exit 1
+}
+
+# Content types used by this project (anything else falls back to octet-stream).
+# .js MUST be text/javascript, otherwise the browser refuses to run ES modules.
+$MIME = @{
+  '.html' = 'text/html; charset=utf-8'
+  '.htm'  = 'text/html; charset=utf-8'
+  '.js'   = 'text/javascript; charset=utf-8'
+  '.mjs'  = 'text/javascript; charset=utf-8'
+  '.css'  = 'text/css; charset=utf-8'
+  '.json' = 'application/json; charset=utf-8'
+  '.txt'  = 'text/plain; charset=utf-8'
+  '.md'   = 'text/plain; charset=utf-8'
+  '.png'  = 'image/png'
+  '.jpg'  = 'image/jpeg'
+  '.jpeg' = 'image/jpeg'
+  '.webp' = 'image/webp'
+  '.gif'  = 'image/gif'
+  '.bmp'  = 'image/bmp'
+  '.svg'  = 'image/svg+xml'
+  '.ico'  = 'image/x-icon'
+  '.pdf'  = 'application/pdf'
+  '.cub'  = 'text/plain; charset=utf-8'
+  '.cube' = 'text/plain; charset=utf-8'
+  '.xyz'  = 'text/plain; charset=utf-8'
+  '.pdb'  = 'text/plain; charset=utf-8'
+  '.mol'  = 'text/plain; charset=utf-8'
+  '.mol2' = 'text/plain; charset=utf-8'
+  '.cif'  = 'text/plain; charset=utf-8'
+  '.crd'  = 'text/plain; charset=utf-8'
+  '.vasp' = 'text/plain; charset=utf-8'
+  '.log'  = 'text/plain; charset=utf-8'
+  '.out'  = 'text/plain; charset=utf-8'
+}
+
+function Send-Text($stream, [int]$code, [string]$text, [string]$ctype) {
+  $body = [Text.Encoding]::UTF8.GetBytes($text)
+  $reason = 'Error'
+  if ($code -eq 200) { $reason = 'OK' }
+  elseif ($code -eq 403) { $reason = 'Forbidden' }
+  elseif ($code -eq 404) { $reason = 'Not Found' }
+  elseif ($code -eq 405) { $reason = 'Method Not Allowed' }
+  $head = "HTTP/1.1 $code $reason`r`n" +
+          "Content-Type: $ctype`r`n" +
+          "Content-Length: $($body.Length)`r`n" +
+          "Cache-Control: no-cache`r`n" +
+          "Connection: close`r`n`r`n"
+  $hb = [Text.Encoding]::ASCII.GetBytes($head)
+  $stream.Write($hb, 0, $hb.Length)
+  $stream.Write($body, 0, $body.Length)
+  $stream.Flush()
+}
+
+# Get-Extension: small helper so the MIME lookup stays readable
+function Get-Extension([string]$file) {
+  return [IO.Path]::GetExtension($file).ToLower()
+}
+
+$listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $Port)
+try {
+  $listener.Start()
+} catch {
+  Write-Host "Cannot listen on 127.0.0.1:$Port -- port busy? Try -Port 8010. ($($_.Exception.Message))" -ForegroundColor Red
+  exit 1
+}
+
+$url = "http://127.0.0.1:$Port/"
+Write-Host ''
+Write-Host "  Molecular / Crystal Web Viewer" -ForegroundColor Cyan
+Write-Host "  serving : $rootFull"
+Write-Host "  open    : $url"
+Write-Host "  stop    : Ctrl+C"
+Write-Host ''
+if (-not $NoOpen) { Start-Process $url | Out-Null }
+
+$buffer = New-Object byte[] 65536
+
+try {
+  while ($true) {
+    $client = $listener.AcceptTcpClient()
+    $client.NoDelay = $true
+    $stream = $client.GetStream()
+    try {
+      # ---- read request line + headers (drain until the blank line) ----
+      $reader = New-Object System.IO.StreamReader($stream, [Text.Encoding]::ASCII, $false, 8192, $true)
+      $requestLine = $reader.ReadLine()
+      if ([string]::IsNullOrWhiteSpace($requestLine)) { continue }
+      while ($true) {
+        $h = $reader.ReadLine()
+        if ($null -eq $h) { break }
+        if ($h -eq '') { break }
+      }
+
+      $parts = $requestLine.Split(' ')
+      if ($parts.Length -lt 2) { continue }
+      $method = $parts[0].ToUpper()
+      $target = $parts[1]
+
+      if ($method -ne 'GET' -and $method -ne 'HEAD') {
+        Send-Text $stream 405 'Method Not Allowed' 'text/plain; charset=utf-8'
+        Write-Host "405 $method $target"
+        continue
+      }
+
+      $path = $target.Split('?')[0]
+      $path = [Uri]::UnescapeDataString($path)
+      if ($path -eq '/' -or $path -eq '') { $path = '/index.html' }
+
+      $rel = $path.TrimStart('/')
+      $rel = $rel.Replace('/', [IO.Path]::DirectorySeparatorChar)
+      $full = [IO.Path]::GetFullPath((Join-Path $rootFull $rel))
+
+      # path traversal guard: the resolved absolute path must stay inside the root
+      if (-not $full.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) {
+        Send-Text $stream 403 'Forbidden' 'text/plain; charset=utf-8'
+        Write-Host "403 $target"
+        continue
+      }
+      if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+        Send-Text $stream 404 "Not Found: $path" 'text/plain; charset=utf-8'
+        Write-Host "404 $target"
+        continue
+      }
+
+      $ctype = $MIME[(Get-Extension $full)]
+      if (-not $ctype) { $ctype = 'application/octet-stream' }
+
+      $fs = [IO.File]::Open($full, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+      try {
+        $len = $fs.Length
+        $head = "HTTP/1.1 200 OK`r`n" +
+                "Content-Type: $ctype`r`n" +
+                "Content-Length: $len`r`n" +
+                "Cache-Control: no-cache`r`n" +
+                "Connection: close`r`n`r`n"
+        $hb = [Text.Encoding]::ASCII.GetBytes($head)
+        $stream.Write($hb, 0, $hb.Length)
+        if ($method -eq 'GET') {
+          while (($n = $fs.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $stream.Write($buffer, 0, $n)
+          }
+        }
+        $stream.Flush()
+        $kb = [math]::Round($len / 1KB, 1)
+        Write-Host ("200 {0} ({1} KB)" -f $target, $kb)
+      } finally {
+        $fs.Dispose()
+      }
+    } catch {
+      # client aborted early (refresh / cancel) raises an IO exception -- ignore it
+    } finally {
+      try { $client.Close() } catch { }
+    }
+  }
+} finally {
+  $listener.Stop()
+  Write-Host ''
+  Write-Host 'server stopped'
+}

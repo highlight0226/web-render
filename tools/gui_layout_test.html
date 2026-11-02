@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>GUI 布局测试（微调按钮）</title>
+<style>
+  body { margin: 0; background: #1a1f2b; }
+  /* 与 index.html 中一致的微调按钮样式（.lil-gui 前缀提高优先级，覆盖其 button{width:100%}） */
+  .lil-gui .finebtn {
+    flex: 0 0 auto; width: 20px; height: 20px; margin: 0 2px; padding: 0;
+    border: 1px solid #4a5568; border-radius: 4px; background: #39414f; color: #dfe3ec;
+    font-size: 13px; line-height: 1.2; cursor: pointer; display: inline-flex;
+    align-items: center; justify-content: center;
+  }
+  .lil-gui .finebtn:hover { background: #2d6cdf; color: #fff; }
+</style>
+<script type="module">
+  import GUI from '../lib/lil-gui.esm.js';
+  // 直接用产品代码（src/ui/widgets.js），不再复制一份 —— 布局回归才有意义
+  import { addFineTuneInline } from '../src/ui/widgets.js';
+
+  const gui = new GUI({ title: '布局测试（微调按钮应夹在滑块/数字框两侧）' });
+  const obj = { opacity: 0.35, angle: 30, lo: 0.109, iso: 0.001, plain: 0.5 };
+
+  addFineTuneInline(gui.add(obj, 'opacity', 0.02, 1.0, 0.01).name('不透明度(滑块)'), 0.02);
+  addFineTuneInline(gui.add(obj, 'angle', 0, 360, 1).name('主光方位角°(滑块)'), 1);
+  addFineTuneInline(gui.add(obj, 'lo').name('值范围·低(纯数字)').step(0.0001), 0.0002);
+  addFineTuneInline(gui.add(obj, 'iso', -1, 1, 0.0005).name('等值面值(滑块)'), 0.001);
+  addFineTuneInline(gui.add(obj, 'plain').name('普通数字(无滑块)'), 0.01);
+
+  // 每个 widget 的子元素结构与几何尺寸（无头时从 console 读）
+  gui.controllers.forEach((c, i) => {
+    const kids = [...c.$widget.children].map(k => k.tagName + '.' + k.className).join(' | ');
+    const geom = [...c.$widget.children].map(k => {
+      const r = k.getBoundingClientRect();
+      return `${k.tagName}${k.className ? '.' + k.className : ''}=${Math.round(r.width)}x${Math.round(r.height)}`;
+    }).join(' | ');
+    console.log('[t]', i, c.property, '->', kids || '(empty)');
+    console.log('[t]', i, 'geom ->', geom);
+    console.log('[t]', i, 'widget w ->', Math.round(c.$widget.getBoundingClientRect().width));
+  });
+
+  // 冒烟：每个控制器应有 2 个 finebtn
+  const n = gui.controllers.length;
+  const btns = document.querySelectorAll('.finebtn').length;
+  document.title = `FINEBTN ${btns === n * 2 ? 'OK' : 'FAIL'} ctrls=${n} btns=${btns}`;
+  window.__ready = true;
+</script>
+</head>
+<body></body>
+</html>

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>周期镜像行控件测试</title>
+<style>
+  :root { --bar:#1f2430; --fg:#e8eaf0; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:#141821; color:var(--fg); font-family: system-ui, "Segoe UI", Arial, sans-serif; }
+  .wrap { display:flex; align-items:flex-start; gap:24px; padding:16px; }
+  .out { font-size:12px; opacity:.8; line-height:1.7; }
+  /* 与 index.html 一致：必须用 .lil-gui .perBtn 双类，压过 lil-gui 自带 button{width:100%} */
+  .lil-gui .perRow { display:flex; align-items:center; gap:8px; width:100%; box-sizing:border-box; padding:3px 6px; white-space:nowrap; }
+  .lil-gui .perLab { flex:0 0 auto; width:18px; color:#cdd6e4; font-size:12px; }
+  .lil-gui .perGroup { flex:1 1 auto; display:flex; align-items:center; justify-content:space-between; gap:10px; min-width:0; }
+  .lil-gui .perMark { flex:0 0 auto; color:#9fb0c9; font-size:12px; user-select:none; }
+  .lil-gui .perNumWrap { display:inline-flex; align-items:center; gap:3px; flex:0 0 auto; }
+  .lil-gui .perBtn {
+    flex:0 0 auto; width:20px; height:20px; margin:0; padding:0;
+    border:1px solid #4a5568; border-radius:4px; background:#39414f; color:#dfe3ec;
+    font-size:13px; line-height:1; cursor:pointer;
+    display:inline-flex; align-items:center; justify-content:center;
+  }
+  .lil-gui .perBtn:hover { background:#2d6cdf; color:#fff; }
+  .lil-gui .perNum {
+    flex:0 0 auto; width:28px; text-align:center; box-sizing:border-box;
+    border:1px solid #4a5568; border-radius:4px; background:#2a3142; color:#e8eaf0;
+    padding:2px; font-size:12px; line-height:1.2;
+  }
+  .lil-gui .perNum:focus { outline:none; border-color:#2d6cdf; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="host"></div>
+  <div class="out" id="out">点 −/＋ 按钮，这里显示属性值（应与输入框同步）。</div>
+</div>
+<script type="module">
+// 直接使用产品代码里的 addRangeRow（不再内联复制，避免与 src/ui/widgets.js 漂移）
+import GUI from '../lib/lil-gui.esm.js';
+import { addRangeRow } from '../src/ui/widgets.js';
+
+const state = { xLo: -2, xHi: 3, yLo: 0, yHi: 0, zLo: -1, zHi: 2 };
+const gui = new GUI({ width: 320, container: document.getElementById('host') });
+const fp = gui.addFolder('周期性显示');
+const show = () => {
+  document.getElementById('out').textContent =
+    `x [${state.xLo}, ${state.xHi}]　y [${state.yLo}, ${state.yHi}]　z [${state.zLo}, ${state.zHi}]`;
+};
+const mkR = (l, h, lab) => addRangeRow(fp, state, l, h, lab, show);
+mkR('xLo', 'xHi', 'x'); mkR('yLo', 'yHi', 'y'); mkR('zLo', 'zHi', 'z');
+fp.open();
+show();
+
+// 冒烟断言：3 行 × 每行 4 个按钮
+const rows = document.querySelectorAll('.perRow').length;
+const btns = document.querySelectorAll('.perBtn').length;
+document.title = `PERIODIC_ROWS ${rows === 3 && btns === 12 ? 'OK' : 'FAIL'} rows=${rows} btns=${btns}`;
+console.log('[periodic_test]', document.title);
+window.__ready = true;
+</script>
+</body>
+</html>

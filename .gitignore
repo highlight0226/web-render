@@ -1,0 +1,6 @@
+# 构建产物（可由源码重新打包，见 release/ 生成脚本）
+release/
+
+# 操作系统垃圾
+.DS_Store
+Thumbs.db
