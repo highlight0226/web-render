@@ -9,7 +9,7 @@
 
 - 纯前端、**无构建步骤**：原生 ES Modules + importmap，`src/` 直接跑，`lib/` 是 vendored 第三方。
 - 浏览器内完成解析 + marching cubes，所以等值面值可以实时拖动。
-- 本版（**v1.10.0**）只做「看 + 出图」。**编辑分子**（v2）、**与计算软件对接**（v3）、**对话**（v4）属于后续大版本，
+- 本版（**v1.15.0**）只做「看 + 出图」。**编辑分子**（v2）、**与计算软件对接**（v3）、**对话**（v4）属于后续大版本，
   接口已经预留（见 `docs/ROADMAP.md`）。版本常量在 `src/app/version.js`。
 
 ---
@@ -38,10 +38,27 @@
 
 | 层 | 允许依赖 | 说明 |
 |---|---|---|
-| `geom/` | `io/periodic_table.js`（元素半径/成键判据）与 three 的 `Vector3` 等基础类 | 纯函数，便于单测与复用 |
+| `geom/` | `io/periodic_table.js`（元素半径/成键判据）与 three 的 `Vector3` 等基础类 | 纯函数，便于单测与复用；`cell.js`（晶胞参数 ⇄ 基矢、正交朝向基 `orientBasis`）、`bonds.js`（键型分段规划）、`frames.js`（多帧语义）、`crystal.js`（7 晶系判定 / 标准取向：只旋转不改参数 / 原子重投影）、`brillouin.js`（倒格子 + 第一布里渊区）、
+`kpath.js`（标准 k-path / 原胞转换 / 导出文本）、`wrap.js`（周期性三模式折叠 / 并查集分子分组）、
+`wrap_bonds.js`（逐原子折叠的跨周期键边缘截断）、`bond_order.js`（键级来源 / 距离判级 / Kekulé）都在这一层。
+依赖方向：`kpath → brillouin → crystal → cell → linalg`，`wrap → linalg`，
+`bond_order → bonds → periodic_table`（`bonds.js` 的 `localPlanePerp` / `buildBondPerps` 也在这里），单向 |
 | `io/` | `geom/linalg`、`app/state` | 不依赖 view / ui；`periodic_table.js` 零依赖，谁都能 import |
 | `view/` | `geom/`、`io/`、`app/state`、`app/status` | 不 import `ui/` |
 | `ui/` | 全部 | 叶子层，只有它可以同时知道业务与视图 |
+
+**对称性判定（moyo-wasm）**
+
+- `lib/moyo/` 是本地 vendored 的 `@spglib/moyo-wasm`（JS 胶水 + wasm），离线可用。
+- `app/symmetry.js` 把 cube 的笛卡尔坐标用 `io/symmetry.js::cartToFract()` 转成 moyo 需要的分数坐标，
+  再把 `{lattice:{basis}, positions, numbers}` 发给 Module Worker。
+- `app/symmetry_worker.js` 在 Worker 内 `analyze_cell(cell, symprec, 'Standard')` +
+  `space_group_type(ds.number)`，结果以普通 JSON 回传；主线程只刷新面板/倒空间，不参与计算。
+- 判定是显式动作，不在载入/切窗/改晶胞时自动跑；判定不改变任何结构数据。
+- `geom/kpath.js` 的格型选择优先读 `symState.result.system` 与 `bravaisClass`，几何判定只作降级。
+- 手动覆盖：`setSymmetryOverride()` 维护 `manual` 三元组；选空间群推晶系+点群，选点群推晶系并在该点群内选 SG，选晶系在该晶系内选 SG。`SPACE_GROUPS`（`geom/space_groups.js`）是 230 条的静态表，避免主线程加载 WASM。
+- 锁定：`setSymmetryLock(true)` 固化当前值；`determineSymmetry()` 检测 `manual.locked` 时不覆盖分类；`setCubeCell()` 在写回前用 `snapCellToSystem()` 按 `manual.system` 投影；恢复原值/摆正传 `ignoreSymmetryLock` 显式绕过。
+- GUI 顶层 `U.periodicSymFolder` 下挂 `U.cellFolder` / `U.symFolder` / `U.bzFolder` 三个同级子面板；倒空间不再属于对称性面板。
 | `app/` | 除 `ui/` 以外 | **app 需要刷新界面时走 `app/hooks.js`**，绝不 import `ui/` |
 
 > **为什么要 `hooks.js`**：`ui/gui.js` 的按钮要调 `actions.loadFiles()`，而 `actions` 完成后又要让下拉框重建。
@@ -203,6 +220,10 @@ min < d < scale × (rcov_i + rcov_j)      min = 0.35 Å,  scale = 1.15
 | 只开/关显示对象（盒子、显示分子、坐标系） | 只改 `visible` | 同上，调 `frameCamera` 会让视角跳 |
 | 改色标 / lo-hi | `recolorIso()`，不重跑 MC | 顶点色重算即可 |
 | 改等值面值 / 来源 / 着色方式 | `rebuildIso()`（异步带遮罩） | 几何要重算 |
+| 晶胞被改 / 换分子来源 / **切子窗口** | `hooks.refreshCellUI()` → `hooks.refreshCrystalUI()` + **`hooks.refreshBZUI()`**（后者重算 k-path 并按缓存 key 决定是否重画 BZ） | 倒空间依赖晶胞；BZ 与格型都是 per-pane，切窗口必须刷新（v1.10.0「串台」的同类翻版） |
+| 只开/关 BZ 或改它的缩放/颜色 | `hooks.refreshBZUI()`，**不** `frameCamera()` | 只增删显示对象；需要把并排的 BZ 纳入画面时由用户点显式的「⤢ 重新取景」 |
+| 切「周期性折叠」模式 | `buildMolecule()` **+ `frameCamera()`** | 折叠让分子整体从多个周期收进一个盒子，包围盒变几十倍 → 不取景会看到空画面；这与「只增删显示对象不取景」不矛盾（这是几何整体变位） |
+| 切「大体系渲染」LOD | `buildMolecule()`，**不**取景 | 只改几何细分度与材质，外形不变 |
 
 ---
 
@@ -306,6 +327,18 @@ cube.axes[i]  = 相邻格点之间的步长（例如 0.1146 Å）
 - 子文件夹的 DOM class 是 `lil-gui closed`（不是 `.folder`），标题在 `:scope > .title`；
   按钮（function 控制器）的名字在 `<button>` 内部，`.controller > .name` 抓不到。
 - 「周期性显示」里 `xLo/xHi` 是**镜像下标**不是个数（±1 两个镜像要 `xLo=-1, xHi=1`）。
+- **晶胞参数面板是「自绘控件」，不是 lil-gui 数值控制器**（v1.14.0 验收改进）：
+  `ui/widgets.js` 的 `addCellParamRow` / `addCellMatrix` 直接往 `folder.$children` 塞 DOM 行
+  （`[−][input][＋]`，无滑块、数值截断、按回车才提交）。原因是 lil-gui 的
+  `add(obj,k,min,max,step)` 会带滑块，且数字框**边输入边触发 `onChange`**（会每敲一个字符就重建分子）。
+  ⚠ 这些行**不在 `folder.controllers` 里** → 不能靠 `.listen()` 或 `refreshMolUI()` 刷新，
+  必须由 `refreshCellUI()` 显式遍历 `U.cellParamCtrls` / `U.cellVecCtrls` 调 `updateDisplay()`。
+  为兼容既有回归脚本，行对象刻意实现了 controller-like API（`domElement` / `setValue` /
+  `getValue` / `updateDisplay` / `_callOnFinishChange`）；矩阵 9 格的 `domElement` 都指向**同一个矩阵容器**
+  （整块显隐，不要按格设 display）。
+- 「输入完成才生效」的判定：`input` 事件只置 `dirty`（输入框描边提示，不重建），
+  `Enter` / `change`(失焦) 才 commit，`Esc` 恢复；`−/＋` 是明确动作 → `commit(force=true)` 立即生效。
+  别把提交逻辑挂回 `onChange`，否则又变回实时重建。
 
 ### 5.11 世界「上」方向是 +Z（不是 three.js 默认的 +Y）
 
@@ -420,9 +453,16 @@ window.addEventListener('pointerdown', onDown, true);   // true = 捕获
 | 子窗口对象 | `view/panes.js` → `session.panes`（`app/session.js` 只是容器） | `{id, name, cubes, isos, isoSeq, molCube, mol, cell, group, camOrtho, camPersp, camera, controls, center, R, H, aspect}` |
 | `store.cubes` / `store.isos` / `store.isoSeq` | **访问器**，读写都落到活动子窗口 | 全项目原有的 `store.cubes[i]` / `store.isos.push(...)` 一行不用改 |
 | `state.molCube` | **访问器**，落到活动子窗口 | 因此切标签时「各自记住选的是哪个文件」 |
-| `state.showMol/showCell/overlayMol/molMode/ballScale/bondRadius/atomLook/atomColor/cellColor/cellRadius` | **访问器**，落到活动子窗口的 `pane.disp`（v1.10.0 起） | 这些**显示/外观**开关本来就应按子窗口区分 —— 否则分屏时一个窗口关盒子会串到别的窗口、且 GUI 勾选框不反映当前窗口。新窗口的 `disp` 继承创建时的当前窗口（`currentDisp()`）；GUI 带 `.listen()` 切窗口自动刷新 |
+| `state.showMol/showCell/overlayMol/molMode/ballScale/bondRadius/atomLook/atomColor/cellColor/cellRadius` / **`bondStyle`/`bondSep`/`frameIndex`/`frameFps`/`cellMode`** | **访问器**，落到活动子窗口的 `pane.disp`（v1.10.0 起；键型/多帧/晶胞输入形式 v1.11.0 加入） | 这些**显示/外观**开关本来就应按子窗口区分 —— 否则分屏时一个窗口关盒子会串到别的窗口、且 GUI 勾选框不反映当前窗口。新窗口的 `disp` 继承创建时的当前窗口（`currentDisp()`）；GUI 带 `.listen()` 切窗口自动刷新 |
 | `S.root` / `S.camera` / `S.controls` / `S.center` / `S.R` / `S.H` | **访问器**，指向活动子窗口 | 场景对象增删、取景、出图都自动作用在当前窗口 |
 | `pane.mol` / `pane.cell` | 按子窗口存（`molState()` / `cellState()`） | 以前是 `MOL` / `CELLB` 模块级单例，多窗口会互相释放 |
+| `cube.bonds` / `cube.frames` | **数据挂在文件上**（`io/` 解析产出，`geom/` 消费） | v1.11.0：`bonds = [{i,j,order,type}]`（MOL2/MDL/PDB CONECT/CIF 自带；没有则退回距离判据 order=1）；`frames = [{atoms,label?}]` 且**首帧不另存**（`frames[0].atoms === cube.atoms`），帧序数**从 0 起** |
+| `cube.msSymmetry` | MS xsd 的 `SpaceGroup` 元数据（`system` / `hm` / `itNumber` / `orientationBase`…） | 只读的文件声明；载入时不计算对称性，只在用户点判定时与 moyo 结果交叉校验 |
+| `cube.declaredSystem` | 统一的「文件声明晶系」键（`cubic`…`triclinic`） | MS 从 `System` 映射；CIF 先读 `_space_group_crystal_system` / `_symmetry_cell_setting`，缺省按 IT 编号区间推导。只作文件声明 |
+| `cube.spaceGroup` | CIF 的 `_space_group_name_H-M_alt` / `_space_group_IT_number` | v1.13.0：同上，给 k-path 提供格心字母；CIF 标签正则必须允许连字符（`^(_[^\s]+)\s+(.+)$`） |
+| `cube.symState` | `{source, system, spaceGroup, fileSpaceGroup, symprec, result, manual}` | 对称性面板真值：`file` = 文件声明；`none` = P1 未判定；`moyo` = 用户点按钮后的结构判定。`result` 含空间群/Hall/H-M/晶系/格系/晶族/Bravais/点群/对称操作/Wyckoff/标准胞/原胞。`manual` 为 `null` 或 `{system, pointGroup, spaceGroupNumber, hm, locked}`；有值时优先于文件/判定结果。**按分子保存**，不挂 pane |
+| `pane.bz` | `{group, mats, geos, textures}` | v1.13.0：第一布里渊区 / k-path 的 3D 对象按子窗口存；`bzState(pane)` / `disposeBZ(pane)` |
+| `pane.disp.atomWrap` / `atomLod` | `'off' / 'atom' / 'molecule'`、`'auto' / 'low' / 'high'` | v1.14.0：折叠口径与 LOD 口径都是**按子窗口**的显示设置（不是数据），切窗口由 `.listen()` + `refreshMolPeriodicUI` 回填 |
 | 灯光 / 背景 / 环境反射 | 全局一份（`ENV`） | 所有子窗口共享同一套观感 |
 
 > **铁律：要动某个非活动子窗口的数据或场景对象，先 `panes.setActive(它)`。**
@@ -498,20 +538,217 @@ v1.7.0 的 bug 就在这：`renderAll` 只改了 `pane.aspect`，没写进相机
 - 顺序：先 `active.controls.update()`（吃掉这一帧输入与阻尼残量）→ 再 mirror → 再让其余窗口 update。
   这样拖动结束后的阻尼收尾也是同步的，不会一个先停一个后停。
 
-#### 载入 / 导入的语义
+#### 载入 / 导入 / 插入的语义（v1.15.0：顶栏单按钮下拉）
 
-- 「载入文件」/ 拖放 → **总是新开一个子窗口**（当前子窗口空着就复用它，免得留一个空窗）。
+顶栏 **「＋ 添加文件 ▾」**（`#addBtn`）展开三项，**三个隐藏 input**（`#file` / `#import` / `#insert`）各自绑定一条语义：
+下拉项与右键菜单只负责 `.click()` 对应 input，不共享「当前模式」状态。
+
+#### 分子级 vs 窗口级显示状态（v1.15.0，改状态层前必读）
+
+- `pane.disp` 只放**窗口级**设置（BZ / k-path / LOD）；分子级设置放 `pane.molDisp = Map<cube, disp>`。
+- `state.X` 访问器按字段归属自动路由到这两者；`state.molCube` 仍指向活动子窗口的 `molCube`。
+- `molP` 是对象，GUI 的 `addRangeRow` 在装配时抓住引用 → 必须用稳定代理对象，内部再路由到当前分子的 `molP`。
+- 新窗继承当前分子设置靠 `pane.molDispTemplate`；空窗第一次载入才自动开晶胞盒，插入的新分子继承已有分子的设置。
+- `selectMolecule(idx)`（app/actions.js）是「分子来源」下拉的统一入口：切 `molCube`、停播放、重建分子、
+  刷新 cell/frame/periodic/BZ 面板；GUI 不改直接 `state.molCube`。
+- 渲染层 `buildMolecule()` 遍历 `pane.cubes`，每分子一组 `InstancedMesh`（`pane.mol.views`），各自读自己的 disp；
+  同坐标去重。`buildCellBox()` 同理按分子画盒（`pane.cell.boxes`）。`molGroup` / `cellGroup` 保留为活动分子兼容入口。
+
+- **载入**（`#file` → `loadFiles()`）→ **总是新开一个子窗口**（当前子窗口空着就复用它，免得留一个空窗）。
   同一个文件再载一次也是新子窗口 —— 想并排对比就再载一次。
   - **一次选中多个文件（批量载入）**：每个文件**各开一个子窗口**（= 多次「载入」），不是并到同一个窗口
-    （那是「导入」的行为）。第一个文件复用当前空窗，其余各自新开；新窗口数 = 文件数。
+    （那是「插入」的行为）。第一个文件复用当前空窗，其余各自新开；新窗口数 = 文件数。
     （v1.9.1 修掉了「批量载入被并到一个窗口」的 bug。）
-- 「导入分子」→ 并入**当前子窗口**（`actions.importFiles()` = `loadFiles(files, { newPane:false })`），
-  并且**两个结构同时显示**：`view/molecule.js` 会把「分子来源」之外的结构也画进同一个 group
+- **导入为新帧**（`#import` → `actions.importFiles(files,{addAs:'frames'})` → `importAsFrames()`）→
+  解析后把原子插到**当前帧的下一帧**（`geom/frames.js::appendFrames(cube, entries, at)`，`at = frameIndex + 1`；
+  省略 at 才是末尾追加），**不新增子窗口 / store.cubes、不改晶胞与体数据**，
+  导入后停在第一个新帧（`gotoFrame(from,{force:true})`，不重新取景）。多帧文件的 i>0 帧用 loader 转接，
+  不物化整条轨迹；含格点数据的文件只取原子并明确告警。
+- **插入到当前分子**（`#insert` → `importFiles(files,{addAs:'merge'})` → `loadFiles(files,{newPane:false})`）→
+  并入**当前子窗口**且**两个结构同时显示**：`view/molecule.js` 会把「分子来源」之外的结构也画进同一个 group
   （`state.overlayMol`，默认开）。原子集完全相同的（`_density` 与 `_totesp` 常带同一套坐标）会按坐标去重，
-  不会叠出重影。
+  不会叠出重影。给已有密度面补 totesp / MO cube 必须走这一档。
+- 原先的 `hooks.askImportMode()` / `ui/widgets.js::askImportMode()` 弹窗**已移除** —— 三项语义由下拉直接表达。
+- 播放控制：`ui/gui.js::togglePlay()` 给**每个分子**建一个定时器（`U.frameTimers: Map<cube, timer>`），
+  切分子不打断其它分子的播放；`U.frameTimer` 只是「当前分子定时器」的兼容代理。
+  非活动分子步进走 `actions.gotoFrameForCube()`，不改「分子来源」。
+  步进规则用 `geom/frames.js::stepFrame(cube,i,dir,loop)` 决定下一帧，
+  方向 `frameReverse` / 循环 `frameLoop` 按子窗口存；单次到边界停表。按钮行由
+  `ui/widgets.js::addFrameTransportRow()` 自绘，但播放按钮仍是 lil-gui controller 的 DOM。
+  方向 / 循环按钮的图标与高亮都随状态变（`→`/`←`、`∞`/`1×`，琥珀/蓝）。
+- **帧数输入框延迟提交**（`ui/gui.js::installDeferredFrameInput()`）：lil-gui 的 `$input` 会在 `input`
+  事件里直接 `setValue()`，导致打字时滑块动、但因为 `gotoFrame()` 提前返回画面不跳。
+  这里在 controller 父节点的**捕获阶段**拦住 `$input` 的 `input/change/keydown/wheel`，
+  输入中只标 `dirty`，Enter 才 `gotoFrame(v,{force:true})`，Esc/失焦撤销；滑块拖动仍即时生效。
 - 标签上的 ✖ → `actions.closePane()`：删掉该子窗口的全部文件/等值面/场景对象；
   关掉最后一个时自动补一个空子窗口（否则没有「活动窗口」可用）。
 - 出图只出**活动子窗口**（一张图只出一个体系）。
+
+### 5.16 倒空间：布里渊区与 k-path（v1.13.0，改代码前必读）
+
+模块分工：`geom/brillouin.js`（纯几何）→ `geom/kpath.js`（规划 + 导出文本，import brillouin）
+→ `app/actions.js::currentKPath()`（**唯一业务入口**，把 store/state 喂给纯函数）
+→ `view/reciprocal_view.js::buildBZ(plan)`（只画，不算）
+→ `ui/gui.js::refreshBZUI()`（注册到 `hooks`，统一刷新面板与几何）。
+
+**六条铁律**
+
+1. **量纲不同**：倒空间是 2π/Å，实空间原子坐标是 Å。`reciprocalVectors()` 是 **2π 约定**
+   （`B_i·C_j = 2πδ_ij`，由 `axisMatrix(C)` 求逆后转置得到）。场景里的 BZ 一律
+   `world = center + s·k`，其中 `s = 0.55·平均边长·bzScale / bz.radius`。
+   **形状/夹角/线段比例准确，绝对尺寸只是排版** —— 任何真实 k 值都必须来自
+   `plan.points[].fracPrim / fracCell / cart` 与导出文件，绝不能从屏幕上量。
+2. **标准高分点定义在原胞基上**：`KPATH_LATTICES` 的分数坐标是相对**原胞倒格矢**的。
+   用户给的常是常规胞（fcc 立方胞等），`primitiveCell(C,'fcc'|'bcc')` 会按 F/I 格心转换；
+   已经传进来的是原胞时（a=b=c 且 α≈60° / 109.47°）**绝不二次转换**。
+   导出 VASP KPOINTS 时再用 `kToFrac(Bcell, cart)` 反算回当前（POSCAR）晶胞的倒格矢基，
+   否则 fcc 的 X 会写错基（原胞 (1/2,0,1/2) ⇄ 常规胞 (0,1,0)）。
+3. **体积守恒是不变量**：`V(BZ) = |det B| = (2π)³ / V(cell)`。半空间裁剪
+   （`k·G ≤ |G|²/2`，G 取 shell=2 内所有非零倒格矢，从大立方体逐面裁）输出
+   `vertices/faces/edges/faceNormals`，`bz.valid` 就是这个校验。改算法先跑
+   `selftest.mjs` 的 sc/fcc/bcc/hex 四组 8-6-12 / 24-14-36 / 14-12-24 / 12-8-18 断言。
+4. **标准路径只覆盖 6 种格型**（cP/cF/cI/tP/oP/hP，表按 ASE / Setyawan 2010 核对）。
+   其余 Bravais 格需要边长比/角度的分支参数与标准化原胞 → **不猜、不硬套**，
+   回落 `geometricHighPoints(bz)` 生成的 Γ→面心路径，并在 `plan.warnings` 与面板里
+   明确写「非 Setyawan 标准约定 / 请用 SeeK-path」。格心信息只从文件空间群符号的
+   **首字母 P/I/F/C/R** 读取（MS `msSymmetry`、CIF `cube.spaceGroup`），不做对称性判定。
+5. **per-pane**：`pane.bz = {group, mats, geos, textures}`，开关/格型/缩放/配色全在
+   `pane.disp`。`closePane()` / `clearAll()` 必须调 `disposeBZ(p)`（含 canvas 纹理）；
+   `setActive()` 必须调 `hooks.refreshBZUI()`。`SPHERE_GEO` / `CYL_GEO` 是共享几何，别 dispose。
+   `refreshBZUI()` 用 `lastBZKey`（含 pane id + 晶胞 + 全部绘制参数）去重，多次刷新只重建一次。
+6. **导出是纯文本生成**：`kpathVASP/txt/json(plan)` 不改状态。`saveText()` 必须在用户手势
+   回调里**直接**调用（中间不要 await），否则 `showSaveFilePicker` 的 transient activation 失效。
+   VASP KPOINTS 第 2 行必须是**纯整数**（采样点数），`!` 注释只出现在 k 点行尾。
+
+### 5.17 周期性折叠与大体系渲染（v1.14.0，改代码前必读）
+
+模块分工：`geom/wrap.js`（纯函数，只认 `atoms / C / origin / mode / bonds`）、
+`geom/wrap_bonds.js`（**逐原子折叠的跨周期键截断**，纯几何）→
+`view/molecule.js::buildMolecule()`（**在建立周期镜像之前**应用折叠，只生成一份显示用数组；
+逐原子模式再在画键时调 `bondCrossStubs` 把穿盒长棍截成两截）→
+`ui/gui.js`（下拉+恢复按钮**放在合并后的「晶胞与周期」面板内**，per-molecule 状态存在 `pane.molDisp.atomWrap`）。
+
+**折叠铁律**
+
+1. **绝不改原始数据**：`wrapAtoms()` 返回新数组、新 `xyz`；`cube.atoms` / `cube.frames` / `cellBackup`
+   一个字节都不动。所以「不折叠」是零成本无损恢复，改晶胞 / 切帧 / 摆正取向都不会叠加变换。
+2. **必须走矩阵求逆**：`f = M⁻¹·(xyz − origin)`，M 的列 = C0/C1/C2；不能拿边长去除（三斜会错）。
+   与 `geom/cell.js` 的「axes 是步长」是同一类坑。
+3. **模式语义**：`off` 原样；`atom` 逐原子 `f − floor(f)`；`molecule` 用
+   `connectedGroups(nat, bonds)` 并查集分组，按**质心**整组平移整数晶胞，不逐原子取模
+   （分子完整、边缘探出盒外 = MS 直出图效果）。
+   若某根键两端分数差 > 0.5（文件已取模的 0.99↔0.01），整组判为「边缘直接键连分子」保持原样不折叠。
+4. **逐原子折叠的跨周期键必须截断**：逐原子取模后，跨边界的两原子被搬到 0.99/0.01，直接连会得到一条
+   **穿盒长棍**。`wrap_bonds.js::bondCrossStubs()` 把分数差取最短路径（|Δf|>0.5 时 ∓1）得到真实键方向，
+   再用 Liang–Barsky（`clipToUnitBox`）把「原子→原子+真实方向」夹进 [0,1]³，得到**从每个原子到晶胞壁**的两截；
+   球棍式走 `addStub`（整截单元素着色），线式在 `addLines` 里同法断开。仅在 `atomWrap==='atom'` 时启用。
+5. 分组只用 `cube.bonds`（显式键）或 `detectBonds(base)`；**叠加显示的其它结构不折叠**
+   （它们是独立文件，用主结构的晶胞去折会语义错乱）。
+6. 折叠发生在周期镜像复制**之前**，所以 `bondsFor(atoms, {explicit:{bonds,nat}})` 的镜像下标映射仍成立。
+
+**实例化渲染铁律**
+
+1. 球/棍按**元素序号**收集 `Matrix4`（`sphereMatrix` / `rodMatrix`），最后
+   `flushInstances()` 每种元素各建一个 `InstancedMesh`；球与棍共用 `elMat(Z)` 缓存的材质，
+   因此「棍按两端元素分两截着色」的视觉效果与旧版一致，`updateAtomLook/Color` 也仍是就地改材质。
+2. `computeBoundingSphere()` **必须调**：否则视锥剔除按单位几何算，转视角时整块分子消失；
+   `computeBoundingBox()` 是 `frameCamera()` 里 `Box3.setFromObject` 取景需要的。
+3. `disposeMolecule()` 要遍历 `molGroup` 对 `InstancedMesh` 调 `mesh.dispose()` 释放实例矩阵显存；
+   共享的 `SPHERE_GEO` / `CYL_GEO`（含低模版）**永远不能 dispose**。
+4. 线式（`addLines`）仍是一整个 `BufferGeometry` 的 `LineSegments`，不参与实例化。
+5. **draw call 不等于三角形数**：实例化把 System_27 的 3.6 万次 draw call 降到 21 次，
+   但 32×24 球仍会生成约 975 万三角形，集显/软件渲染照样卡 → 所以还要 LOD。
+6. **LOD**：`atoms.length > LOD_ATOMS(1500)` 自动用 `SPHERE_LOW_GEO(8×6)` / `CYL_LOW_GEO(8 段)`
+   + `MeshLambertMaterial`（约 175 万三角形）；`atomLod='high'` 强制高模 + `MeshPhysicalMaterial`
+   出论文图。`updateAtomLook()` 必须跳过 Lambert（`userData.simple`），否则改到不存在的属性。
+
+**解析 / 检测铁律**
+
+1. `sniffXTD` 必须接受 `<XSD>` 根：MS 24.1 的 `.xtd` 根元素就是 `<XSD Version="24.1">`。
+   嗅探落空会让 `readCubeAuto` 把 6.3 MB 全文挨个喂给十几个 sniff（多个 sniff 会 `split(/\r?\n/)` 全文）。
+2. 大 MS 文档（>256 KB）走 `scanMSNodes()` 扁平伪树，只为本模块用到的标签建节点；
+   **不要**恢复成完整建树（十几万节点）。小文档仍走 `parseXML()` 保持嵌套语义。
+   `<Atom3d ImageOf=… Visible="0"/>` 是镜像原子引用，无坐标，**先跳过再判元素**，且只汇总 1 条提示。
+3. `detectBonds()` 的空间哈希：格边长 `2·scale·maxRc`，只查 27 个邻桶；
+   结果必须 `sort((a,b)=>a[0]-b[0]||a[1]-b[1])`，与旧 O(N²) 逐位一致（`selftest` 有暴力法对照）。
+4. 无头回归必须保证**静态服务器存活**并 `Page.bringToFront`：服务器挂掉 / 后台标签 rAF 节流
+   都会把 `busyYield()` 等两帧放大成几十秒的假「加载慢」。
+
+---
+
+### 5.18 键级来源与多键并列方向（v1.14.0，改代码前必读）
+
+**数据链路**（顺序不能乱）：
+
+```
+io/ 解析器 → cube.bonds[{i,j,order,type}] + cube.bondOrderSource
+  → geom/bonds.js::bondsFor()        显式键优先；周期镜像时整体平移复制 + 距离判据补跨边界键
+  → geom/bond_order.js::applyBondOrderMode()   off / file / distance（决定键级）
+      ├─ off                         → 全单键（键型归一）
+      ├─ file + explicit/conect-multi → 原样用文件键级
+      ├─ file + connectivity         → perceiveOrdersOnBonds()  沿用文件连接，只按距离分档
+      ├─ file + none                 → **全单键，不推断**（2026-11-13 收紧）
+      └─ distance                    → perceiveBondOrders()     忽略文件，连接+键级整套重推
+  → opts.aromatic === false 时 kekulizeAromatic() 把 aromatic 全部改判成交替单/双
+  → geom/bonds.js::buildBondPerps()  为多股键预算局部平面并列方向
+  → view/molecule.js::addAtomsTo()/addLines() 里 applyBondStyle()  界面「键型」的最后强制覆盖
+  → bondStrands()（多股收细 rScale 1.0/0.78/0.62）→ bondSegments() → InstancedMesh
+```
+
+**九条铁律**
+
+1. **PDB `CONECT` 不携带键级**（wwPDB v3.3）。规范要求连接表**双向冗余**，
+   所以「某个原子对出现 2 次」是规范行为、绝不能当双键。`pdbBonds()` 只在同一 source 内计数重复：
+   行内重复 target 或「source + target 顺序完全相同」的整行重复（Jmol 兼容的非标准约定）
+   才解释成 order 2/3。检测到才给告警，`bondOrderSource='conect-multi'`；没检测到时标准文件
+   行为一字不变。GaussView 导出的 PDB 会丢掉 mol 里的键级，这是**格式限制不是 bug**。
+2. **`bondOrderSource` 由解析器标记**：`explicit`（MDL/MOL2/CIF）/ `conect-multi` /
+   `connectivity`（标准 PDB / MS xsd·xtd）/ `none`（xyz / cube / crd 等）。
+   `file` 档靠它判断「文件有没有键级记录」——别改成按 `bonds.some(order>1)` 猜，
+   全单键的 MDL 文件也有显式键级记录。
+   **有连接无键级（`connectivity`）必须沿用文件连接**：只判键级、不重推连接。
+   用 1.06·S 重推会把长键/配位键整批丢掉（实测 MS `System_27.xtd` 11078 根 → 7866 根，
+   实例总数 35795 → 28425）。入口是 `perceiveOrdersOnBonds(atoms, base)`，
+   与 `perceiveBondOrders` 共用 `refineOrders()`（价态裁剪 → 芳香环 → Kekulé → 体检）。
+3. **价态只约束「键级」、不约束「连接」**（2026-11-13 调研后定稿）：
+   GaussView / OpenBabel·Avogadro / OEChem / xyz2mol·RDKit 在判键级时**全部**用价态做硬约束，
+   唯一「不考虑价态」的 Jmol 从几何**根本不判多重键**。反过来用价态卡连接会漏键
+   （Na⁺…O 配位、SF₆ 的 S=6、PCl₅ 的 P=5）。所以：连接纯距离（`detectBonds`），
+   价态只在升级双/三键时把关（`fitsValence`），自由基因此「宁可少配也不越价」。
+   **价态账本初始化必须每根键记 1 价**（不是 `max(1, order)`），否则 C≡C 会算出 5 价被误降成单键。
+   **芳香原子跳过价态体检**（`valenceAudit`）：离域键按 1 或 1.5 折算都不与典型价态可比。
+   距离推断是形式键级、非量化键级；项目用自己的共价半径表（C=0.76）而非 GaussView 经验表（C=0.77）。
+4. **芳香环判定是三道判据，不能只看距离**：`ringInfo()` 在共轭候选子图上做限深 DFS
+   （4/5/6 条边 = **5/6/7 元环**），命中后还要过：
+   ① **距离** `d ≤ 1.00·(rᵢ+rⱼ)`（`RING_MAX_RATIO`）—— 只负责「把像环的找出来」；
+   ② **近平面** 最大偏离 < `RING_PLANE_TOL(0.25 Å)`；
+   ③ **配位数/价态** `canPiAtom()`：C/Si 需 σ ≤ 3，N/P σ ≤ 3，O/S σ ≤ 2（它们可用孤对）。
+   ⚠ 距离门槛**放宽到 1.00 是刻意的**：MM/力场结构里苯环常被拉到 1.47 Å（System_27.xtd 实测），
+   按 GaussView 共振档 0.94 卡会让一整片苯环识别失败（表现为「芳环不显示 / Kekulé 少一根双键」）。
+   化学合理性由 ②③ 兜住：环己烷 1.53/1.52 = 1.007 连距离都过不了，环己烯 1.50 靠 σ=4 的碳挡掉。
+   命中后由调用方把整环改成 `order=1 + type='aromatic'`（要**撤掉**距离档先前给的双/三键）。
+   `ringBudget`（默认 20 万步）耗尽即放弃环识别。环数用 **E − V + C**（`cyclomatic()`）。
+5. **Kekulé 化 = 最大匹配，不是贪心**。`kekuleAssign()` 先按价态过滤合法边，再二着色：
+   二部图用 **Kuhn 增广路**求最大匹配，含 5 元奇数环（非二部）时退回按键长贪心。
+   匹配天然保证「没有两根双键共用一个原子」——只靠价态上限不行（苯环碳能连吃两根双键、
+   稠环桥头碳有 3 根环键）。键长只用于打破平局，且**量化到 1e-3 Å**（理想几何里全等长）。
+6. **芳香键的内圈虚线必须朝环心**。`bondStrands()` 的芳香分支是「实线留在键轴上 + 虚线偏 `AROM_INSET`」，
+   偏移的**符号**来自 `ringDirs()`（环顶点序列算环心）、由 `view/molecule.js::aromSides()` 与 perp 点乘取正负。
+   稠环共用边属于两个环 → `sides` 给两个符号 → 两侧各画一条。**别再用 `perp` 的原始正负直接画**：
+   `localPlanePerp()` 只保证「垂直于键轴且在平面内」，符号是任意的，会让虚线跑到环外。
+7. **芳香内圈虚线要两端截断**：`bondSegments(..., {trim})` 沿键轴两端各收 16%，
+   否则虚线顶到原子、相邻两根在顶点交叉成一团；截断后一圈虚线围成内接多边形（六元环 = 内六边形）。
+8. **价态约束键级是内部规则、恒开**（不是显示选项）：`bond_order.js::fitsValence()` 在升级双/三键时
+   按 `TYPICAL_VALENCE` 把关，超了降回单键。纯距离结果只能从纯函数 API 拿
+   （`applyBondOrderMode(..., {valenceCap:false})`）。
+9. **多键并列方向必须落在分子局部平面内**。`perpBasis()`（按坐标轴 Gram–Schmidt）只作为
+   **无邻居 / 线性分子**的回退：平面分子的键轴也在平面内时它会选到 z，两股双键上下叠、正面重合。
+   `localPlanePerp()` 用两端**其它邻居**求局部法向 `n`、`p = normalize(n × d)`；
+   `bondStrands(a,b,order,type,sep,perp)` 的第 6 参若给了会**重新正交化**（截断键换了方向，
+   旧 perp 未必还垂直）。`buildBondPerps()` 返回的 Map key 是 `` `${i},${j}` ``，与主结构、
+   叠加结构、线式三处传的是同一份，别在别处重新算一遍。
+
+---
 
 ## 6. 扩展点一览
 
@@ -524,5 +761,6 @@ v1.7.0 的 bug 就在这：`renderAll` 只改了 `pane.aspect`，没写进相机
 | 输出文件解析 | `compute/outputs.js` → `registerOutputParser`（已内置 Gaussian log 参考实现） | 同上 |
 | 对话能力 | `chat/index.js` → `registerChatAdapter` + `buildContextSummary()` | 同上 |
 | 一个新参数 | `app/state.js` 加字段 → `ui/gui.js` 加一行 `add()` | 是 |
+| 更多格型的标准 k-path | `geom/kpath.js` 的 `KPATH_LATTICES` 加表项（若依赖边长比，再补 `detectLattice` 的分支参数）；`LATTICE_OPTIONS` 会自动带上 | 是（下拉自动多一项） |
 
 详细步骤与代码示例见 [DEV_GUIDE.md](DEV_GUIDE.md)。

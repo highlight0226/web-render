@@ -42,32 +42,72 @@ export function bindKeys() {
 
 /** 文件输入 / 背景图片 / 右键菜单 / 拖放 */
 export function bindUI() {
-  // 「载入文件」= 新开一个子窗口（当前子窗口的内容保持原样）
-  document.getElementById('file').addEventListener('change', e => {
-    loadFiles(e.target.files);
-    e.target.value = '';
-  });
-  // 「导入分子」= 并入**当前**子窗口（newPane:false），两个结构会同时显示
-  const imp = document.getElementById('import');
-  if (imp) imp.addEventListener('change', e => {
-    importFiles(e.target.files);
-    e.target.value = '';
-  });
+  // 三个语义各自一个隐藏 input（避免共享「当前模式」状态，右键菜单也能直接 .click()）
+  //   #file   = 载入：新开子窗口（原行为，不变）
+  //   #import = 导入：作为新帧（插到当前帧的下一帧）
+  //   #insert = 插入：并入当前子窗口，与已有分子叠加显示
+  const bindPick = (id, mode) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('change', async e => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = '';                    // 同一文件可再次选择
+      if (!files.length) return;
+      if (mode === 'load') await loadFiles(files);
+      else await importFiles(files, { addAs: mode === 'merge' ? 'merge' : 'frames' });
+    });
+  };
+  bindPick('file', 'load');
+  bindPick('import', 'frames');
+  bindPick('insert', 'merge');
+
+  // 顶栏下拉按钮：选中一项 → 点开对应的隐藏 input
+  const addBtn = document.getElementById('addBtn');
+  const addMenu = document.getElementById('addMenu');
+  if (addBtn && addMenu) {
+    addBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      addMenu.classList.toggle('show');
+    });
+    addMenu.addEventListener('click', e => {
+      const item = e.target.closest('[data-act]');
+      if (!item) return;
+      e.stopPropagation();
+      addMenu.classList.remove('show');
+      const el = document.getElementById(item.dataset.act === 'load' ? 'file'
+        : item.dataset.act === 'insert' ? 'insert' : 'import');
+      if (el) el.click();
+    });
+  }
   document.getElementById('bgfile').addEventListener('change', e => {
     if (e.target.files && e.target.files[0]) loadBgImage(e.target.files[0]);
     e.target.value = '';
   });
 
-  // 右键 → 选项菜单（OrbitControls 的 RIGHT 已置空，不会同时转视角）
+  // 右键 → 应用自己的选项菜单（OrbitControls 的 RIGHT 已置空，不会同时转视角）。
+  // 画布上的 contextmenu 仍交给 showMenu；其它区域/默认浏览器右键菜单一律抑制，
+  // 避免与浏览器鼠标手势/原生菜单叠加。
   S.renderer.domElement.addEventListener('contextmenu', showMenu);
+  window.addEventListener('contextmenu', e => { e.preventDefault(); }, true);
+  // 右键按下也阻止默认动作，避免浏览器把“按住右键拖动”解释成鼠标手势/前进后退。
+  // 只拦右键，不影响左键旋转/选择；contextmenu 仍会触发画布上的 showMenu。
+  window.addEventListener('mousedown', e => { if (e.button === 2) e.preventDefault(); }, true);
+  window.addEventListener('auxclick', e => { if (e.button === 2) e.preventDefault(); });
 
   document.addEventListener('pointerdown', e => {
     const menu = document.getElementById('menu');
     if (menu.style.display === 'block' && !menu.contains(e.target)) menu.style.display = 'none';
+    const addMenu = document.getElementById('addMenu');
+    if (addMenu && addMenu.classList.contains('show') && !addMenu.contains(e.target)
+        && e.target.id !== 'addBtn') addMenu.classList.remove('show');
   }, true);
 
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') document.getElementById('menu').style.display = 'none';
+    if (e.key === 'Escape') {
+      document.getElementById('menu').style.display = 'none';
+      const addMenu = document.getElementById('addMenu');
+      if (addMenu) addMenu.classList.remove('show');
+    }
   });
 
   const stop = ev => { ev.preventDefault(); ev.stopPropagation(); };

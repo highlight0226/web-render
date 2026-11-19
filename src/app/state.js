@@ -28,11 +28,9 @@ export const state = {
   bondScale: BOND.scale, // 上限系数：d < bondScale × (rcov_i + rcov_j)
   bondMin: BOND.min,     // 下限（Å），排除重合副本产生的伪键
 
-  // ---- 周期性显示（分子）：每轴 [负向镜像数, 正向镜像数]，含 0 即单元本身 ----
-  molP: { xLo: 0, xHi: 0, yLo: 0, yHi: 0, zLo: 0, zHi: 0 },
-
-  // ---- 晶胞盒子（只画单元晶胞）----
-  // 注：showCell / cellColor / cellRadius 已改为按子窗口存（见文件末尾代理），这里不再写死。
+  // ---- 周期性显示（molP）与晶胞盒子（showCell 等）----
+  // v1.15.0 起改为**每个分子一份**（同一子窗口里插入多个分子时各自独立），见文件末尾的
+  // MOL_DISP_DEFAULTS / molDispFor()。这里不再写死，全部由访问器路由。
 
   // ---- 出图 ----
   bg: '#ffffff',         // 底色（同时用作渲染清屏色）
@@ -73,40 +71,126 @@ Object.defineProperty(state, 'molCube', {
   configurable: true,
 });
 
-// ---------------------------------------------------------------- 每个子窗口独立的「显示 / 外观」状态
+// ---------------------------------------------------------------- 显示 / 外观状态
 //
-// v1.10.0 起按子窗口存（与上面的 molCube 同思路的访问器代理）。
-// 之前这些是全局面板状态：分屏时在一个子窗口里把「显示盒子 / 显示分子 / 球棍模式…」改了，
-// 其它子窗口的几何不会跟着变、GUI 勾选框也不反映当前窗口 → 属于同一类 bug（见 CHANGELOG v1.10.0）。
-// 现在 `state.X` 的读写都落到「活动子窗口」的 `pane.disp` 上；切窗口时用 updateDisplay 刷新面板即可。
-const DISP_DEFAULTS = {
-  showMol: true, overlayMol: true,
+// v1.10.0 起按子窗口存；v1.15.0 起进一步拆分：
+//   · **窗口级** `pane.disp`：BZ / k-path / LOD 等属于整个视口的设置；
+//   · **分子级** `pane.molDisp`（Map<cube, disp>）：分子显示、键型键级、周期性、多帧、
+//     晶胞盒子等 —— 同一子窗口插入多个分子后，每个分子各有一份，由「分子来源」下拉切换。
+// `state.X` 仍是统一入口：访问器按字段归属自动路由到这两者之一，所有现有模块无需改读写方式。
+
+/** 分子级默认设置（每个 cube 一份，切「分子来源」即切到它的这一份） */
+const MOL_DISP_DEFAULTS = {
+  showMol: true,
   showCell: false, cellColor: '#6b7280', cellRadius: 0.03,
   molMode: 'bs', ballScale: 1.35, bondRadius: 0.13,
   atomLook: 'steel', atomColor: 'vmd',
+  bondStyle: 'auto',
+  bondOrderMode: 'file',
+  bondAromatic: true,
+  bondSep: 2.8,
+  frameIndex: 0,
+  frameFps: 8,
+  frameReverse: false,
+  frameLoop: true,
+  cellMode: 'params',
+  atomWrap: 'off',
+  // 周期性镜像：每轴 [负向镜像数, 正向镜像数]，含 0 即单元本身（每分子独立）
+  molP: { xLo: 0, xHi: 0, yLo: 0, yHi: 0, zLo: 0, zHi: 0 },
 };
 
-/**
- * 取某子窗口的 disp（缺则补默认；无活动窗口时回退到共享默认对象，仅用于只读）。
- * @param {object} [pane] 默认活动子窗口
- */
+/** 窗口级默认设置（切分子不改变） */
+const PANE_DISP_DEFAULTS = {
+  overlayMol: true,          // 兼容旧字段：v1.15.0 起所有 cube 都各自渲染，恒为 true 语义
+  atomLod: 'auto',
+  showBZ: false,
+  bzShowPath: true,
+  bzLabels: true,
+  bzScale: 1.0,
+  bzOffset: 1.35,
+  bzOpacity: 0.16,
+  bzColor: '#4f8cff',
+  bzPathColor: '#ff7a45',
+  kLattice: 'auto',
+  kPoints: 20,
+};
+
+/** 取某子窗口的窗口级 disp（缺则补默认；无活动窗口时回退到共享默认对象，仅用于只读） */
 export function paneDisp(pane) {
   const p = pane || session.active;
-  if (!p) return DISP_DEFAULTS;
-  if (!p.disp) p.disp = { ...DISP_DEFAULTS };
+  if (!p) return PANE_DISP_DEFAULTS;
+  if (!p.disp) p.disp = { ...PANE_DISP_DEFAULTS };
   return p.disp;
 }
 
-/** 新建子窗口时用来继承「当前窗口」的显示 / 外观设置（没有则取默认） */
+/** 新建子窗口时用来继承「当前窗口」的窗口级设置 */
 export function currentDisp() { return { ...paneDisp() }; }
 
-for (const k of Object.keys(DISP_DEFAULTS)) {
+const cloneMolDisp = (d) => ({ ...d, molP: { ...(d.molP || MOL_DISP_DEFAULTS.molP) } });
+
+/** 新建子窗口时继承「当前分子」的分子级设置（第一个 cube 会用它初始化自己的那份） */
+export function currentMolDisp() { return cloneMolDisp(activeMolDisp()); }
+
+/**
+ * 取某子窗口里某个 cube 的**分子级** disp。没有就新建（默认从模板继承，通常是当前分子）。
+ * ⚠ key 用 cube 对象本身而不是下标 —— 删除文件后下标会重排，对象引用不会。
+ */
+export function molDispFor(pane, cube, template) {
+  const p = pane || session.active;
+  const fallback = template || (p && p.molDispTemplate) || MOL_DISP_DEFAULTS;
+  if (!cube) return cloneMolDisp(fallback);  // 空窗：只用临时副本，绝不往 Map 里塞 undefined
+  if (!p) return cloneMolDisp(fallback);
+  if (!p.molDisp) p.molDisp = new Map();
+  let d = p.molDisp.get(cube);
+  if (!d) {
+    d = cloneMolDisp(fallback);
+    p.molDisp.set(cube, d);
+  }
+  return d;
+}
+
+/** 活动子窗口当前「分子来源」的那份分子级设置 */
+export function activeMolDisp(pane) {
+  const p = pane || session.active;
+  const cube = p && p.cubes[p.molCube || 0];
+  return cube ? molDispFor(p, cube) : cloneMolDisp(MOL_DISP_DEFAULTS);
+}
+
+/** 删除 cube 时顺手丢掉它的设置，避免 Map 持有已卸下的结构 */
+export function dropMolDisp(cube, pane) {
+  const p = pane || session.active;
+  if (p && p.molDisp) p.molDisp.delete(cube);
+}
+
+for (const k of Object.keys(PANE_DISP_DEFAULTS)) {
   Object.defineProperty(state, k, {
     get() { return paneDisp()[k]; },
     set(v) { const p = session.active; if (p) paneDisp(p)[k] = v; },
     enumerable: true, configurable: true,
   });
 }
+for (const k of Object.keys(MOL_DISP_DEFAULTS)) {
+  if (k === 'molP') continue;                  // molP 用下面的稳定代理，见下
+  Object.defineProperty(state, k, {
+    get() { return activeMolDisp()[k]; },
+    set(v) { const d = activeMolDisp(); if (d) d[k] = v; },
+    enumerable: true, configurable: true,
+  });
+}
+
+// molP 是**对象**，GUI 的 addRangeRow 在装配时就抓住了 `state.molP` 的引用。
+// 若每次切分子都换成新对象，滑块会继续写旧分子 → 必须做成稳定的代理对象，
+// 内部读写再路由到当前分子的 molP。
+const MOL_P_KEYS = ['xLo', 'xHi', 'yLo', 'yHi', 'zLo', 'zHi'];
+const molPProxy = {};
+for (const k of MOL_P_KEYS) {
+  Object.defineProperty(molPProxy, k, {
+    get() { return activeMolDisp().molP[k]; },
+    set(v) { activeMolDisp().molP[k] = v; },
+    enumerable: true, configurable: true,
+  });
+}
+Object.defineProperty(state, 'molP', { value: molPProxy, enumerable: true, configurable: true });
 
 
 
@@ -165,6 +249,44 @@ export const PROJ_MODES = { '正交 Orthographic': 'ortho', '透视 Perspective'
 /** 显示模式：lil-gui 的 OptionController 用「键=标签、值=代码」→ 键必须可读、值必须是 buildMolecule 认识的代码 */
 export const MODES = { '球棍式': 'bs', '空间填充(CPK)': 'cpk', '棍式': 'stick', '线式': 'line' };
 export const MODE_NAMES = { bs: '球棍式', cpk: '空间填充(CPK)', stick: '棍式', line: '线式' };
+
+/** 键型（v1.11.0）：auto 按文件自带键级；其余强制按所选画法（覆盖规则见 geom/bonds.js applyBondStyle） */
+export const BOND_STYLES = {
+  '自动(按文件)': 'auto', '单键': 'single', '双键': 'double', '三键': 'triple',
+  '虚线': 'dashed', '一实一虚': 'mixed', '芳香键(一实一虚)': 'aromatic',
+};
+/** 反向表（代码 → 中文名）：状态栏提示用，别再手写一份容易走偏的字面量 */
+export const BOND_STYLE_NAMES = Object.fromEntries(
+  Object.entries(BOND_STYLES).map(([k, v]) => [v, k]),
+);
+
+/**
+ * 键级来源（v1.14.0，验收 v1.11.0 ② 时新增；2026-11-13 简化为三档并收紧「基于文件」）：
+ *   off      全单键
+ *   file     只信文件：MDL/MOL2/CIF 的键级 + PDB 重复 CONECT 的非标准约定。
+ *            文件**没有**键级记录时分两种情形：
+ *              · 有连接（标准 PDB / MS xsd·xtd，source='connectivity'）→ **沿用文件连接、只按距离判键级**；
+ *              · 无任何键信息（xyz / cube / crd，source='none'）→ **全单键，不做任何推断**
+ *                （2026-11-13 用户要求：这一档的语义就是「文件说什么就画什么」）。
+ *   distance 多键级（基于距离）：忽略文件一切键信息，按 GaussView 式阈值重判连接与键级（含单键）
+ * 判据与调研依据见 geom/bond_order.js 文件头。
+ */
+export const BOND_ORDER_MODES = {
+  '全单键': 'off',
+  '多键级（基于文件）': 'file',
+  '多键级（基于距离）': 'distance',
+};
+export const BOND_ORDER_MODE_NAMES = Object.fromEntries(
+  Object.entries(BOND_ORDER_MODES).map(([k, v]) => [v, k]),
+);
+
+/** 晶胞参数的输入形式（v1.11.0）：两种形式实时双向联动，这里只是「界面用哪一种」 */
+export const CELL_MODES = { '边长 + 夹角': 'params', '基矢 3×3': 'vectors' };
+
+/** 大体系渲染 LOD（v1.14.0）：低模几何 + Lambert 材质 vs 论文级高模 */
+export const LOD_MODES = {
+  '自动(按原子数)': 'auto', '强制简化(流畅)': 'low', '强制精细(论文图)': 'high',
+};
 
 /** 文件格式中文名（reader 返回的 kind → 状态栏显示名） */
 export const KIND_NAMES = {

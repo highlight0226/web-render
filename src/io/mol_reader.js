@@ -1,4 +1,4 @@
-// mol_reader.js -- 纯分子格式（xyz / pdb / mol2 / mdl mol / crd / cif）解析
+// mol_reader.js -- 纯分子格式（xyz / pdb / mol2 / mdl mol / crd / cif / GROMACS gro）解析
 //
 // 与 cube_reader.js 的区别：这些文件**只有原子坐标，没有体数据（格点）**，
 // 因此返回的对象带 hasGrid:false —— viewer 会据此禁止把它们当作等值面的数值来源，
@@ -17,33 +17,121 @@
 //   mdl   MDL CTfile V2000（定宽）/ V3000（M  V30 行）
 //   crd   CHARMM card（* 标题块 + 原子数行，可带 EXT）+ VMD 变体（TITLE + 打包 10F8.3）
 //   cif   IUCr CIF 1.1：loop 体是空白分隔（可跨行）；**应用对称操作**展开整个晶胞
+//   gro   GROMACS：固定列宽；坐标/盒向量 nm → Å；元素从残基/原子名推断
 
 import { elementFromToken } from './elements.js';
 import { parseSymops, expandSymmetry, fractToCart, cartToFract } from './symmetry.js';
+import { vectorsFromParams, paramsFromVectors } from '../geom/cell.js';
+import { declaredSystemKey, systemFromITNumber } from '../geom/crystal.js';
+
+// 晶胞参数 → 晶胞向量的**唯一实现**在 geom/cell.js（纯算法归 geom，view/io 都不该各写一份）。
+// 这里保留旧名字导出：本文件与已有的调用方（以及外部脚本）都还在用它。
+const cellVectorsFromParams = vectorsFromParams;
+export { cellVectorsFromParams };
 
 const NUM_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?$/;
 const isNum = (s) => NUM_RE.test(String(s).trim());
 const isIntStr = (s) => /^[+-]?\d+$/.test(String(s).trim());
 
+// ================================================================ 显式键（键级 / 键型）
+//
+// 只有部分格式自带键：MOL2(@<TRIPOS>BOND)、MDL molfile(V2000 键块 / V3000 BOND)、
+// PDB(CONECT，只有连接关系没有键级)、CIF(_geom_bond_*)。
+// xyz / crd / 绝大多数 cube 都不带 → 留给 geom/bonds.js 的距离判据。
+//
+// 统一形状：{ i, j, order, type }（i<j；order 1/2/3；type = solid / dashed / mixed / aromatic）。
+
+/** 归一化一条键记录（i<j，键级夹到 1..3） */
+function bondRec(i, j, order, type) {
+  const a = Math.min(i, j), b = Math.max(i, j);
+  return { i: a, j: b, order: Math.max(1, Math.min(3, Math.round(order) || 1)), type: type || 'solid' };
+}
+
+/** 同一对原子只留**先出现**的那条（CONECT 常双向重复、CIF 也可能重行） */
+function dedupeBonds(list) {
+  const seen = new Set(), out = [];
+  for (const b of list) {
+    const k = `${b.i},${b.j}`;
+    if (seen.has(k)) continue;
+    seen.add(k); out.push(b);
+  }
+  return out.length ? out : null;
+}
+
+/** MOL2 键类型 → [键级, 键型]；du/un/nc（哑键 / 未知 / 不连接）→ null（不画） */
+const MOL2_BOND = {
+  '1': [1, 'solid'], '2': [2, 'solid'], '3': [3, 'solid'],
+  ar: [1, 'aromatic'], am: [1, 'solid'],                 // am = 酰胺（按单键画）
+  du: null, un: null, nc: null,
+};
+
 /**
- * 由晶胞参数 (a,b,c, α,β,γ) 生成三条晶胞向量（Å），标准晶体学约定：
- *   a 沿 x 轴；b 在 xy 平面（夹角 γ）；c 由 α/β 的余弦关系解出。
- * @returns {number[][]|null} [C0,C1,C2]，参数退化时返回 null
+ * MOL2：@<TRIPOS>BOND 段，每行「键id 起点 终点 类型 [状态]」（原子序号**从 1 起**）。
+ * @returns {{i,j,order,type}[]|null}
  */
-export function cellVectorsFromParams(a, b, c, alpha, beta, gamma) {
-  if (!(a > 0 && b > 0 && c > 0)) return null;
-  const al = alpha * Math.PI / 180, be = beta * Math.PI / 180, ga = gamma * Math.PI / 180;
-  const sg = Math.sin(ga), cg = Math.cos(ga), cb = Math.cos(be), ca = Math.cos(al);
-  if (Math.abs(sg) < 1e-9) return null;
-  const cx = c * cb;
-  const cy = c * (ca - cb * cg) / sg;
-  const cz2 = c * c - cx * cx - cy * cy;
-  if (!(cz2 > 0)) return null;
-  return [[a, 0, 0], [b * cg, b * sg, 0], [cx, cy, Math.sqrt(cz2)]];
+function readMOL2Bonds(text, nat) {
+  const m = text.match(/@<TRIPOS>BOND\b[^\n]*\n([\s\S]*?)(?=@<TRIPOS>|$)/i);
+  if (!m) return null;
+  const out = [];
+  for (const R of m[1].split(/\r?\n/)) {
+    const t = R.trim().split(/\s+/);
+    if (t.length < 4) continue;
+    const i = parseInt(t[1], 10) - 1, j = parseInt(t[2], 10) - 1;
+    if (!(i >= 0 && j >= 0 && i < nat && j < nat && i !== j)) continue;
+    const map = MOL2_BOND[String(t[3]).toLowerCase()];
+    if (!map) continue;
+    out.push(bondRec(i, j, map[0], map[1]));
+  }
+  return dedupeBonds(out);
+}
+
+/** MDL V2000 键块：计数行第 4-6 列是键数；每条「1-3 起点 4-6 终点 7-9 类型」 */
+const MDL_BOND_TYPE = {
+  1: [1, 'solid'], 2: [2, 'solid'], 3: [3, 'solid'], 4: [1, 'aromatic'],
+  5: [1, 'solid'],    // 单或双（未定）→ 按单键
+  6: [1, 'aromatic'], // 单或芳香
+  7: [2, 'solid'],    // 双或芳香
+  8: [1, 'solid'],    // 任意
+};
+
+function readMDLV2000Bonds(lines, na, nb) {
+  const out = [];
+  for (let k = 0; k < nb; k++) {
+    const L = lines[4 + na + k];
+    if (L == null) break;
+    const i = parseInt(L.slice(0, 3), 10) - 1;
+    const j = parseInt(L.slice(3, 6), 10) - 1;
+    const ty = parseInt(L.slice(6, 9), 10);
+    if (!(i >= 0 && j >= 0 && i < na && j < na && i !== j)) continue;
+    const map = MDL_BOND_TYPE[ty] || MDL_BOND_TYPE[1];
+    out.push(bondRec(i, j, map[0], map[1]));
+  }
+  return dedupeBonds(out);
+}
+
+/** MDL V3000：M  V30 BEGIN BOND … 「序号 类型 起点 终点」 … END BOND */
+function readMDLV3000Bonds(text, na) {
+  const recs = collectV30Records(text);
+  const out = [];
+  let inBond = false;
+  for (const r of recs) {
+    const head = r.replace(/\s+/g, ' ').toUpperCase();
+    if (head === 'BEGIN BOND') { inBond = true; continue; }
+    if (head === 'END BOND') { inBond = false; continue; }
+    if (!inBond) continue;
+    const t = r.trim().split(/\s+/);
+    if (t.length < 4) continue;
+    const ty = parseInt(t[1], 10);
+    const i = parseInt(t[2], 10) - 1, j = parseInt(t[3], 10) - 1;
+    if (!(i >= 0 && j >= 0 && i < na && j < na && i !== j)) continue;
+    const map = MDL_BOND_TYPE[ty] || MDL_BOND_TYPE[1];
+    out.push(bondRec(i, j, map[0], map[1]));
+  }
+  return dedupeBonds(out);
 }
 
 /** 组装 viewer 用的结果对象（无体数据） */
-function molResult(name, atoms, hasCell, cellVec, cellParams, extra) {
+export function molResult(name, atoms, hasCell, cellVec, cellParams, extra) {
   return {
     name,
     atoms,
@@ -72,45 +160,163 @@ function isDummyCell(a, b, c) {
 export function sniffXYZ(text) {
   const bad = (r) => ({ ok: false, reason: r });
   if (!text || text.length < 8) return bad('文件太小，不像 XYZ');
-  const lines = text.split(/\r?\n/);
-  let i = 0;
-  while (i < lines.length && lines[i].trim() === '') i++;
-  if (i >= lines.length) return bad('空文件');
-  const n = parseInt(lines[i].trim(), 10);
-  if (!isFinite(n) || n <= 0 || !isIntStr(lines[i].trim())) {
-    return bad(`第 1 行「${lines[i].trim()}」不是原子数（XYZ 首行必须是整数）`);
+  // ⚠ 只按索引读前几行，**绝不 split 全文**：多帧轨迹可达数百 MB / 上千万行，
+  //   一次 split 就会生成上千万个字符串（既慢又爆内存）。
+  let p = 0;
+  const nextLine = () => {
+    while (p < text.length && (text.charCodeAt(p) === 10 || text.charCodeAt(p) === 13)) p++;
+    if (p >= text.length) return null;
+    const q = text.indexOf('\n', p);
+    const e = q < 0 ? text.length : q;
+    const raw = text.slice(p, e);
+    p = q < 0 ? text.length : q + 1;
+    return raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw;
+  };
+  let line = nextLine();
+  while (line !== null && line.trim() === '') line = nextLine();
+  if (line === null) return bad('空文件');
+  const head = line.trim();
+  const n = parseInt(head, 10);
+  if (!isFinite(n) || n <= 0 || !isIntStr(head)) {
+    return bad(`第 1 行「${head}」不是原子数（XYZ 首行必须是整数）`);
   }
   if (n > 5e6) return bad(`原子数 ${n} 过大`);
-  i++;                                                  // 注释行
-  if (i >= lines.length) return bad('缺少注释行');
-  i++;
-  if (i >= lines.length) return bad('缺少原子坐标行');
+  line = nextLine();                                    // 注释行
+  if (line === null) return bad('缺少注释行');
+  // 只抽查前 8 行坐标即可判定是 XYZ；完整校验在 readXYZ 里逐帧做（不必先读完 n 行）。
+  const want = Math.min(n, 8);
   let seen = 0;
-  for (let k = 0; k < n; k++, i++) {
-    if (i >= lines.length) return bad(`原子数声明 ${n} 个，实际只有 ${seen} 行坐标`);
-    const t = lines[i].trim().split(/\s+/);
-    if (t.length < 4) return bad(`第 ${i + 1} 行字段不足 4 个（应为 元素 x y z）`);
-    if (!/^[A-Za-z]/.test(t[0])) return bad(`第 ${i + 1} 行首字段「${t[0]}」不是元素符号`);
-    if (!isNum(t[1]) || !isNum(t[2]) || !isNum(t[3])) return bad(`第 ${i + 1} 行坐标不是数字`);
+  for (let k = 0; k < want; k++) {
+    const L = nextLine();
+    if (L === null) { if (seen === 0) return bad(`原子数声明 ${n} 个，实际只有 0 行坐标`); break; }
+    const t = L.trim().split(/\s+/);
+    if (t.length < 4) return bad(`第 ${k + 3} 行字段不足 4 个（应为 元素 x y z）`);
+    if (!/^[A-Za-z]/.test(t[0])) return bad(`第 ${k + 3} 行首字段「${t[0]}」不是元素符号`);
+    if (!isNum(t[1]) || !isNum(t[2]) || !isNum(t[3])) return bad(`第 ${k + 3} 行坐标不是数字`);
     seen++;
   }
+  if (seen === 0) return bad('缺少原子坐标行');
   return { ok: true, nat: n };
 }
 
+// 轨迹上限：只保留一个「帧数」防呆闸（防止病态文件产出上百万个 descriptor）。
+// ⚠ v1.14.1 起**取消了原来的 2,000,000 原子总上限**：那是「一次性解析所有帧」的产物，
+//   System_27.xyz（1001 帧 × 12693 原子 = 1270 万）会被它截到 157 帧。现在改为**懒解析**
+//   （只完整解析第 0 帧，其余帧切换时按需解析），因此不再需要按总原子数截断。
+const FRAME_HARD_MAX = 200000;
+
+/**
+ * 把 [start,end) 内的 n 行「元素 x y z」解析成原子数组。
+ * baseZ 给出时复用其元素序号（轨迹各帧原子顺序/元素通常不变，省掉逐行元素表的查表），
+ * 但坐标始终按本帧文本解析。返回 null 表示某行不是合法的「元素 x y z」。
+ */
+function parseXYZBody(text, start, end, n, baseZ) {
+  const atoms = new Array(n);
+  let p = start;
+  for (let k = 0; k < n; k++) {
+    let q = text.indexOf('\n', p);
+    if (q < 0 || q > end) q = end;
+    const t = text.slice(p, q).trim().split(/\s+/);
+    if (t.length < 4) return null;
+    let Z;
+    if (baseZ && baseZ[k]) Z = baseZ[k].Z;
+    else {
+      if (!/^[A-Za-z]/.test(t[0]) || !isNum(t[1]) || !isNum(t[2]) || !isNum(t[3])) return null;
+      Z = elementFromToken(t[0]);
+    }
+    // 元素后紧跟 x y z（第 2–4 列）；若还有第 5 列（电荷/自旋），按原实现忽略，不参与坐标。
+    if (!isNum(t[1]) || !isNum(t[2]) || !isNum(t[3])) return null;
+    atoms[k] = { Z, xyz: [parseFloat(t[1]), parseFloat(t[2]), parseFloat(t[3])] };
+    p = q + 1;
+  }
+  return atoms;
+}
+
+/**
+ * XYZ 多帧（拼接轨迹）：「N / 注释 / N 行坐标」不断重复。
+ * 帧序数从 0 起；首帧的原子数组直接就是 cube.atoms（不另存一份）。
+ *
+ * ⚠ v1.14.1：**懒解析**。一个大轨迹（如 1001 帧 × 12693 原子 ≈ 423 MB / 1270 万原子）
+ *   若一次性建出 1270 万个 `{Z,xyz}` 对象会占 1–2 GB 并卡死。现在只：
+ *   ① 用索引扫描一遍文本，记下每帧的字符区间 [bodyStart, bodyEnd) 与注释；
+ *   ② 完整解析第 0 帧（= cube.atoms）；
+ *   ③ 其余帧挂 `cube.frameLoader(idx)`，`frameAtoms(cube,i)` 首次访问时才解析（见 geom/frames.js）。
+ *   全过程**不 split 全文**（否则 1290 万行字符串照样爆内存）。
+ */
 export function readXYZ(text, name) {
   const s = sniffXYZ(text);
   if (!s.ok) throw new Error(`XYZ 解析失败：${s.reason}`);
-  const lines = text.split(/\r?\n/);
-  let i = 0;
-  while (i < lines.length && lines[i].trim() === '') i++;
-  const n = parseInt(lines[i].trim(), 10);
-  i += 2;                                               // 原子数 + 注释
-  const atoms = [];
-  for (let k = 0; k < n; k++, i++) {
-    const t = lines[i].trim().split(/\s+/);
-    atoms.push({ Z: elementFromToken(t[0]), xyz: [parseFloat(t[1]), parseFloat(t[2]), parseFloat(t[3])] });
+  const warnings = [];
+  const frames = [];
+  const len = text.length;
+  let p = 0;
+  let firstAtoms = null;
+
+  while (true) {
+    // 跳过空行（只认 \n / \r）
+    while (p < len) { const ch = text.charCodeAt(p); if (ch === 10 || ch === 13) p++; else break; }
+    if (p >= len) break;
+    const hdrEnd = text.indexOf('\n', p);
+    const hdrRaw = (hdrEnd < 0 ? text.slice(p) : text.slice(p, hdrEnd)).replace(/\r$/, '');
+    const head = hdrRaw.trim();
+    if (!isIntStr(head)) break;                        // 后面不是帧头 → 正常收尾
+    const n = parseInt(head, 10);
+    if (!(n > 0)) break;
+    if (hdrEnd < 0) { warnings.push(`第 ${frames.length} 帧缺少注释行，未读取该帧及之后内容`); break; }
+    // 注释行
+    const cEnd = text.indexOf('\n', hdrEnd + 1);
+    const comment = (cEnd < 0 ? text.slice(hdrEnd + 1) : text.slice(hdrEnd + 1, cEnd)).replace(/\r$/, '');
+    const bodyStart = cEnd < 0 ? len : cEnd + 1;
+    // 跳过 n 行原子，定位本帧结束（= 下一帧开始）
+    let q = bodyStart, incomplete = false;
+    for (let k = 0; k < n; k++) {
+      if (q >= len) { incomplete = true; break; }
+      const nl = text.indexOf('\n', q);
+      if (nl < 0) { q = len; if (k < n - 1) incomplete = true; break; }
+      q = nl + 1;
+    }
+    const bodyEnd = q;
+    if (incomplete) {
+      warnings.push(`第 ${frames.length} 帧声明 ${n} 个原子，但文件在此提前结束，未读取该帧`);
+      break;
+    }
+    const desc = { label: comment.trim(), nat: n, _span: [bodyStart, bodyEnd] };
+    frames.push(desc);
+    if (frames.length === 1) {
+      // 首帧立即完整解析（cube.atoms 需要，元素序号也从它取）
+      const atoms = parseXYZBody(text, bodyStart, bodyEnd, n);
+      if (!atoms) { frames.pop(); warnings.push('第 0 帧有一行不是「元素 x y z」，未读取'); break; }
+      desc.atoms = atoms;
+      firstAtoms = atoms;
+    }
+    if (frames.length >= FRAME_HARD_MAX) {
+      warnings.push(`轨迹超过 ${FRAME_HARD_MAX} 帧上限，只读取前 ${frames.length} 帧`);
+      break;
+    }
+    p = bodyEnd;
   }
-  return molResult(name, atoms, false, null, null);
+
+  if (!frames.length || !firstAtoms) throw new Error('XYZ 解析失败：未读到任何原子坐标');
+  const n0 = firstAtoms.length;
+  if (frames.some(f => f.nat !== n0)) {
+    warnings.push(`各帧原子数不一致（首帧 ${n0} 个）—— 逐帧的化学式与键会随之变化，请确认这真是同一条轨迹`);
+  }
+  // XYZ 没有任何键信息 → 键级来源标记 'none'（file 模式据此整套按距离推断）
+  const r = molResult(name, firstAtoms, false, null, null,
+    { bondOrderSource: 'none', ...(warnings.length ? { warnings } : {}) });
+  if (frames.length > 1) {
+    // 只在有第 2 帧起才挂 frames；第 0 帧的 atoms 已在上面放好（=== cube.atoms）
+    r.frames = frames;
+    // 懒解析入口：i>0 的帧首次访问时按 [bodyStart,bodyEnd) 解析，元素序号复用首帧。
+    // 挂在 cube 上而不是 import 到 geom/ —— 保持 geom 不依赖 io 的分层约定。
+    r.frameText = text;
+    r.frameLoader = (i) => {
+      const f = frames[i];
+      if (!f || !f._span) return null;
+      return parseXYZBody(text, f._span[0], f._span[1], f.nat, firstAtoms);
+    };
+  }
+  return r;
 }
 
 // ================================================================ PDB
@@ -143,11 +349,22 @@ export function readPDB(text, name) {
   if (!s.ok) throw new Error(`PDB 解析失败：${s.reason}`);
   const lines = text.split(/\r?\n/);
   let cellParams = null;
-  const atoms = [];
   let inModel = false;
+  // CONECT（可选）：显式连接关系。PDB 只给「谁连谁」，**不给键级** → 一律 order=1。
+  // 序号是 ATOM 记录的 7-11 列（serial），而我们可能因为 altLoc 丢掉一些原子行 → 用 map 换算成下标。
+  // ⚠ 只按**第一帧**建这个映射（CONECT 通常写在所有 MODEL 之外，逐 MODEL 重置反而会串）。
+  const serialToIdx = new Map();
+  const conects = [];
+  // 多帧（MODEL … ENDMDL）：帧序数从 0 起；没有 MODEL 记录时整个文件就是第 0 帧。
+  const frames = [];
+  const warnings = [];
+  let cur = [];                                   // 正在收集的这一帧的原子
+  let curLabel = '';
   // altLoc（第 17 列）：同一残基的原子可能有多套构象（A/B/C…），全读进来会让球棍模型重叠成一团。
   // PDB v3.3 的约定是「每个原子只保留一种构象」——这里按残基记住先出现的那种，其余丢弃。
-  const altSeen = new Map();
+  // ⚠ 每帧各用一份（换 MODEL 就重来），否则第 1 帧记下的构象会把后面所有帧的同名原子全滤掉。
+  let altSeen = new Map();
+  const firstFrame = () => frames.length === 0;
   for (const L of lines) {
     const rec = L.slice(0, 6);
     if (rec === 'CRYST1' && !cellParams) {
@@ -156,8 +373,14 @@ export function readPDB(text, name) {
       if ([a, b, c, al, be, ga].every(v => isFinite(v))) cellParams = { a, b, c, alpha: al, beta: be, gamma: ga };
       continue;
     }
-    if (rec === 'MODEL ') { inModel = true; continue; }
-    if (rec === 'ENDMDL') { if (atoms.length) break; else continue; }   // 多帧轨迹：只取第一帧
+    if (rec === 'MODEL ') {
+      if (cur.length) frames.push({ atoms: cur, label: curLabel });
+      cur = []; altSeen = new Map();
+      inModel = true;
+      curLabel = pdbField(L, 11, 14) || String(frames.length + 1);   // MODEL 序号（11-14 列）
+      continue;
+    }
+    if (rec === 'ENDMDL') { if (cur.length) frames.push({ atoms: cur, label: curLabel }); cur = []; altSeen = new Map(); continue; }
     if (rec === 'ATOM  ' || rec === 'HETATM') {
       const x = parseFloat(pdbField(L, 31, 38)), y = parseFloat(pdbField(L, 39, 46)), z = parseFloat(pdbField(L, 47, 54));
       if (![x, y, z].every(isFinite)) continue;
@@ -172,16 +395,109 @@ export function readPDB(text, name) {
       let Z = elementFromToken(pdbField(L, 77, 78));
       if (!Z) { const tk = L.trim().split(/\s+/); Z = elementFromToken(tk[tk.length - 1]); }
       if (!Z) Z = elementFromToken(pdbField(L, 13, 16));
-      atoms.push({ Z, xyz: [x, y, z] });
+      cur.push({ Z, xyz: [x, y, z] });
+      if (firstFrame()) {
+        const ser = parseInt(pdbField(L, 7, 11), 10);
+        if (isFinite(ser) && !serialToIdx.has(ser)) serialToIdx.set(ser, cur.length - 1);
+      }
+      continue;
+    }
+    if (rec === 'CONECT') {
+      // 列位：7-11, 12-16, 17-21, 22-26（最多 4 个邻居，可跨多行续）
+      const nums = scanNums(L.slice(6));
+      if (nums.length >= 2) conects.push(nums.map(v => Math.round(v)));
       continue;
     }
     if (rec === 'END   ' && !inModel) break;
   }
-  if (!atoms.length) throw new Error('PDB 解析失败：未读到任何原子坐标');
+  if (cur.length) frames.push({ atoms: cur, label: curLabel });
+  if (!frames.length) throw new Error('PDB 解析失败：未读到任何原子坐标');
+  // PDB 的帧是**全量物化**的（每帧都存 atoms），用一个较保守的帧数上限保护内存。
+  const PDB_FRAME_MAX = 2000;
+  if (frames.length > PDB_FRAME_MAX) {
+    warnings.push(`轨迹超过上限（${PDB_FRAME_MAX} 帧），只保留前 ${PDB_FRAME_MAX} 帧`);
+    frames.length = PDB_FRAME_MAX;
+  }
+  const atoms = frames[0].atoms;
+  const pb = pdbBonds(conects, serialToIdx);
+  const bonds = pb.bonds;
+  // (a) 明确的格式限制提示：PDB 官方 CONECT 不携带键级，只表示连接。
+  //     GaussView 等导出 PDB 时会把 mol 文件里的键级丢掉 —— 想按原键级看请用 .mol/.sdf/.mol2，
+  //     或把「键级来源」切到「按原子距离推断」。
+  if (bonds) {
+    warnings.push('PDB 的 CONECT 只记录连接关系、不含键级（wwPDB v3.3）。'
+      + '键级来源为「多键级（基于文件）」时会沿用本文件的连接、只按键长判键级；'
+      + '想要纯粹按距离重判连接请切到「多键级（基于距离）」，或改用 mol/sdf/mol2 保留原键级。');
+  }
+  // (b) 非标准多键约定的被动兼容：只在确实检测到重复 CONECT 时才启用并提示。
+  if (pb.multi > 0) {
+    warnings.push(`检测到 ${pb.multi} 处重复 CONECT 多键写法：这是 Jmol 等程序使用的**非标准约定**，`
+      + '已按重复次数解释为双/三键（PDB 官方不提供键级）。若与预期不符请改用 mol/sdf/mol2。');
+  }
   // a=b=c=1 是 PDB 规定的「无晶胞」占位值
   const hasCell = !!(cellParams && !isDummyCell(cellParams.a, cellParams.b, cellParams.c));
   const cellVec = cellParams ? cellVectorsFromParams(cellParams.a, cellParams.b, cellParams.c, cellParams.alpha, cellParams.beta, cellParams.gamma) : null;
-  return molResult(name, atoms, hasCell && !!cellVec, cellVec, cellParams);
+  const extra = {
+    bonds: bonds || undefined,
+    bondOrderSource: pb.multi > 0 ? 'conect-multi' : (bonds ? 'connectivity' : 'none'),
+    warnings: warnings.length ? warnings : undefined,
+  };
+  const r = molResult(name, atoms, hasCell && !!cellVec, cellVec, cellParams, extra);
+  if (frames.length > 1) r.frames = frames;
+  return r;
+}
+
+/**
+ * PDB CONECT → 显式键列表（含非标准多键约定的兼容支持）。
+ *
+ * 官方规范（wwPDB v3.3 Connectivity Section）：CONECT 只列出连接原子序号，
+ * **没有键级字段**；并要求连接表双向冗余（A→B 与 B→A 各写一次）。
+ * 所以「某个原子对出现 2 次」是规范冗余，绝不能当成双键 —— A.pdb 的 34 对键正是如此。
+ *
+ * 兼容（b）：Jmol/JSmol 技术说明里记载的两种非标准多键写法，只在**同一 source 内**计数：
+ *   ① 同一条 CONECT 记录里重复某个 target（重复 2 次 = 双键，3 次 = 三键）；
+ *   ② 另有「source 与 target 顺序完全相同」的第二条 CONECT 记录（整行重复 = 双键）。
+ * 这两种都按 `行内重复次数 × 整行重复次数` 解释成 order（夹到 1..3），再按无向对取最大值。
+ * ⚠ 这是**被动兼容、不作为标准格式要求**：没检测到就完全按官方规范处理，绝不改变标准文件的结果。
+ *
+ * 只保留「两端原子我们都读进来了」的键 —— 被 altLoc 丢弃的构象不能凭空连上。
+ * @returns {{bonds:object[]|null, multi:number}} multi = 用非标准约定解出的多重键条数
+ */
+function pdbBonds(conects, serialToIdx) {
+  if (!conects || !conects.length) return { bonds: null, multi: 0 };
+  // 按「整条记录」合并重复（约定 ②）：source + targets 顺序完全一样
+  const rows = new Map();
+  for (const row of conects) {
+    if (serialToIdx.get(row[0]) === undefined) continue;
+    const sig = row.join(',');
+    let e = rows.get(sig);
+    if (!e) { e = { row, rep: 0 }; rows.set(sig, e); }
+    e.rep++;
+  }
+  const pairOrder = new Map();
+  for (const { row, rep } of rows.values()) {
+    const a = serialToIdx.get(row[0]);
+    const inRow = new Map();                       // 约定 ①：同一条记录内重复 target
+    for (let k = 1; k < row.length; k++) {
+      const b = serialToIdx.get(row[k]);
+      if (b === undefined || b === a) continue;
+      inRow.set(b, (inRow.get(b) || 0) + 1);
+    }
+    for (const [b, cnt] of inRow) {
+      const ord = Math.max(1, Math.min(3, cnt * rep));
+      const key = `${Math.min(a, b)},${Math.max(a, b)}`;
+      // 单键也要记录（ord=1）；同一无向对取两端里**更高**的那个约定次数
+      if (!pairOrder.has(key) || ord > pairOrder.get(key)) pairOrder.set(key, ord);
+    }
+  }
+  const out = [];
+  let multi = 0;
+  for (const [key, ord] of pairOrder) {
+    const [i, j] = key.split(',').map(Number);
+    if (ord > 1) multi++;
+    out.push(bondRec(i, j, ord, 'solid'));
+  }
+  return { bonds: dedupeBonds(out), multi };
 }
 
 // ================================================================ MOL2 (Tripos)
@@ -217,6 +533,7 @@ export function readMOL2(text, name) {
     atoms.push({ Z, xyz: [x, y, z] });
   }
   if (!atoms.length) throw new Error('MOL2 解析失败：@<TRIPOS>ATOM 段没有有效原子');
+  const bonds = readMOL2Bonds(text, atoms.length);   // 键级 / 键型（双键 / 三键 / 芳香）
   // MOL2 可用 @<TRIPOS>CRYSIN 携带晶胞（我们的样本没有）
   const cm = text.match(/@<TRIPOS>CRYSIN\b[^\n]*\n\s*([^\n]+)/i);
   let hasCell = false, cellVec = null, cellParams = null;
@@ -228,7 +545,8 @@ export function readMOL2(text, name) {
       hasCell = !!cellVec;
     }
   }
-  return molResult(name, atoms, hasCell, cellVec, cellParams);
+  return molResult(name, atoms, hasCell, cellVec, cellParams,
+    bonds ? { bonds, bondOrderSource: 'explicit' } : { bondOrderSource: 'none' });
 }
 
 // ================================================================ MDL molfile (V2000/V3000)
@@ -303,12 +621,15 @@ function readMDLV3000Atoms(text) {
 export function readMDL(text, name) {
   const s = sniffMDL(text);
   if (!s.ok) throw new Error(`MDL molfile 解析失败：${s.reason}`);
-  let atoms;
+  let atoms, bonds = null;
   if (s.v3000) {
     atoms = readMDLV3000Atoms(text);
+    bonds = readMDLV3000Bonds(text, atoms.length);
   } else {
     const lines = text.split(/\r?\n/);
-    const na = parseInt(lines[3].trim().split(/\s+/)[0], 10);
+    const cnt = lines[3] || '';
+    const na = parseInt(cnt.trim().split(/\s+/)[0], 10);
+    const nb = parseInt(cnt.slice(3, 6), 10) || 0;      // 计数行第 4-6 列 = 键数
     atoms = [];
     for (let i = 0; i < na; i++) {
       const t = (lines[4 + i] || '').trim().split(/\s+/);
@@ -317,9 +638,11 @@ export function readMDL(text, name) {
       if (![x, y, z].every(isFinite)) continue;
       atoms.push({ Z: elementFromToken(t[3]), xyz: [x, y, z] });
     }
+    bonds = readMDLV2000Bonds(lines, na, nb);
   }
   if (!atoms.length) throw new Error('MDL molfile 解析失败：原子块没有有效原子');
-  return molResult(name, atoms, false, null, null);
+  return molResult(name, atoms, false, null, null,
+    bonds ? { bonds, bondOrderSource: 'explicit' } : { bondOrderSource: 'none' });
 }
 
 // ================================================================ CRD (CHARMM / VMD)
@@ -426,7 +749,9 @@ export function readCRD(text, name) {
     noElement = true;                                   // 元素未知 → 渲染为占位灰球
   }
   if (!atoms.length) throw new Error('CRD 解析失败：未读到有效坐标');
-  return molResult(name, atoms, false, null, null, { noElement, ...(warnings.length ? { warnings } : {}) });
+  // CRD 也没有键信息 → 键级来源 'none'
+  return molResult(name, atoms, false, null, null,
+    { noElement, bondOrderSource: 'none', ...(warnings.length ? { warnings } : {}) });
 }
 
 // ================================================================ CIF
@@ -519,7 +844,9 @@ function parseCIFBlock(lines) {
       continue;
     }
     if (/^_/.test(t)) {
-      const m = t.match(/^(_[A-Za-z0-9_.]+)\s+(.+)$/);
+      // ⚠ CIF 标签里允许连字符（如 `_space_group_name_H-M_alt`）—— 早期正则只收
+      //   [A-Za-z0-9_.] 会把这类标签整行丢掉，导致 k-path 自动判定读不到格心字母。
+      const m = t.match(/^(_[^\s]+)\s+(.+)$/);
       if (m) {
         const key = m[1].toLowerCase();
         let v = m[2].trim();
@@ -531,6 +858,51 @@ function parseCIFBlock(lines) {
     }
   }
   return { cellParams, loops, symopExprs };
+}
+
+/**
+ * CIF 的显式键（_geom_bond_*）。
+ * 只在**原子没被对称展开**时可用：展开后下标与 _atom_site_label 不再一一对应，
+ * 强行套用会把键连到错误的原子上 —— 那种情况退回距离判据（view 层自动兜底）。
+ * @param {object[]} loops 本块的全部 loop
+ * @param {object} siteLoop 含 _atom_site_* 的那个 loop
+ * @param {number} nat 原子数
+ * @returns {{i,j,order,type}[]|null}
+ */
+function cifBonds(loops, siteLoop, nat) {
+  let bl = null;
+  for (const lp of loops) {
+    if (lp.tags.includes('_geom_bond_atom_site_label_1') && lp.tags.includes('_geom_bond_atom_site_label_2')) { bl = lp; break; }
+  }
+  if (!bl) return null;
+  const iL1 = bl.tags.indexOf('_geom_bond_atom_site_label_1');
+  const iL2 = bl.tags.indexOf('_geom_bond_atom_site_label_2');
+  const iMul = bl.tags.indexOf('_geom_bond_multiplicity');
+  const iTy = Math.max(bl.tags.indexOf('_geom_bond_type'), bl.tags.indexOf('_ccdc_geom_bond_type'));
+  // 标签 → 下标（优先 _atom_site_label，没有就用元素符号列）
+  let iLab = siteLoop.tags.indexOf('_atom_site_label');
+  if (iLab < 0) iLab = siteLoop.tags.indexOf('_atom_site_type_symbol');
+  if (iLab < 0) return null;
+  const idxOf = new Map();
+  siteLoop.rows.forEach((row, k) => { if (k < nat && row[iLab] != null) idxOf.set(String(row[iLab]), k); });
+  const out = [];
+  for (const row of bl.rows) {
+    const a = idxOf.get(String(row[iL1])), b = idxOf.get(String(row[iL2]));
+    if (a === undefined || b === undefined || a === b) continue;
+    let order = 1, type = 'solid';
+    if (iMul >= 0) {
+      const m = parseFloat(String(row[iMul]).replace(/\(.*?\)/, ''));
+      if (isFinite(m)) order = Math.max(1, Math.min(3, Math.round(m)));
+    }
+    if (iTy >= 0) {
+      const t = String(row[iTy]).replace(/['"]/g, '').trim().toUpperCase();
+      if (t === 'D' && order < 2) order = 2;
+      else if (t === 'T' && order < 3) order = 3;
+      else if (t === 'A') type = 'aromatic';
+    }
+    out.push(bondRec(a, b, order, type));
+  }
+  return dedupeBonds(out);
 }
 
 export function readCIF(text, name) {
@@ -549,8 +921,20 @@ export function readCIF(text, name) {
   const warnings = [];
   let bestCell = null;                                 // 全文件范围内第一个「非退化晶胞」
   let totalOps = 0, totalExpanded = 0;
+  // 空间群符号（v1.13.0）：只取 P/I/F/C/R 格心字母给 k-path 自动判定用，
+  // 不做点群/空间群判定（需要原子坐标 + 对称操作枚举，见 geom/crystal.js）。
+  let sgHM = null, sgIT = '', sgSystemRaw = null;
   for (const b of blocks) {
     const { cellParams, loops, symopExprs } = parseCIFBlock(b.lines);
+    if (!sgHM) {
+      sgHM = cellParams['_space_group_name_h-m_alt']
+        || cellParams['_symmetry_space_group_name_h-m'] || null;
+      sgIT = cellParams['_space_group_it_number']
+        || cellParams['_symmetry_int_tables_number'] || '';
+      // 新式/旧式 CIF 的晶系标签（很多文件只给空间群，下面再用 IT 号兜底）
+      sgSystemRaw = cellParams['_space_group_crystal_system']
+        || cellParams['_symmetry_cell_setting'] || null;
+    }
     // 找含 _atom_site_* 的 loop
     let siteLoop = null;
     for (const lp of loops) {
@@ -608,7 +992,9 @@ export function readCIF(text, name) {
       // 无真晶胞：fract 标签下的数值其实就是笛卡尔坐标（Multiwfn/VESTA 导出的常见写法），按原值用
       atoms = rawAtoms.map(x => ({ Z: x.Z, xyz: x.f || x.xyz }));
     }
-    cands.push({ atoms, cellOK, cellVec, cellParams: { a, b: bb, c, alpha: al, beta: be, gamma: ga }, rawCount: rawAtoms.length });
+    // 显式键只在「没做对称展开」时可信（展开后下标与标签不再对应 → cifBonds 自行判断）
+    const bonds = cifBonds(loops, siteLoop, atoms.length);
+    cands.push({ atoms, cellOK, cellVec, cellParams: { a, b: bb, c, alpha: al, beta: be, gamma: ga }, rawCount: rawAtoms.length, bonds });
   }
   if (!cands.length) throw new Error('CIF 解析失败：未找到含有效原子坐标的 _atom_site_ 块');
   // 原子取第一个有原子的块；晶胞优先取全文件第一个非退化晶胞，其次退回原子所在块自己的晶胞。
@@ -617,8 +1003,117 @@ export function readCIF(text, name) {
   const hasCell = !!cellSrc;
   const extra = {};
   if (warnings.length) extra.warnings = warnings;
+  if (atomB.bonds) extra.bonds = atomB.bonds;
+  extra.bondOrderSource = atomB.bonds ? 'explicit' : 'none';
   extra.symmetry = { ops: totalOps, from: atomB.rawCount, to: atomB.atoms.length };
+  if (sgHM) extra.spaceGroup = { hm: sgHM, itNumber: sgIT };
+  // 统一的「文件声明晶系」：显式标签优先，其次用空间群 IT 号推（CIF 通常没有显式标签）。
+  extra.declaredSystem = declaredSystemKey(sgSystemRaw) || systemFromITNumber(sgIT) || null;
   return molResult(name, atomB.atoms, hasCell, cellSrc ? cellSrc.cellVec : null, cellSrc ? cellSrc.cellParams : null, extra);
+}
+
+// ================================================================ GROMACS .gro
+// 格式：标题 / 原子数 / N 行原子 / 盒向量（3 或 9 个值）。
+// 坐标与盒向量单位都是 nm → 本查看器统一换算成 Å（×10）。
+// 原子行固定列：残基号 1-5、残基名 6-10、原子名 11-15、原子号 16-20、x 21-28、y 29-36、z 37-44；
+// 后面的速度列忽略。
+//
+// .gro 没有元素字段，元素只能从残基/原子名推断。不能直接对 CA 用 elementFromToken（会得到钙）：
+// 蛋白质里的 CA 是 α-碳。这里先用残基名识别离子（NA/CL/CA/MG/ZN…），否则把
+// C/N/O/S/P/H 开头的常见力场原子名按首字母归类（CA/CB/CD → C，OW/HW → O/H）。
+
+const GRO_ION_RES = new Set([
+  'NA', 'CL', 'K', 'MG', 'CA', 'ZN', 'FE', 'CU', 'MN', 'CO', 'NI', 'LI', 'AL',
+  'BR', 'IOD', 'F', 'SR', 'BA', 'CS', 'RB', 'CD', 'HG', 'PB', 'AG', 'AU', 'PT',
+]);
+
+function groElement(resName, atomName) {
+  const r = String(resName || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
+  if (GRO_ION_RES.has(r)) {
+    const z = elementFromToken(r);
+    if (z) return z;
+  }
+  const a = String(atomName || '').trim().replace(/^[0-9]+/, '');
+  const first = a.charAt(0).toUpperCase();
+  if ('CNOSPH'.includes(first)) return elementFromToken(first);
+  return elementFromToken(a);
+}
+
+/** 解析一行 .gro 原子；不是原子行（列宽/数字不对）返回 null */
+function parseGroAtom(line) {
+  if (!line || line.length < 44) return null;
+  const x = parseFloat(line.slice(20, 28));
+  const y = parseFloat(line.slice(28, 36));
+  const z = parseFloat(line.slice(36, 44));
+  if (![x, y, z].every(Number.isFinite)) return null;
+  return {
+    resName: line.slice(5, 10).trim(),
+    atomName: line.slice(10, 15).trim(),
+    xyz: [x * 10, y * 10, z * 10],       // nm → Å
+  };
+}
+
+/** 解析 .gro 盒向量：3 值 = 正交；9 值 = GROMACS 三斜顺序（nm） */
+function groCell(line) {
+  const v = line.trim().split(/\s+/).map(Number);
+  if (!(v.length === 3 || v.length === 9) || !v.every(Number.isFinite)) return null;
+  const C = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  if (v.length === 3) {
+    C[0][0] = v[0] * 10; C[1][1] = v[1] * 10; C[2][2] = v[2] * 10;
+  } else {
+    // v1x v2y v3z v1y v1z v2x v2z v3x v3y
+    C[0][0] = v[0] * 10; C[1][1] = v[1] * 10; C[2][2] = v[2] * 10;
+    C[0][1] = v[3] * 10; C[0][2] = v[4] * 10;
+    C[1][0] = v[5] * 10; C[1][2] = v[6] * 10;
+    C[2][0] = v[7] * 10; C[2][1] = v[8] * 10;
+  }
+  return { C, v };
+}
+
+export function sniffGRO(text) {
+  const bad = (reason) => ({ ok: false, reason });
+  if (!text || text.length < 20) return bad('文件太小，不像 GROMACS .gro');
+  const lines = text.split(/\r?\n/);
+  if (lines.length < 3) return bad('行数不足');
+  const n = parseInt(lines[1].trim(), 10);
+  if (!Number.isInteger(n) || n <= 0) return bad('第 2 行不是有效的原子数');
+  const have = Math.min(n, 20);
+  for (let i = 0; i < have; i++) {
+    if (!parseGroAtom(lines[2 + i])) return bad(`第 ${3 + i} 行不是合法原子行（固定列宽不匹配）`);
+  }
+  const cellLine = lines[2 + n];
+  if (!cellLine || !groCell(cellLine)) return bad('缺少 3 或 9 个数值的盒向量行');
+  return { ok: true, nat: n };
+}
+
+export function readGRO(text, name) {
+  const s = sniffGRO(text);
+  if (!s.ok) throw new Error(`GROMACS .gro 解析失败：${s.reason}`);
+  const lines = text.split(/\r?\n/);
+  const n = parseInt(lines[1].trim(), 10);
+  const atoms = [];
+  for (let i = 0; i < n; i++) {
+    const a = parseGroAtom(lines[2 + i]);
+    if (!a) throw new Error(`GROMACS .gro 解析失败：第 ${3 + i} 行不是合法原子行`);
+    atoms.push({ Z: groElement(a.resName, a.atomName), xyz: a.xyz });
+  }
+  const cellLine = lines[2 + n];
+  const box = groCell(cellLine);
+  const warnings = [];
+  if (!box) warnings.push('未读到有效盒向量，按无晶胞结构处理');
+  if (atoms.some(a => !a.Z)) warnings.push('部分原子名无法推断元素，已用灰色兜底球显示');
+  // 允许多帧拼接的 .gro；首帧之后的盒向量可能不同，当前数据模型只有一份 cell。
+  const consumed = 3 + n;                    // 标题 + 原子数 + n 原子 + 盒
+  if (lines.slice(consumed).some(L => L.trim())) {
+    warnings.push('检测到多帧 .gro：当前只读取第 0 帧（逐帧坐标暂不导入）');
+  }
+  const cellVec = box ? box.C : null;
+  const cellParams = cellVec ? paramsFromVectors(cellVec) : null;
+  const hasCell = !!cellParams && Math.abs(cellParams.a) > 1e-9 && Math.abs(cellParams.b) > 1e-9
+    && Math.abs(cellParams.c) > 1e-9;
+  return molResult(name, atoms, hasCell, cellVec, cellParams, {
+    warnings: warnings.length ? warnings : undefined,
+  });
 }
 
 // ---------------------------------------------------------------- 扩展名提示
@@ -629,6 +1124,7 @@ export const MOL_EXTS = {
   mdl: [],                       // MDL molfile 也常用 .mol，靠内容区分（V2000/V3000 标记）
   crd: ['.crd', '.cor'],
   cif: ['.cif'],
+  gro: ['.gro'],
 };
 
 /** 供 FORMATS 注册表使用：每种纯分子格式自带 sniff / parse（顺序即尝试顺序） */
@@ -639,4 +1135,5 @@ export const MOL_FORMATS = [
   { kind: 'cif', sniff: sniffCIF, parse: readCIF, exts: MOL_EXTS.cif },
   { kind: 'crd', sniff: sniffCRD, parse: readCRD, exts: MOL_EXTS.crd },
   { kind: 'xyz', sniff: sniffXYZ, parse: readXYZ, exts: MOL_EXTS.xyz },
+  { kind: 'gro', sniff: sniffGRO, parse: readGRO, exts: MOL_EXTS.gro },
 ];

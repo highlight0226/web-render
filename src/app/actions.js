@@ -13,17 +13,28 @@
 //   所以任何要动**非活动**子窗口的清理，必须先 setActive() 切过去再动。
 
 import { state, IMG_EXT, KIND_NAMES } from './state.js';
+import { molDispFor, activeMolDisp, dropMolDisp } from './state.js';
 import { store, firstGridCube } from './store.js';
 import { session } from './session.js';
 import { status, fail, showBusy, hideBusy, busyYield } from './status.js';
 import { hooks } from './hooks.js';
 import { emit, EV } from './bus.js';
 import { readDocument, volStats } from '../io/format_registry.js';
+import { readGromacsTop, attachGromacsTopology } from '../io/gromacs_top.js';
 import { loadBgImage } from '../view/environment.js';
 import { buildMolecule, disposeMolecule, setMoleculeVisible } from '../view/molecule.js';
 import { disposeCellBox } from '../view/cell_box.js';
-import { newIso, rebuildIsoNow, disposeIso, refreshIsoMat } from '../view/isosurface.js';
+import { newIso, rebuildIsoNow, disposeIso, refreshIsoMat, applyIsoPeriodic, isoNeedsWrap } from '../view/isosurface.js';
 import { percentile } from '../geom/iso_builder.js';
+import { cellVectors, cellVolume, axesFromCell, paramsFromVectors } from '../geom/cell.js';
+import { classifyCell, snapCellToSystem, standardVectors, reprojectAtoms, orientationDelta,
+  declaredSystemKey, systemFromITNumber, CRYSTAL_SYSTEMS } from '../geom/crystal.js';
+import { SPACE_GROUPS, SPACE_GROUP_BY_NUMBER, pointGroupSystem, spaceGroupsFor } from '../geom/space_groups.js';
+import { analyzeSymmetry } from './symmetry.js';
+import { frameCount, frameAtoms, frameLabel, clampFrame, appendFrames } from '../geom/frames.js';
+import { planKPath, kpathVASP, kpathText, kpathJSON } from '../geom/kpath.js';
+import { saveText } from '../io/save_blob.js';
+import { disposeBZ } from '../view/reciprocal_view.js';
 import { frameCamera } from '../view/camera.js';
 import { createPane, setActive, dropPane, renamePane, paneIsEmpty, EMPTY_NAME } from '../view/panes.js';
 
@@ -50,12 +61,17 @@ export async function loadFiles(fileList, opts = {}) {
   if (!files.length) return;
   showBusy('载入 / 解析…');
   try {
-    const { added, errs } = await parseFiles(files);
+    const { added, errs, topos } = await parseFiles(files);
+    const topo = topos.length ? attachTopologies(added, topos) : { applied: 0, messages: [] };
+    errs.push(...topo.messages);
     if (errs.length) {
       status(errs.length + ' 个文件未能载入（见右上角红色提示 / Console）');
       if (!added.length) fail('无法识别的文件格式：\n\n' + errs.join('\n'));
     }
-    if (!added.length) return;
+    if (!added.length) {
+      if (topo.applied) { await rebuildAll(false); status(topo.messages.join('；')); }
+      return;
+    }
 
     const merge = opts.newPane === false;            // 显式「导入」/ ?load= → 合并到当前子窗口
     if (merge) {
@@ -82,14 +98,101 @@ export async function loadFiles(fileList, opts = {}) {
 }
 
 /**
- * 「导入分子」：把文件**并进当前子窗口**（不新开子窗口）。
+ * 「导入分子」入口。v1.15.0 起**默认作为当前结构的新帧**（不新开子窗口、不叠加显示），
+ * 也可以显式传 `addAs:'merge'` 回到旧的「并入当前子窗口、两个结构同时显示」语义。
  *
- * 用途：给当前体系补数据源（密度面 + totesp 做 ESP 着色、补 MO 的 cube），
- * 或者把另一个分子导进来 —— 导入后**两个结构会同时显示**在同一个视口里
- * （见 view/molecule.js 的叠加显示），而不是把原来的顶掉。
+ * 顶栏的「载入 / 导入 / 插入」下拉直接选定语义再调用：
+ *   · 载入 → loadFiles()（新开子窗口）
+ *   · 导入 → importFiles(files)（默认 addAs:'frames'，新帧）
+ *   · 插入 → importFiles(files,{addAs:'merge'})（并入当前窗叠加显示）
+ * 程序化调用不传 opts 时也按「新帧」处理，与界面默认一致。
+ *
+ * @param {FileList|File[]} fileList
+ * @param {{addAs?:'frames'|'merge', reframe?:boolean}} [opts]
  */
 export async function importFiles(fileList, opts = {}) {
-  return loadFiles(fileList, { ...opts, newPane: false });
+  if (opts.addAs === 'merge') return loadFiles(fileList, { ...opts, newPane: false });
+  return importAsFrames(fileList, opts);
+}
+
+/**
+ * 把导入的文件**追加为当前分子来源的新帧**（v1.15.0）。
+ *
+ * 与「并入现有分子」的区别：
+ *   · 并入 = 每个文件都进 store.cubes，作为独立结构**同时显示**；
+ *   · 新帧 = 文件只贡献原子坐标，接到当前 cube.frames 末尾，**同一时刻只显示一帧**。
+ *     晶胞、体数据、等值面都不变（帧只换坐标，见 geom/frames.js 文件头）。
+ *
+ * 多帧文件一次导入会把它**所有帧**接进来；i>0 帧用懒 loader 转接，绝不把
+ * 上千帧一次性物化。当前还没有任何结构时，第一个文件先当基础结构载入。
+ * 插入位置 = **当前帧的下一帧**（不是简单追加到末尾），便于在轨迹中间补结构。
+ *
+ * @returns {Promise<{from:number, count:number}>} 新帧起号与数量
+ */
+export async function importAsFrames(fileList, opts = {}) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return { from: 0, count: 0 };
+  showBusy('导入为帧…');
+  try {
+    const { added, errs, topos } = await parseFiles(files);
+    if (topos.length) errs.push('拓扑文件请与坐标文件通过「载入」一起打开；导入为帧不会挂拓扑键');
+    if (errs.length) {
+      status(errs.length + ' 个文件未能导入（见右上角红色提示 / Console）');
+      if (!added.length) fail('无法识别的文件格式：\n\n' + errs.join('\n'));
+    }
+    if (!added.length) return { from: 0, count: 0 };
+
+    let pending = added;
+    if (!store.cubes.length || !store.cubes[state.molCube]) {
+      // 空窗口没有可承接帧的「当前结构」→ 第一个文件先正常载入当第 0 帧
+      if (!session.active) createPane({ name: added[0].name });
+      await adoptCubes([added[0]], { auto: opts.auto, reframe: opts.reframe });
+      status(`当前还没有结构，已先把「${added[0].name}」载入为基础结构；其余文件才作为新帧追加。`);
+      pending = added.slice(1);
+    }
+    if (!pending.length) return { from: 0, count: 0 };
+
+    const target = store.cubes[state.molCube];
+    // 插到当前帧的**下一帧**：在轨迹中间补结构时，不必先看完后面所有帧。
+    // 当前已在末帧时 from === frames.length，等价于末尾追加。
+    const insertAt = clampFrame(target, state.frameIndex) + 1;
+    const entries = [], gridNames = [];
+    for (const src of pending) {
+      if (src.hasGrid !== false) gridNames.push(src.name);
+      const n = frameCount(src);
+      for (let i = 0; i < n; i++) {
+        if (!src.atoms || !src.atoms.length) break;
+        const rawLabel = frameLabel(src, i);
+        const label = n > 1
+          ? `${src.name} · ${rawLabel || '帧 ' + i}`
+          : `${src.name}${rawLabel ? ' · ' + rawLabel : ''}`;
+        if (i === 0) entries.push({ atoms: src.atoms, label });
+        else {
+          const f = src.frames[i];
+          if (f && f.atoms) entries.push({ atoms: f.atoms, label });
+          else entries.push({ loader: () => frameAtoms(src, i), label });
+        }
+      }
+    }
+    const r = appendFrames(target, entries, insertAt);
+    if (r.count) {
+      // 跳到第一根新帧：内部会重建分子并刷新面板，但**不重新取景**（轨迹查看铁律）
+      gotoFrame(r.from, { force: true });
+      emit(EV.STRUCTURE_CHANGED, { frames: r.count });
+    }
+    const warns = [];
+    if (gridNames.length) warns.push(`${gridNames.join('、')} 含格点数据：只把原子作为帧接入，等值面数值来源不变`);
+    for (const c of pending) for (const w of (c.warnings || [])) warns.push(`${c.name}：${w}`);
+    if (warns.length) {
+      status(`已追加 ${r.count} 帧到第 ${r.from} 帧之后（当前共 ${frameCount(target)} 帧）；⚠ ` + warns.slice(0, 2).join('　｜　'));
+      if (warns.length > 2) console.warn('[viewer] 导入为帧的全部提示：', warns);
+    } else {
+      status(`已把 ${r.count} 个结构追加为「${target.name}」的第 ${r.from}–${r.from + r.count - 1} 帧（当前共 ${frameCount(target)} 帧）；晶胞与等值面未变`);
+    }
+    return r;
+  } finally {
+    hideBusy();
+  }
 }
 
 /**
@@ -98,13 +201,19 @@ export async function importFiles(fileList, opts = {}) {
  * @returns {Promise<{added:object[], errs:string[]}>}
  */
 async function parseFiles(files) {
-  const added = [], errs = [];
+  const added = [], errs = [], topos = [];
   for (const f of files) {
     if (IMG_EXT.test(f.name)) { loadBgImage(f); continue; }
     status(`解析 ${f.name} …`);
     let text;
     try { text = await f.text(); }
     catch (e) { errs.push(`${f.name}：读不出文本内容（${e.message}）`); continue; }
+    // .top/.itp 没有坐标，不能当结构载入；先收起来，等坐标文件解析后配对挂键。
+    if (/\.(top|itp)$/i.test(f.name)) {
+      try { topos.push(readGromacsTop(text, f.name)); status(`拓扑 ${f.name}：已读取，等待匹配坐标文件`); }
+      catch (e) { errs.push(`${f.name}：${e.message}`); }
+      continue;
+    }
     try {
       const doc = readDocument(text, f.name);
       const c = doc.cube;
@@ -133,13 +242,43 @@ async function parseFiles(files) {
       }
       // 解析器给出的非致命提示（非标准 POSCAR 的坐标约定、负缩放因子、CRD 无元素列、对称展开截断…）
       // 一律打到状态栏 —— 绝不允许静默修正用户的文件。
-      for (const w of (c.warnings || [])) status(`⚠ ${f.name}：${w}`);
+      // 大文件可能产生大量提示（旧版会逐条 status → 几百次 DOM 写入 + console.log）。
+      // 这里只逐条打前 3 条，其余汇总；完整清单仍随文件记录保留，adoptCubes 会再汇总一遍。
+      const ws = c.warnings || [];
+      for (const w of ws.slice(0, 3)) status(`⚠ ${f.name}：${w}`);
+      if (ws.length > 3) status(`⚠ ${f.name}：另有 ${ws.length - 3} 条解析提示（见下方汇总）`);
     } catch (e) {
       errs.push(e.message);
       console.warn('[viewer] 跳过', f.name, e.message);
     }
   }
-  return { added, errs };
+  return { added, errs, topos };
+}
+
+/**
+ * 把 .top/.itp 的键挂到原子数匹配的坐标结构上。
+ * 优先本次新载入的坐标，其次当前分子来源；不按原子名猜，避免拓扑错位。
+ */
+function attachTopologies(cubes, topos) {
+  const targets = [];
+  for (const c of [...(cubes || []), store.cubes[state.molCube]]) {
+    if (c && c.atoms && c.atoms.length && !targets.includes(c)) targets.push(c);
+  }
+  const messages = [];
+  let applied = 0;
+  for (const top of topos) {
+    const target = targets.find(c => c.atoms.length === top.atoms.length);
+    if (!target) {
+      messages.push(`拓扑「${top.name}」：${top.atoms.length} 原子，没有找到原子数相同的坐标结构`);
+      continue;
+    }
+    const r = attachGromacsTopology(target, top);
+    if (!r.ok) { messages.push(`拓扑「${top.name}」：${r.reason}`); continue; }
+    applied++;
+    for (const w of (top.warnings || [])) target.warnings = [...(target.warnings || []), w];
+    messages.push(`拓扑「${top.name}」→「${target.name}」：${r.bonds} 根键`);
+  }
+  return { applied, messages };
 }
 
 /**
@@ -152,8 +291,18 @@ export async function adoptCubes(cubes, opts = {}) {
   const reframe = opts.reframe !== false;
   const pane = session.active;
   if (!pane) return;
+  const wasEmpty = !pane.cubes.length;          // 空窗第一次载入才自动开盒；插入的新分子继承已有分子的设置
   const added = [];
-  for (const c of (cubes || [])) { store.cubes.push(c); added.push(c); }
+  // 新结构各自继承一份「当前分子」的显示设置：插入后两个分子外观接近、但之后可各自改。
+  // 新建的空子窗口要从 createPane 保存的 molDispTemplate 继承（此时 activeMolDisp 还没 cube 可用）。
+  const template = store.cubes.length ? activeMolDisp(pane)
+    : (pane.molDispTemplate || activeMolDisp(pane));
+  for (const c of (cubes || [])) {
+    store.cubes.push(c);
+    initSymmetryState(c);
+    molDispFor(pane, c, template);
+    added.push(c);
+  }
   if (!added.length) return;
   showBusy('建立场景…');
   try {
@@ -173,7 +322,7 @@ export async function adoptCubes(cubes, opts = {}) {
     // 必须在 rebuildAll 之前置位：buildMolecule → buildCellBox 会读它；
     // 复选框的勾选状态由随后的 refreshMolPeriodicUI（内部 updateDisplay）同步。
     const curCube = store.cubes[state.molCube];
-    if (curCube && curCube.hasCell !== false) state.showCell = true;
+    if (wasEmpty && curCube && curCube.hasCell !== false) state.showCell = true;
 
     if (auto) autoSetup(added);
     await rebuildAll(reframe);
@@ -181,7 +330,11 @@ export async function adoptCubes(cubes, opts = {}) {
     // 「分子：… 170 原子，185 键」，先打的警告会被整条覆盖，用户等于看不到。
     const warns = [];
     for (const c of added) for (const w of (c.warnings || [])) warns.push(`${c.name}：${w}`);
-    if (warns.length) status('⚠ ' + warns.join('　｜　'));
+    if (warns.length) {
+      status('⚠ ' + warns.slice(0, 3).join('　｜　')
+        + (warns.length > 3 ? `　｜　（另有 ${warns.length - 3} 条，见 Console）` : ''));
+      if (warns.length > 3) console.warn('[viewer] 全部解析提示：', warns);
+    }
     emit(EV.CUBES_CHANGED, { added: added.length });
     hooks.refreshTabs();
   } finally {
@@ -258,6 +411,7 @@ export function closePane(pane) {
   p.isos = [];
   disposeMolecule(p);
   disposeCellBox(p);
+  disposeBZ(p);                        // v1.13.0：布里渊区也是 per-pane 对象，关窗要一起释放
   p.cubes = [];
 
   dropPane(p);                         // 摘掉相机/控制器/group；若摘的是活动窗口会自动激活相邻的
@@ -267,6 +421,8 @@ export function closePane(pane) {
   hooks.refreshMolCubeDropdown();
   hooks.rebuildIsoGUI();
   hooks.refreshMolUI();
+  hooks.refreshCellUI();                 // 按子窗口存的面板 → 跟着新窗口回填
+  hooks.refreshFrameUI();
   hooks.refreshTabs();
   emit(EV.CUBES_CHANGED, { added: 0 });
   status(`已关闭子窗口「${name}」`);
@@ -299,6 +455,8 @@ function adoptCubesSync(pane, reframe) {
   for (const e of pane.isos) rebuildIsoNow(e);
   hooks.refreshMolCubeDropdown();
   hooks.rebuildIsoGUI();
+  hooks.refreshCellUI();
+  hooks.refreshFrameUI();
   if (reframe) frameCamera();
 }
 
@@ -309,11 +467,13 @@ export function clearAll() {
     for (const e of p.isos.slice()) disposeIso(e);
     p.isos = [];
     p.cubes = [];
+    p.molDisp = new Map();
     p.isoSeq = 0;
     p.molCube = 0;
     p.name = EMPTY_NAME;
     disposeMolecule(p);
     disposeCellBox(p);
+    disposeBZ(p);
   }
   // 只留第一个，其余摘掉外壳
   for (const p of session.panes.slice(1)) dropPane(p);
@@ -323,6 +483,8 @@ export function clearAll() {
   hooks.refreshMolCubeDropdown();
   hooks.rebuildIsoGUI();
   hooks.refreshMolUI();
+  hooks.refreshCellUI();
+  hooks.refreshFrameUI();
   hooks.refreshTabs();
   emit(EV.CUBES_CHANGED, { added: 0 });
   status('已清除全部');
@@ -334,6 +496,7 @@ export function clearAll() {
  */
 export function removeCubeAt(idx) {
   if (idx < 0 || idx >= store.cubes.length) return;
+  const pane = session.active;
   const name = store.cubes[idx].name;
   let dropped = 0, toFixed = 0;
   const keep = [];
@@ -349,13 +512,17 @@ export function removeCubeAt(idx) {
     keep.push(e);
   }
   store.isos = keep;
+  const removed = store.cubes[idx];
   store.cubes.splice(idx, 1);
+  dropMolDisp(removed, pane);
   state.molCube = store.cubes.length ? Math.max(0, Math.min(state.molCube, store.cubes.length - 1)) : 0;
 
   hooks.rebuildIsoGUI();                 // 下拉选项变了，等值面文件夹整体重建
   hooks.refreshMolCubeDropdown();        // 顺带刷新「周期性显示」/ 周期盒的可用性
   buildMolecule();                       // 内部会按新来源重建周期盒
   frameCamera();
+  hooks.refreshCellUI();
+  hooks.refreshFrameUI();                // 换来源 → 帧数可能从多帧变成单帧（面板要收起）
   emit(EV.CUBES_CHANGED, { added: -1 });
   hooks.refreshTabs();
   const tail = dropped ? `；同时移除 ${dropped} 个以它为数值来源的等值面` : '';
@@ -376,6 +543,584 @@ export function removeCurrentCube() {
   removeCubeAt(state.molCube);
 }
 
+// ---------------------------------------------------------------- 晶胞参数（v1.11.0）
+//
+// 「完整晶胞向量」是唯一的真值：cube.axes 存的是**格点步长**（axes[i] = C_i / dims[i]），
+// 由 axesFromCell() 反算回去，与 geom/cell.js 的 cellVectors() 严格互逆。
+// 参数 (a,b,c,α,β,γ) 只是同一组向量的另一种写法（paramsFromVectors），界面两种形式实时联动。
+//
+// 手动指定：xyz / mol2 / mol / crd 这类不含晶胞的文件也可以**手动开一个晶胞**（周期性镜像、
+// 晶胞盒子随后都可用）。第一次改动前会把原值备份到 cube.cellBackup，「恢复文件原值」可退回。
+
+/**
+ * 取某个文件的完整晶胞向量（Å）。
+ * @param {object} [c] 目标文件（默认「分子来源」）
+ * @returns {number[][]|null} 无晶胞 / 无该文件时 null
+ */
+export function cubeCellVectors(c) {
+  const cube = c || store.cubes[state.molCube];
+  if (!cube || cube.hasCell === false) return null;
+  return cellVectors(cube);
+}
+
+/**
+ * 收集 cube 里所有「原子数组」的唯一引用。
+ * ⚠ frames[0].atoms === cube.atoms（v1.11.0 约定：首帧不另存一份），必须去重，
+ *   否则「摆正晶胞」时同一套原子会被重投影两次（坐标连乘两次变换）。
+ */
+function uniqueAtomLists(c) {
+  const out = [], seen = new Set();
+  const push = (a) => { if (a && !seen.has(a)) { seen.add(a); out.push(a); } };
+  push(c.atoms);
+  // 懒帧（只读轨迹的 i>0 帧）没有 f.atoms —— 它们**从不被本地修改**（每次按需从原文重解析），
+  // 所以既不需要备份、也不需要「摆正」时去旋转；这里只收集已物化的帧，避免把一个 1001 帧的
+  // 大轨迹（1270 万原子）在这里一次性物化而爆内存。
+  if (Array.isArray(c.frames)) for (const f of c.frames) if (f.atoms) push(f.atoms);
+  return out;
+}
+
+/** 该 cube 是否存在「懒帧」（尚未物化的 i>0 帧）；摆正取向时据此提示可能只作用于已解析帧 */
+function hasLazyFrames(c) {
+  return !!(c && Array.isArray(c.frames) && c.frames.some((f, i) => i > 0 && !f.atoms));
+}
+
+/** 改动前留一份原值（只留第一次的，避免被后续编辑覆盖成「改过的值」） */
+function backupCell(c) {
+  if (c.cellBackup) return;
+  c.cellBackup = {
+    hasCell: c.hasCell !== false,
+    axes: (c.axes || [[0, 0, 0], [0, 0, 0], [0, 0, 0]]).map(v => v.slice()),
+    origin: (c.origin || [0, 0, 0]).slice(),
+    cell: c.cell ? { ...c.cell } : null,
+    // 「摆正到标准取向」会同步旋转原子坐标 → 恢复原值时必须连原子一起退回，
+    // 否则晶胞回去了、分子还留在旋转后的位置，盒子与分子分离。
+    atomLists: uniqueAtomLists(c).map(list => ({
+      list, xyz: list.map(a => (a.xyz ? a.xyz.slice() : [0, 0, 0])),
+    })),
+  };
+}
+
+/**
+ * 把三条完整晶胞向量写回 cube，并重建分子 / 晶胞盒子 / 相关等值面。
+ * ⚠ 不调用 frameCamera()：改晶胞只是「显示内容」的调整，重置视角会把用户摆好的机位打掉。
+ * @param {number[][]} C 三条完整晶胞向量（Å）
+ * @param {object} [cube] 目标文件（默认「分子来源」）
+ * @param {{origin?:number[]}} [opts] 同时改写盒子原点（手动新建晶胞时用来让盒子罩住分子）
+ * @returns {boolean} 是否应用成功（晶胞退化时返回 false，且**不改动数据**）
+ */
+export function setCubeCell(C, cube, opts) {
+  const c = cube || store.cubes[state.molCube];
+  if (!c) { status('没有可设置晶胞的文件'); return false; }
+  let symNote = '';
+  // 锁定对称性时，所有晶胞写回都先投影到选定晶系的约束；显式恢复/摆正可传
+  // ignoreSymmetryLock 跳过（恢复文件原值不应被改写，摆正只旋转不改形状）。
+  const lock = c.symState && c.symState.manual;
+  const lockSystem = lock && lock.locked && CRYSTAL_SYSTEMS[lock.system] ? lock.system : null;
+  if (!(opts && opts.ignoreSymmetryLock) && lockSystem) {
+    const snapped = snapCellToSystem(C, lockSystem);
+    if (snapped) {
+      C = snapped.C;
+      if (snapped.changes && snapped.changes.length) {
+        symNote = `；已按锁定晶系「${CRYSTAL_SYSTEMS[lockSystem].zh}」约束：${snapped.changes.join('、')}`;
+      }
+    }
+  }
+  if (!C || C.length !== 3 || cellVolume(C) < 1e-6) {
+    status('⚠ 晶胞退化（有零向量 / 三向量共面），已忽略本次修改');
+    return false;
+  }
+  const idx = store.cubes.indexOf(c);
+  backupCell(c);
+  c.axes = axesFromCell(C, c.dims || [1, 1, 1]);
+  if (opts && opts.origin) c.origin = opts.origin.slice();
+  c.cell = paramsFromVectors(C);
+  c.hasCell = true;
+  c.cellManual = true;
+  rebuildAfterCellChange(idx);
+  const p = c.cell;
+  const grid = (c.hasGrid !== false)
+    ? '；⚠ 该文件含格点数据，改动晶胞会同时改变格点覆盖的物理区域（体数据本身不重采样）' : '';
+  status(`晶胞：${p.a.toFixed(3)} × ${p.b.toFixed(3)} × ${p.c.toFixed(3)} Å，` +
+         `α=${p.alpha.toFixed(2)}° β=${p.beta.toFixed(2)}° γ=${p.gamma.toFixed(2)}°，` +
+         `体积 ${cellVolume(C).toFixed(2)} Å³（${(opts && opts.reason) || '手动指定'}）${grid}${symNote}`);
+  return true;
+}
+
+/** 关掉晶胞（回到「无周期边界」）：axes 归零、hasCell=false，周期性显示与盒子随后自动隐藏 */
+export function clearCubeCell(cube) {
+  const c = cube || store.cubes[state.molCube];
+  if (!c) return false;
+  if (c.symState && c.symState.manual && c.symState.manual.locked) {
+    status('⚠ 对称性已锁定，先解除锁定或点「恢复判定结果」再关闭晶胞');
+    return false;
+  }
+  const idx = store.cubes.indexOf(c);
+  backupCell(c);
+  c.axes = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  c.origin = c.cellBackup.origin.slice();
+  c.cell = null;
+  c.hasCell = false;
+  c.cellManual = true;
+  rebuildAfterCellChange(idx);
+  const had = c.cellBackup && c.cellBackup.hasCell;
+  status(`已关闭「${c.name}」的晶胞（该文件原本${had ? '有' : '无'}晶胞，可用「恢复文件原值」退回）`);
+  return true;
+}
+
+/** 退回文件里原本的晶胞（没备份 = 没改过 → 提示无需操作） */
+export function restoreCubeCell(cube) {
+  const c = cube || store.cubes[state.molCube];
+  if (!c) return false;
+  if (c.symState && c.symState.manual && c.symState.manual.locked) {
+    status('⚠ 对称性已锁定，先解除锁定或点「恢复判定结果」再恢复文件原值');
+    return false;
+  }
+  if (!c.cellBackup) { status('该文件的晶胞尚未被修改，无需恢复'); return false; }
+  const b = c.cellBackup;
+  const idx = store.cubes.indexOf(c);
+  c.axes = b.axes.map(v => v.slice());
+  c.origin = b.origin.slice();
+  c.cell = b.cell ? { ...b.cell } : null;
+  c.hasCell = b.hasCell;
+  c.cellManual = false;
+  // 原子坐标一并退回（若曾执行过「摆正到标准取向」）
+  if (b.atomLists) for (const e of b.atomLists) {
+    for (let i = 0; i < e.list.length; i++) if (e.xyz[i]) e.list[i].xyz = e.xyz[i].slice();
+  }
+  rebuildAfterCellChange(idx);
+  const t = (b.hasCell && b.cell) ? `：${b.cell.a.toFixed(3)} × ${b.cell.b.toFixed(3)} × ${b.cell.c.toFixed(3)} Å` : '（无晶胞）';
+  status(`已把「${c.name}」的晶胞恢复为文件原值${t}`);
+  return true;
+}
+
+// ---------------------------------------------------------------- 对称性状态（moyo/spglib）
+//
+// 载入时只读文件声明；读不到就明确写 P 1 / 未判定。真正的空间群/晶系判定是用户点按钮后
+// 调用 moyo-wasm 的显式动作。晶胞参数编辑不再受任何“指定晶系/锁定”约束。
+export const DEFAULT_SYMPREC = 0.05;   // Å；严格 0.01 / 标准 0.05 / 宽松 0.1
+
+export function initSymmetryState(c) {
+  if (!c || c.symState) return c && c.symState;
+  const sg = c.msSymmetry || c.spaceGroup || null;
+  const declared = declaredSystemKey(c.declaredSystem
+    || (c.msSymmetry && c.msSymmetry.system) || null);
+  c.symState = declared
+    ? { source: 'file', system: declared, spaceGroup: sg && (sg.hm || sg.itNumber) ? sg : null,
+        fileSpaceGroup: sg && (sg.hm || sg.itNumber) ? sg : null,
+        symprec: DEFAULT_SYMPREC, result: null, manual: null }
+    : { source: 'none', system: 'triclinic', spaceGroup: { hm: 'P 1', itNumber: 1 },
+        fileSpaceGroup: null, symprec: DEFAULT_SYMPREC, result: null, manual: null };
+  return c.symState;
+}
+
+/** 当前分子的对称性状态（没有就现场补，兼容旧 cube） */
+export function currentSymmetry() {
+  const c = store.cubes[state.molCube];
+  return c ? initSymmetryState(c) : null;
+}
+
+/** 空间群号 → 表中一行；无号时返回 null */
+function symRow(number) {
+  const n = Number(number);
+  return Number.isInteger(n) && n >= 1 && n <= 230 ? SPACE_GROUP_BY_NUMBER.get(n) : null;
+}
+
+/** 在晶系/点群约束下选一个空间群：优先保留当前编号，否则取表里第一个。 */
+function pickSpaceGroup(system, pointGroup, preferredNumber) {
+  let list = spaceGroupsFor({ system, pointGroup });
+  if (!list.length) list = spaceGroupsFor({ system });
+  if (!list.length) list = SPACE_GROUPS;
+  return list.find(g => g.number === Number(preferredNumber)) || list[0];
+}
+
+/**
+ * 当前实际用于显示/约束的对称性：手动覆盖优先，否则文件声明 / moyo 判定。
+ * 返回值是普通对象，不直接暴露 symState 内部引用。
+ */
+export function currentEffectiveSymmetry(cube) {
+  const c = cube || store.cubes[state.molCube];
+  const sym = c ? initSymmetryState(c) : null;
+  if (!sym) return null;
+  if (sym.manual) {
+    const row = symRow(sym.manual.spaceGroupNumber);
+    return {
+      system: row ? row.system : sym.manual.system,
+      pointGroup: row ? row.pointGroup : sym.manual.pointGroup,
+      spaceGroupNumber: row ? row.number : sym.manual.spaceGroupNumber,
+      hm: row ? row.hm : sym.manual.hm,
+      bravais: row ? row.bravais : null,
+      operations: null, wyckoffs: [], settingNumber: null,
+      manual: true, locked: !!sym.manual.locked,
+    };
+  }
+  const r = sym.result;
+  const sg = sym.fileSpaceGroup || sym.spaceGroup || null;
+  const number = r ? r.number : (sg && Number(sg.itNumber) ? Number(sg.itNumber) : null);
+  const row = symRow(number);
+  return {
+    system: r?.crystalSystem || row?.system || sym.system || 'triclinic',
+    pointGroup: r?.geometricCrystalClass || row?.pointGroup || null,
+    spaceGroupNumber: number,
+    hm: r?.hm || sg?.hm || row?.hm || 'P 1',
+    bravais: r?.bravaisClass || row?.bravais || null,
+    operations: r?.operations ?? null,
+    wyckoffs: r?.wyckoffs || [],
+    settingNumber: r?.settingNumber ?? null,
+    manual: false, locked: false,
+  };
+}
+
+/** 锁定/手动覆盖时，把当前晶胞投影到选定晶系的约束（保持朝向，不动原子）。 */
+function constrainCellToSymmetry(c) {
+  const m = c && c.symState && c.symState.manual;
+  if (!m || !m.locked || !CRYSTAL_SYSTEMS[m.system] || c.hasCell === false) return false;
+  const C = cellVectors(c);
+  if (!C || cellVolume(C) < 1e-6) return false;
+  const snapped = snapCellToSystem(C, m.system);
+  if (!snapped) return false;
+  const delta = Math.max(...snapped.C.flatMap((v, i) => v.map((x, j) => Math.abs(x - C[i][j]))));
+  if (delta < 1e-7) return false;
+  setCubeCell(snapped.C, c, { ignoreSymmetryLock: true, reason: `按锁定晶系「${CRYSTAL_SYSTEMS[m.system].zh}」约束` });
+  return true;
+}
+
+/**
+ * 手动覆盖晶系/点群/空间群。三者互相约束：
+ *   · 给空间群号 → 由表推出晶系+点群；
+ *   · 给点群 → 由表推出晶系，并在该点群内选空间群；
+ *   · 只给晶系 → 在该晶系内选空间群（优先保留原编号）。
+ * locked=true 时保护覆盖值，并把当前晶胞投影到该晶系约束。
+ */
+export function setSymmetryOverride(patch = {}) {
+  const c = store.cubes[state.molCube];
+  if (!c) return false;
+  const sym = initSymmetryState(c);
+  const cur = currentEffectiveSymmetry(c);
+  let row = null;
+  if (patch.spaceGroupNumber != null) row = symRow(patch.spaceGroupNumber);
+  if (!row) {
+    let system = patch.system || cur.system || 'triclinic';
+    let pg = patch.pointGroup || null;
+    if (!pg && system === cur.system) pg = cur.pointGroup;
+    if (pg) system = pointGroupSystem(pg) || system;
+    row = pickSpaceGroup(system, pg, cur.spaceGroupNumber);
+  }
+  const locked = patch.locked == null ? !!(sym.manual && sym.manual.locked) : !!patch.locked;
+  sym.manual = {
+    system: row.system, pointGroup: row.pointGroup,
+    spaceGroupNumber: row.number, hm: row.hm, locked,
+  };
+  if (locked) constrainCellToSymmetry(c);
+  hooks.refreshCrystalUI();
+  hooks.refreshBZUI();
+  status(`对称性手动覆盖：${CRYSTAL_SYSTEMS[row.system].zh} · 点群 ${row.pointGroup} · `
+    + `No.${row.number} ${row.hm}${locked ? '（已锁定，晶胞编辑受该晶系约束）' : ''}`);
+  return true;
+}
+
+/** 锁定开关：没有手动覆盖时，先把当前显示值固化成手动值再锁。 */
+export function setSymmetryLock(locked) {
+  const c = store.cubes[state.molCube];
+  if (!c) return false;
+  const sym = initSymmetryState(c);
+  if (!sym.manual) {
+    const cur = currentEffectiveSymmetry(c);
+    const row = symRow(cur.spaceGroupNumber) || pickSpaceGroup(cur.system, cur.pointGroup, cur.spaceGroupNumber);
+    sym.manual = {
+      system: row.system, pointGroup: row.pointGroup,
+      spaceGroupNumber: row.number, hm: row.hm, locked: !!locked,
+    };
+  } else {
+    sym.manual.locked = !!locked;
+  }
+  if (locked) constrainCellToSymmetry(c);
+  hooks.refreshCrystalUI();
+  hooks.refreshBZUI();
+  status(locked
+    ? `已锁定对称性：${CRYSTAL_SYSTEMS[sym.manual.system].zh} · 点群 ${sym.manual.pointGroup} · No.${sym.manual.spaceGroupNumber}；晶胞编辑按此晶系约束。`
+    : '已解除对称性锁定；手动分类仍保留，可用「恢复判定结果」清除。');
+  return true;
+}
+
+/** 清除手动覆盖，回到文件声明 / moyo 判定值。 */
+export function clearSymmetryOverride() {
+  const c = store.cubes[state.molCube];
+  if (!c) return false;
+  const sym = initSymmetryState(c);
+  if (!sym.manual) { status('当前没有手动对称性覆盖'); return false; }
+  sym.manual = null;
+  hooks.refreshCrystalUI();
+  hooks.refreshBZUI();
+  status('已恢复为文件声明 / 结构判定结果');
+  return true;
+}
+
+/**
+ * 手动判定：把晶胞 + 原子送给 Worker 里的 moyo-wasm，得到空间群及晶系/格系/Bravais 等。
+ * 只改对称性显示，不改原子坐标或晶胞参数。
+ */
+export async function determineSymmetry(opts = {}) {
+  const c = store.cubes[state.molCube];
+  const sym = currentSymmetry();
+  if (!c || !sym || c.hasCell === false) { status('该文件没有晶胞，无法判定空间群'); return false; }
+  const C = cellVectors(c);
+  if (!C || cellVolume(C) < 1e-6) { status('⚠ 晶胞退化，无法判定对称性'); return false; }
+  const symprec = Number(opts.symprec) > 0 ? Number(opts.symprec) : DEFAULT_SYMPREC;
+  const keepManual = !!(sym.manual && sym.manual.locked);
+  sym.symprec = symprec;
+  status('正在用 moyo 判定对称性…');
+  try {
+    const result = await analyzeSymmetry({ cube: c, symprec });
+    // symprec 是“请求值/迭代起点”；result.symprec 是 moyo 实际使用的值。
+    result.requestedSymprec = symprec;
+    sym.result = result;
+    if (!keepManual) {
+      sym.manual = null;             // 未锁定时，重新判定恢复为自动结果
+      sym.source = 'moyo';
+      sym.system = result.crystalSystem || sym.system;
+      sym.spaceGroup = { hm: result.hm, itNumber: result.number };
+    }
+    hooks.refreshCrystalUI();
+    hooks.refreshBZUI();
+    status(keepManual
+      ? `判定完成：${result.hm} (No.${result.number})，但对称性已锁定，保留手动分类与晶胞约束。`
+      : `对称性判定完成：${result.hm} (No.${result.number}) · ${result.crystalSystem} · `
+        + `Bravais ${result.bravaisClass || '—'} · ${result.operations} 个操作。`);
+    return true;
+  } catch (e) {
+    status(`⚠ 对称性判定失败：${e && e.message ? e.message : String(e)}`);
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------- 晶系判定与标准取向（v1.12.0）
+//
+// 铁律：参数编辑（ui 的 applyCellEdit）永远保持当前朝向、绝不整体旋转；
+// 「摆正到标准取向」是用户显式点按钮才发生的一次性动作，且必须同步重投影原子，
+// 否则晶胞转了、分子没转 → 盒子与分子分离。
+
+/**
+ * 当前晶胞的摆正目标晶系：文件声明 / moyo 判定优先，几何判定降级。
+ */
+function cellCrystalTarget(c, C) {
+  const info = classifyCell(C);
+  const cs = currentSymmetry();
+  const dKey = (cs && cs.system && cs.source !== 'none' ? cs.system : null)
+    || declaredSystemKey(c && (c.declaredSystem || (c.msSymmetry && c.msSymmetry.system)));
+  let target = null, source = '无';
+  if (dKey) { target = dKey; source = '文件声明'; }
+  else if (info.system !== 'triclinic') { target = info.system; source = '几何判定'; }
+  else if (info.nearestGap < 9) { target = info.nearest; source = '最接近的晶系'; }
+  return { info, target, source, declared: dKey };
+}
+
+/**
+ * 「摆正到标准取向」：把晶胞转到晶体学规范取向（a 沿 +x、b 在 xy 平面），
+ * 并**按分数坐标不变**同步重投影全部帧的原子。这是唯一会整体旋转晶胞的动作。
+ * ⚠ 旋转是绕 cube.origin 做的；恢复原值会把原子坐标一并退回。
+ */
+export function orientCurrentCellToStandard(cube) {
+  const c = cube || store.cubes[state.molCube];
+  if (!c || c.hasCell === false) { status('该文件没有晶胞，无法摆正取向'); return false; }
+  const C = cellVectors(c);
+  if (cellVolume(C) < 1e-6) { status('⚠ 晶胞退化，无法摆正取向'); return false; }
+  // 懒帧（按需解析的大轨迹）无法在合理内存内全部旋转 → 拒绝，避免「首帧转了、其余帧没转」的错位。
+  if (hasLazyFrames(c)) {
+    status('⚠ 该轨迹为按需解析（帧数过多），暂不支持「摆正取向」作用于全部帧；纯查看与切换帧不受影响。');
+    return false;
+  }
+  const { info, target, source } = cellCrystalTarget(c, C);
+  const sys = target || info.system;
+  // 只规范朝向，**不改 a/b/c/角度**；晶胞参数可自由编辑。
+  const Cnew = standardVectors(C);
+  if (!Cnew || cellVolume(Cnew) < 1e-6) { status('⚠ 无法生成标准取向晶胞（数据未改动）'); return false; }
+  const delta = orientationDelta(C, Cnew);
+  backupCell(c);                                   // 必须在动原子之前备份原始坐标
+  const origin = c.origin || [0, 0, 0];
+  let n = 0;
+  for (const list of uniqueAtomLists(c)) {
+    const moved = reprojectAtoms(list, C, Cnew, origin);
+    for (let i = 0; i < list.length; i++) list[i].xyz = moved[i].xyz;   // 就地改，保住所有引用
+    n += list.length;
+  }
+  setCubeCell(Cnew, c, { ignoreSymmetryLock: true });
+  status(`已把「${c.name}」摆正到${CRYSTAL_SYSTEMS[sys].zh}的标准取向（来源：${source}；a 沿 +x、b 在 xy 平面）；` +
+         `整体旋转 ${delta.toFixed(2)}°，同步重投影 ${n} 个原子坐标（含全部帧）。` +
+         `只改朝向，a/b/c/角度保持原值；` +
+         `可用「↺ 恢复文件原值」一并退回。`);
+  return true;
+}
+
+/** 晶胞变了之后的统一重建动作（分子 + 盒子 + 用到该文件的等值面） */
+function rebuildAfterCellChange(idx) {
+  buildMolecule();                        // 内部会重建晶胞盒子；周期镜像也按新向量平移
+  for (const e of store.isos) {
+    if (e.cubeIdx !== idx && e.colorCubeIdx !== idx) continue;
+    // 「跨边界补边」依赖晶胞 → 必须重跑 marching cubes；只是镜像平移 → 重新摆一遍克隆即可
+    if (isoNeedsWrap(e)) rebuildIsoNow(e);
+    else applyIsoPeriodic(e);
+  }
+  hooks.refreshMolPeriodicUI();           // 周期性显示 / 盒子控件的可用性可能变了
+  hooks.refreshCellUI();
+  hooks.refreshBZUI();                    // 晶胞变了 → BZ / k-path 必须整个重算（不能复用旧倒格矢）
+  emit(EV.STRUCTURE_CHANGED, { cell: true });
+}
+
+// ---------------------------------------------------------------- 倒空间 / k-path（v1.13.0）
+//
+// 这里是 **app 层唯一的规划入口**：geom/kpath.js 是纯函数（不知道 store/state），
+// view/reciprocal_view.js 只按 plan 画几何。界面（gui.js）与调试句柄都走 currentKPath()，
+// 保证「画面上的 BZ / 高分点」与「导出的 KPOINTS」永远是同一份计算结果。
+//
+// 晶胞被改动后由 hooks.refreshBZUI() 统一重算 + 重画（挂在 refreshCellUI 的末尾），
+// 切子窗口时 panes.setActive() 也会显式刷一次 —— 这些状态都是 per-pane 的。
+
+/**
+ * 当前「分子来源」的 k-path 规划（含第一布里渊区几何）。
+ * @param {{lattice?:string, nPoints?:number}} [opts] 覆盖 per-pane 的界面选项（调试/导出用）
+ * @returns {object|null} 无有效晶胞时 null
+ */
+export function currentKPath(opts = {}) {
+  const c = store.cubes[state.molCube];
+  if (!c || c.hasCell === false) return null;
+  const C = cellVectors(c);
+  if (cellVolume(C) < 1e-6) return null;
+  // 手动覆盖优先，其次 moyo 判定，最后才用**当前** c.spaceGroup/msSymmetry。
+  // 不能直接用 sym.fileSpaceGroup 缓存：用户改晶胞后可显式清掉 c.spaceGroup，
+  // 此时旧声明应失效并回落几何判定（regress_bz_kpath 的 F→tP 用例）。
+  const sym = currentSymmetry();
+  const eff = currentEffectiveSymmetry(c);
+  const meta = (eff && eff.manual)
+    ? { hm: eff.hm, centering: eff.bravais, bravaisClass: eff.bravais, system: eff.system }
+    : (sym && sym.source === 'moyo' && sym.result)
+      ? { hm: sym.result.hm, centering: sym.result.bravaisClass,
+          bravaisClass: sym.result.bravaisClass, system: sym.result.crystalSystem }
+      : (c.spaceGroup || c.msSymmetry || null);
+  return planKPath(C, {
+    lattice: opts.lattice || state.kLattice || 'auto',
+    meta,
+    name: c.name,
+    nPoints: opts.nPoints || state.kPoints || 20,
+  });
+}
+
+/**
+ * 导出 k-path（按钮直接调用，无 await 前置 → showSaveFilePicker 仍在用户手势的同一 task 里）。
+ * @param {'vasp'|'txt'|'json'} fmt
+ * @returns {boolean} 是否发起保存
+ */
+export function exportKPath(fmt = 'vasp') {
+  const plan = currentKPath();
+  if (!plan || !plan.valid) { status('当前文件没有有效晶胞，无法规划 k-path'); return false; }
+  const c = store.cubes[state.molCube];
+  const base = (c.name || 'structure').replace(/\.[^.]+$/, '');
+  let text, name, mime;
+  if (fmt === 'vasp') {
+    text = kpathVASP(plan, state.kPoints); name = base + '_KPOINTS';
+  } else if (fmt === 'json') {
+    text = kpathJSON(plan); name = base + '_kpath.json'; mime = 'application/json;charset=utf-8';
+  } else {
+    text = kpathText(plan); name = base + '_kpath.txt';
+  }
+  saveText(text, name, mime).catch(e => fail('导出 k-path 失败：' + e.message));
+  const kind = fmt === 'vasp' ? 'VASP KPOINTS（Line-mode / reciprocal）' : fmt === 'json' ? 'JSON（含 BZ 网格与全部点）' : 'k 点清单';
+  status(`已导出 ${kind}：${plan.latticeLabel}，${plan.segments.length} 条线段，路径 ${plan.pathString}`
+    + (plan.warnings.length ? `　⚠ ${plan.warnings[0]}` : ''));
+  return true;
+}
+
+// ---------------------------------------------------------------- 多帧 / 轨迹（v1.11.0）
+//
+// 帧序数**从 0 起记**，按子窗口存（pane.disp.frameIndex）→ 分屏时各窗可以停在不同帧对比。
+// 帧只换**原子坐标**：晶胞与体数据都不跟着变 —— 所以换帧
+//   · 不重建等值面（体数据与帧无关）；
+//   · **不重新取景**（否则每按一次「下一帧」视角就跳一下，轨迹根本没法看）。
+
+/**
+ * 跳到第 i 帧（越界自动夹到 [0, N-1]）。
+ * @param {number} i 目标帧（0 起；-1 → 0，N → N-1）
+ * @param {{wrap?:boolean}} [opts] wrap=true 时越界从另一端绕回（播放用，让轨迹能循环）
+ * @returns {number} 实际落到的帧序数；单帧文件返回 0 且不重建
+ */
+export function gotoFrame(i, opts) {
+  const c = store.cubes[state.molCube];
+  const n = frameCount(c);
+  if (n <= 1) return 0;                       // 单帧文件：这个动作没有意义，也不该刷状态栏
+  let fi = clampFrame(c, i);
+  const raw = Math.round(Number(i) || 0);
+  if (opts && opts.wrap && (raw < 0 || raw > n - 1)) {
+    fi = raw < 0 ? n - 1 : 0;                 // 越界绕回（滑块不会越界，但「◀/▶」会）
+  }
+  if (fi === clampFrame(c, state.frameIndex) && !(opts && opts.force)) {
+    state.frameIndex = fi;                    // 帧没变也把 disp 同步一下（换窗后首次）
+    hooks.refreshFrameUI();
+    return fi;
+  }
+  state.frameIndex = fi;
+  buildMolecule();                            // 内部会按该帧重画 + 打状态栏（含「第 i / N-1 帧」）
+  hooks.refreshFrameUI();
+  emit(EV.STRUCTURE_CHANGED, { frame: fi });
+  return fi;
+}
+
+/**
+ * 给**指定分子**（不一定是活动分子）换帧，不改当前选中的分子来源。
+ * 播放定时器在后台给另一个分子步进时走这里；帧号写在那分子自己的 disp 上。
+ */
+export function gotoFrameForCube(cube, i, opts = {}) {
+  const pane = session.active;
+  if (!pane || !cube) return 0;
+  const disp = pane.molDisp && pane.molDisp.get(cube);
+  if (!disp) return 0;
+  const n = frameCount(cube);
+  if (n <= 1) return 0;
+  let fi = clampFrame(cube, i);
+  const raw = Math.round(Number(i) || 0);
+  if (opts.wrap && (raw < 0 || raw > n - 1)) fi = raw < 0 ? n - 1 : 0;
+  const changed = fi !== disp.frameIndex || !!opts.force;
+  disp.frameIndex = fi;
+  if (changed) {
+    buildMolecule();                     // 所有分子重画，但只改这一个的帧
+    emit(EV.STRUCTURE_CHANGED, { frame: fi, cube: cube.name });
+  }
+  if (cube === store.cubes[state.molCube]) hooks.refreshFrameUI();
+  return fi;
+}
+
+/**
+ * 切换当前子窗口里的「分子来源」（v1.15.0：这是分子选择选项卡）。
+ *
+ * 每个 cube 都有自己的分子级 disp（显示模式 / 周期 / 帧 / 晶胞盒），切换时只是把
+ * `pane.molCube` 指过去，所有 `state.X` 访问器自动落到新分子的那一份；
+ * 所有分子仍然同时显示（渲染层按 pane.cubes 全量绘制）。
+ */
+export function selectMolecule(idx) {
+  const pane = session.active;
+  if (!pane || !store.cubes.length) return false;
+  const i = Math.max(0, Math.min(store.cubes.length - 1, Math.round(Number(idx) || 0)));
+  if (pane.molCube === i) {
+    hooks.refreshMolUI(); hooks.refreshCellUI(); hooks.refreshFrameUI(); hooks.refreshBZUI();
+    return true;
+  }
+  pane.molCube = i;
+  // 不再停播放：每个分子有自己的定时器，切走后它继续按自己的帧/方向/速度走。
+  buildMolecule();
+  hooks.refreshMolUI();
+  hooks.refreshMolPeriodicUI();
+  hooks.refreshCellUI();
+  hooks.refreshFrameUI();
+  hooks.refreshBZUI();
+  hooks.refreshTabs();
+  const c = store.cubes[i];
+  status(`已选择分子「${c.name}」（设置已切到它的独立显示 / 周期 / 多帧 / 晶胞盒）`);
+  return true;
+}
+
+/** 当前子窗口的帧数（单帧文件 = 1） */
+export function currentFrameCount() { return frameCount(store.cubes[state.molCube]); }
+
+// ---------------------------------------------------------------- 重建
+
 /** 重建「分子 + 全部等值面 + 界面」（载入/删除文件后调用） */
 export async function rebuildAll(reframe = true) {
   showBusy('重建全部…');
@@ -385,6 +1130,9 @@ export async function rebuildAll(reframe = true) {
     for (const e of store.isos) rebuildIsoNow(e);
     hooks.refreshMolCubeDropdown();
     hooks.rebuildIsoGUI();
+    hooks.refreshCellUI();
+    hooks.refreshBZUI();
+    hooks.refreshFrameUI();
     if (reframe) frameCamera();
     emit(EV.STRUCTURE_CHANGED, {});
   } catch (err) {

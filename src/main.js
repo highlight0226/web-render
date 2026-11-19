@@ -18,7 +18,11 @@ import { store } from './app/store.js';
 import { session } from './app/session.js';
 import { status, fail } from './app/status.js';
 import { hooks } from './app/hooks.js';
-import { loadFiles, clearAll, adoptCubes, importFiles, closePane, openCurrentInNewPane } from './app/actions.js';
+import { loadFiles, clearAll, adoptCubes, importFiles, importAsFrames, closePane, openCurrentInNewPane,
+  selectMolecule, setCubeCell, clearCubeCell, restoreCubeCell, gotoFrame, gotoFrameForCube, currentFrameCount,
+  determineSymmetry, currentSymmetry, currentEffectiveSymmetry,
+  setSymmetryOverride, setSymmetryLock, clearSymmetryOverride,
+  orientCurrentCellToStandard, currentKPath, exportKPath } from './app/actions.js';
 import { exportPNG } from './app/export_png.js';
 import { bindKeys, bindUI, bindGizmoNav } from './app/bindings.js';
 import { showMenu } from './app/menu.js';
@@ -29,10 +33,25 @@ import { updateFrustumAll, setProjection, setViewAxis, orbitBy, setViewPreset, f
 import { buildMolecule } from './view/molecule.js';
 import { buildCellBox, disposeCellBox } from './view/cell_box.js';
 import { G as GIZMO, hitTest } from './view/gizmo.js';
+import { cellVectors, paramsFromVectors, vectorsFromParams, vectorsFromParamsKeep, cellVolume, orientBasis } from './geom/cell.js';
+import { classifyCell, standardVectors, declaredSystemKey, systemFromITNumber,
+  reprojectAtoms, orientationDelta, CRYSTAL_SYSTEMS } from './geom/crystal.js';
+import { frameCount, frameAtoms, frameLabel, clampFrame, hasFrames, stepFrame, appendFrames }
+  from './geom/frames.js';
+import { wrapAtoms, connectedGroups, wrapSummary, WRAP_MODES } from './geom/wrap.js';
+import { orderFromDistance, perceiveBondOrders, perceiveOrdersOnBonds, applyBondOrderMode,
+  kekulizeAromatic, ringInfo, isConjugatedBond, valenceAudit, GV_SCALE, MULTI_BOND_Z,
+  TYPICAL_VALENCE } from './geom/bond_order.js';
+import { localPlanePerp, buildBondPerps } from './geom/bonds.js';
+import { firstBZ, reciprocalVectors, fracToK, kToFrac, geometricHighPoints, bzSummary } from './geom/brillouin.js';
+import { planKPath, kpathVASP, kpathText, kpathJSON, parseKPath, KPATH_LATTICES, LATTICE_OPTIONS,
+  centeringFromMeta, detectLattice, primitiveCell, pointLabel } from './geom/kpath.js';
 import { addIso } from './view/isosurface.js';
+import { buildBZ, disposeBZ, bzState } from './view/reciprocal_view.js';
 import { buildGUI, U, refreshEnvUI } from './ui/gui.js';
 import { buildTabs } from './ui/tabs.js';
 import { registerFormat, listFormats } from './io/format_registry.js';
+import { registerMSFormats } from './io/ms_reader.js';
 import { registerWriter, listWriters, structureContext, writeStructure } from './io/writers.js';
 import { registerFeature, listFeatures } from './features/index.js';
 import { registerInputGenerator, listInputGenerators, buildInput } from './compute/inputs.js';
@@ -46,6 +65,7 @@ import {
 
 /** 初始化整个应用（只调一次；出错时显示红色错误层，而不是白屏） */
 function boot() {
+  registerMSFormats();          // MS .xsd / .xtd 走统一格式注册表（扩展点，不塞进 FORMATS 常量表）
   const canvas = document.getElementById('c');
   initScene(canvas);        // 渲染器 + 场景 + 背景 quad + 坐标轴导航器（不含相机）
   initEnvironment();        // 灯光 + 环境反射（依赖 S.scene）
@@ -161,7 +181,47 @@ window.__viewer = {
   state, store, S, U, hooks, session,
   // 常用动作
   loadFiles, clearAll, exportPNG, buildMolecule, buildCellBox, disposeCellBox, addIso, showMenu, status, fail,
-  adoptCubes, importFiles, closePane, openCurrentInNewPane,
+  adoptCubes, importFiles, importAsFrames, closePane, openCurrentInNewPane, selectMolecule,
+  // 晶胞参数的读取与改写（v1.11.0：两种形式联动 + 手动指定）
+  cell: { vectors: cellVectors, params: paramsFromVectors, fromParams: vectorsFromParams,
+    keep: vectorsFromParamsKeep, volume: cellVolume, set: setCubeCell, clear: clearCubeCell, restore: restoreCubeCell },
+  // 晶系判定 / 标准取向（v1.12.0）：7 晶系几何判定，参数编辑永不整体旋转
+  crystal: {
+    classify: classifyCell, systems: CRYSTAL_SYSTEMS, declaredKey: declaredSystemKey,
+    systemFromIT: systemFromITNumber,
+    standard: standardVectors, orientBasis,
+    reproject: reprojectAtoms, delta: orientationDelta,
+    determine: determineSymmetry, current: currentSymmetry, effective: currentEffectiveSymmetry,
+    setOverride: setSymmetryOverride, setLock: setSymmetryLock, clearOverride: clearSymmetryOverride,
+    orient: orientCurrentCellToStandard,
+  },
+  // 周期性折叠（v1.14.0）：三模式，纯函数；切回 off 即无损恢复（原始 cube.atoms 从未被改）
+  wrap: { atoms: wrapAtoms, groups: connectedGroups, summary: wrapSummary, modes: WRAP_MODES },
+  // 键级来源（v1.14.0）：文件记录 / 距离推断 / 全部单键；双键并列方向 = 局部平面法
+  // perceive = 连接+键级整体重推；perceiveOnBonds = 沿用文件连接、只判键级
+  // ringInfo / kekulizeAromatic 供调试与无头验证（芳环识别与 Kekulé 交替正确性检查）
+  bondOrder: {
+    orderFromDistance, perceive: perceiveBondOrders, perceiveOnBonds: perceiveOrdersOnBonds,
+    apply: applyBondOrderMode, audit: valenceAudit,
+    rings: ringInfo, kekulize: kekulizeAromatic, isConjugated: isConjugatedBond,
+    GV: GV_SCALE, multiElements: MULTI_BOND_Z, valence: TYPICAL_VALENCE,
+    localPlanePerp, perps: buildBondPerps,
+  },
+  // 第一布里渊区（v1.13.0）：倒格子 + Wigner–Seitz 半空间裁剪；纯函数，可脱离页面直接算
+  bz: {
+    first: firstBZ, reciprocal: reciprocalVectors, fracToK, kToFrac,
+    highPoints: geometricHighPoints, summary: bzSummary,
+    build: buildBZ, dispose: disposeBZ, state: bzState,
+  },
+  // 能带 k-path（v1.13.0）：Setyawan 2010 的 6 种标准格 + 几何推荐，导出 VASP/清单/JSON
+  kpath: {
+    plan: planKPath, current: currentKPath, lattices: KPATH_LATTICES, options: LATTICE_OPTIONS,
+    parse: parseKPath, label: pointLabel, centering: centeringFromMeta, detect: detectLattice,
+    primitive: primitiveCell, vasp: kpathVASP, text: kpathText, json: kpathJSON, save: exportKPath,
+  },
+  // 多帧 / 轨迹（v1.11.0）：帧序数从 0 起，按子窗口存（分屏可停在不同帧）
+  frames: { count: frameCount, atoms: frameAtoms, label: frameLabel, clamp: clampFrame,
+    has: hasFrames, goto: gotoFrame, gotoCube: gotoFrameForCube, current: currentFrameCount, step: stepFrame, append: appendFrames },
   // 子窗口（同一页面内的多视口；不是浏览器窗口）
   panes: {
     list: () => session.panes, active: () => session.active,

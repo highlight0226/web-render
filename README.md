@@ -7,8 +7,11 @@
 
 ![技术栈](https://img.shields.io/badge/three.js-0.169-blue) ![WebGL2](https://img.shields.io/badge/WebGL2-required-green) ![no build](https://img.shields.io/badge/build-none-lightgrey) ![离线](https://img.shields.io/badge/offline-ready-brightgreen)
 
-> **当前版本 `v1.10.0`（2026-10-27，首个发行版）**
-> 版本常量在 `src/app/version.js`（唯一来源），运行时可用 `__viewer.version` 查询。
+> **当前版本 `v1.15.0`（2026-11-19）** —— 新增：VESTA 式对称性分级显示、晶系/点群/空间群手动覆盖与锁定、
+> 「周期性与对称性」三面板重组、GROMACS `.gro` 坐标与 `.top/.itp` 拓扑键、右键菜单/手势抑制。
+> 前几版：周期性三模式折叠、大体系实例化渲染、第一布里渊区与 k-path、MS `.xsd`/`.xtd` 读取、
+> 晶胞参数两形式联动、键型多样化、多帧轨迹。
+> `.trj` 私有轨迹**已决定不做**；版本常量在 `src/app/version.js`（唯一来源），运行时可用 `__viewer.version` 查询。
 > 版本线规划：**v1 查看与渲染器（本版）→ v2 编辑器 → v3 计算化学/材料软件适配器 → v4 对话式 agent**，见 [ROADMAP](docs/ROADMAP.md)。
 
 ---
@@ -46,8 +49,10 @@ serve.bat 8010       # 换端口
 |---|---|---|
 | 体数据 | `.cub` `.cube`（Gaussian / Multiwfn / cubegen） | 自带原子坐标，可抽等值面 |
 | 体数据 | `CHGCAR` `LOCPOT` `PARCHG`（`.chgcar` `.locpot` `.vasp`…） | VASP 网格，自动识别缩放与单位 |
-| 结构 | `POSCAR` `CONTCAR`、`.xyz`、`.pdb` `CRYST1`、`.mol2`、`.mol`(V2000/V3000)、`.cif`、`.crd` | 只有原子坐标 → 可看结构、不能抽等值面 |
+| 结构 | `POSCAR` `CONTCAR`、`.xyz`、`.pdb` `CRYST1`、`.mol2`、`.mol`(V2000/V3000)、`.cif`、`.crd`、GROMACS `.gro`、Materials Studio `.xsd`/`.xtd` | 只有原子坐标 → 可看结构、不能抽等值面 |
 | 背景 | `.png` `.jpg` `.webp` `.bmp` `.gif` | 拖进来即当背景图 |
+
+> GROMACS `.gro` 支持固定列宽原子行、nm→Å、3/9 值盒向量；`.top/.itp` 可解析拓扑键并与同原子数的 `.gro` 配对载入。多帧 `.gro` 目前只读第 0 帧。验证文件见 `atest/GROMACS_TEST.md`。
 
 识别策略：**扩展名优先 + 内容嗅探兜底**；大网格（任一维 > 160）自动块平均降采样，保证浏览器流畅。
 
@@ -62,13 +67,18 @@ cube 的负格点数表示 Å、PDB 的 altLoc 过滤…… 逐条写在 `src/io
 ### 看什么
 - 分子：球棍 / 空间填充(CPK) / 棍式 / 线式；5 种原子质感
 - **载入另一个分子 → 页面里多一个「子窗口」**（同一个页面的多视口，不是浏览器新窗口，不会被弹窗策略拦）。
-  顶栏「载入文件 / 导入分子」后面立刻出现**标签**，一个标签 = 一个子窗口，标签上的 **✖** 关闭它
-  （该子窗口载入的文件、等值面一并删掉）。默认只显示当前选中的那个；顶栏的**下拉菜单**
+  顶栏的**「＋ 添加文件 ▾」**按钮后面立刻出现**标签**，一个标签 = 一个子窗口，标签上的 **✖** 关闭它
+  （该子窗口载入的文件、等值面一并删掉）。默认只显示当前选中的那个；顶栏的**分屏下拉**
   （单窗 / 横屏 / 竖屏 / 网格）可以把多个子窗口同时铺开，正在操作的那块有蓝色边框。
   - 同一个文件再载一次也是**新**子窗口 —— 想并排对比就再载一次
-  - 「载入文件」「导入分子」都支持**一次选多个文件**一起加载：**载入**时每个文件各开一个子窗口（= 多次「载入」）；**导入**时并入当前子窗口
-  - 想往**当前子窗口**里加东西（给已有密度面补 `*_totesp.cube` 做 ESP 着色、补 MO 的 cube），
-    用顶栏 **导入分子**（或面板 `＋ 导入分子…`、右键同名项）——导入后**新旧结构同时显示**在同一视口里
+  - 顶栏一个按钮下拉三项，三项都支持**一次选多个文件**：
+    - **载入文件**：每个文件各开一个子窗口（= 多次「载入」），原有行为不变；
+    - **导入为新帧**：原子作为新帧**插到当前帧的下一帧**（不新增子窗口、不改晶胞与等值面，
+      多帧文件会接入全部帧），导入后停在第一个新帧；
+    - **插入到当前分子**：作为独立结构并入当前子窗口，新旧结构**同时显示**但设置各自独立；
+      用「分子来源」下拉选中某一个后再改显示 / 周期 / 多帧 / 晶胞盒，不影响其它分子。
+  - 想往**当前子窗口**里加体数据源（给已有密度面补 `*_totesp.cube` 做 ESP 着色、补 MO 的 cube），
+    用面板 `＋ 导入分子…`（新增格点数据）或右键「＋ 插入到当前分子…」。
   - **联动**：点亮标签栏的**「联动」勾选按钮**（或右键菜单项）后，转动/平移/缩放（含拖左下角坐标轴）
     **所有子窗口一起动**。各子窗口按自己的取景半径等比跟随，大小不同的分子不会互相「带偏」。
     （联动只走这个显式开关，不再绑定快捷键，避免与未来功能按键冲突。）
@@ -77,8 +87,76 @@ cube 的负格点数表示 Å、PDB 的 altLoc 过滤…… 逐条写在 `src/io
 - 元素表：**118 种元素**（H–Og），每种带符号/序数/相对原子质量/范德华半径/共价半径/价电子数与构型/电负性/族周期区/分类
 - 原子配色：两套可选 —— **VMD Name**（碳=青，默认，历史出图不变）与 **CPK / Jmol**（碳=灰，与 PyMOL/Chimera 一致）
 - 成键：默认 `0.35 Å < d < 1.15 × (共价半径和)` 且排除碱/碱土金属（Na⁺…O 不画成棍）；面板可调「成键比例」
+- **键型 / 键级来源**：`分子 Molecule` 里两个独立控件 —— 「键型」是**全局强制覆盖**（单/双/三/虚线/一实一虚/芳香），
+  「多键显示 / 键级来源」决定**键级从哪来**，共三档：
+  - `全单键`：所有键画成单实线。
+  - `多键级（基于文件）`（默认）：键级来自 MDL mol·sdf / MOL2 / CIF，以及 PDB `CONECT` 的**非标准重复写法**（Jmol 兼容）。
+    文件只给连接不给键级时（标准 PDB、MS xsd·xtd）**沿用文件连接、只按距离判键级** —— 不重推连接，
+    否则 1.06·S 的窄阈值会丢掉长键/配位键；**文件完全没有键信息时（xyz / cube / crd）则全按单键显示、不做推断**
+    —— 这一档的语义是「文件说什么就画什么」，想看推断请切下一档。
+    ⚠ PDB 官方 `CONECT` 只有连接、**不含键级**，且规范要求双向冗余；GaussView 导出 PDB 会丢键级 ——
+    想按原键级看请用 `.mol`/`.sdf`/`.mol2`。
+  - `多键级（基于距离）`：忽略文件信息，按 **GaussView / Jmol** 的思路重判连接与键级（含单键）：
+    共价半径和 `S` 分档 `1.06·S` 单键（PDB `1.166·S`）/ `0.94·S` 共振 / `0.90·S` 双 / `0.81·S` 三，
+    仅 C/N/O/Si/P/S 参与多重键，再做**价态裁剪**与 **Kekulé 化**（苯环呈现 3 单 + 3 双），
+    并识别 **5/6 元芳香环**（整环画成**一实一虚**）。判据出处见 `src/geom/bond_order.js` 文件头与 CHANGELOG v1.14.0。
+  - 多股键每股收细（双股 `0.78×`、三股 `0.62×`），两股并排不糊成一根粗棒；
+    股间距由「多键间距(×棍粗)」调，**默认 2.8**（棍半径 0.13 时两股中心距 0.364 Å，正面能明显分开）。
+  - 「芳香键(一实一虚)」开关：开 = **环的实线轮廓 + 环内一圈虚线**（实线留在键轴上、虚线朝环心偏移，
+    稠环共用边两侧各一条）；关 = **Kekulé 化**成交替单/双键
+    （最大匹配，保证没有两根双键共用一个原子）。芳香环识别覆盖苯/萘/蒽/并四苯/联苯/吡啶/吡咯/䓬鎓（**5/6/7 元**），
+    环数用 E−V+C 计算，稠环也按整环处理。芳香环判定是**三道判据**：距离（≤ 共价半径和）+ 近平面（<0.25 Å）
+    + **配位数/价态**（sp³ 碳 4 根 σ 键不可能参与 π 体系）—— 所以被力场拉长到 1.47 Å 的苯环仍能认出来，
+    而环己烯/醚环不会被误判。
+  - **价态约束恒开**（不是显示选项）：升级双/三键时受中性常见价态上限约束，避免「一个碳 6 价」这类不可能结构；
+    超价的那根键降回单键并在状态栏计数。它**不约束连接**（连接纯距离，同 Jmol）。
+    真实体系触发很少（`System_27.xtd` 11078 根键里只有个位数），因此不需要给用户一个开关。
+    纯函数入口仍可 `applyBondOrderMode(..., {valenceCap:false})` 取纯距离结果。
+    对照夹具：`atest/bond_overvalence.xyz`（开 → 中心碳 4 价；关 → 6 价）。
+  - **价态只用于键级裁剪，不用于连接判定**：连接纯看距离（同 Jmol），所以自由基/金属配位/超价不会漏键；
+    键级升级受 `TYPICAL_VALENCE` 约束，自由基宁可少配也不越价。状态栏会提示「N 个原子价态不足 / 超价」。
+  - ⚠ 距离推断是**可视化形式键级**，非 Wiberg/Mayer 键级；金属配位、超价、电荷转移体系会失真。
+  - 双键/三键的并列方向由两端邻居算出**分子局部平面**，两股画在平面内（不再沿 z 上下叠）。
+- **晶胞参数**：「边长 + 夹角」（6 行 `[−][输入][＋]`，**无滑块**）⇄「基矢 3×3」**矩阵**（列头 x/y/z、行标 `a1`/`a2`/`a3`）实时双向联动，改参数保持晶胞取向、不整体旋转；可给无晶胞文件手动启用晶胞，并随时 `↺ 恢复文件原值`。数值按 4 位小数截断显示，**输入完成按回车（或移开焦点）才生效**，`−/＋` 点击立即生效，`Esc` 撤销未提交的输入。
 - 周期性显示：按**完整晶胞向量**复制原子（含跨边界成键），每轴独立设镜像数；晶胞盒子只画单元晶胞，三条棱按坐标轴三色标注
   - 载入**带晶胞**的结构（cube / CHGCAR / cif / pdb / POSCAR）会自动打开「显示盒子」，不用每次手动点；无晶胞的文件（xyz / mol2 / mol / crd）则自动隐藏该组控件
+- **周期性折叠（v1.14.0）**：MS 的 `.xsd`/`.xtd` 常把分子摆在不同周期副本位置（分数坐标可到 ±4），
+  直接画是一大片散开的超晶格。`晶胞与周期 Cell & Periodic → 折叠进盒子` 给三种口径：
+  **不折叠**（文件原值）、**全部折叠进盒子**（逐原子取模；**跨周期的键在晶胞壁截断成两截，不再穿盒**）、
+  **折叠但保持成键分子完整**（按键把原子并成分子、整组平移；边缘成键分子不折叠、可探出盒外 —— 与 MS 直出图一致）。
+  ⚠ 只改**显示用坐标**，原始数据不动：`↺ 不折叠（恢复文件原值）` 随时无损恢复；切换会自动重新取景。
+  📌 折叠在视图层、与格式无关：凡**自带晶胞**的格式（cif/pdb/POSCAR/cube/VASP/MS xsd·xtd…）都能用；
+  无晶胞的 xyz/mol2/mol/crd 因没有盒子而不提供。
+- **大体系性能（v1.14.0）**：球/棍按元素合并成 `InstancedMesh`（System_27.xtd 从约 3.6 万个 Mesh
+  降到 8 个网格 / 21 次 draw call）；原子数 > 1500 自动启用低模几何 + Lambert 材质
+  （三角形约 975 万 → 175 万），`大体系渲染` 下拉可强制「精细(论文图)」或「简化(流畅)」。
+  这两项加速对**所有格式、所有体系**一律生效（与是否周期无关）。
+- **多帧轨迹（懒解析）**：XYZ 拼接 / PDB MODEL 多帧，帧序数从 0 起；
+  一行 `⏮ ◀ [▶ 播放] ▶ ⏭ | → ∞` 包含首帧/上一帧/播放/下一帧/末帧、
+  **方向切换 `→`/`←`** 与 **循环 `∞` / 单次 `1×`**（单次到边界自动停），速度可调。
+  帧数字框在输入过程中不生效（琥珀描边提示未提交），**按回车**才跳到指定帧，滑块与画面同步。
+  大轨迹**只完整解析第 0 帧**，其余帧切换时按需解析（8 帧有界缓存）—— 例：历史上用 423 MB / 1001 帧的
+  `System_27.xyz` 验证（已从 `atest/` 清理；回归改用 `System_27.xtd`），载入解析约 0.2–0.7 s
+  （旧版一次性解析会被 200 万原子上限截到 157 帧），
+  单帧切换约 10–50 ms。`sniffXYZ` 不再对全文 `split`，大文件嗅探近乎瞬时。
+- **对称性（moyo/spglib 结构判定）**：载入时只读文件声明，读不到显示 `P 1 · 未判定`；
+  「对称性」面板点「⚙ 判定空间群」后，在 Worker 里用本地 `moyo-wasm` 从晶胞 + 原子坐标判定，
+  一次给出空间群、晶系、格系、晶族、Bravais、点群、对称操作数与 Wyckoff；可设 `symprec (Å)`。
+  信息按 VESTA 层级显示：晶系 → 点阵类型 → 空间群名称/编号/设置 → 对称操作/Wyckoff。
+  `Setting` 是空间群的标准设定编号（唯一轴/原点选择/胞选择），不是空间群编号。
+  来源只标“基于文件”或“基于结构判定”，不在信息区显示 symprec。
+  也可手动覆盖**晶系 / 点群 / 空间群**：三者互相推导；锁定后重新判定不覆盖手动分类，
+  晶胞参数与格矢按选定晶系自动约束。解锁后手动分类保留，可点「恢复判定结果」清除。
+- **面板布局**：顶部「周期性与对称性 Periodicity & Symmetry」统管三个同级子面板：
+  **晶胞与盒子**、**对称性**、**倒空间 Brillouin / k-path**；倒空间不再嵌在对称性下面。
+- **倒空间（v1.13.0）**：`倒空间 Brillouin / k-path` 面板可显示**第一布里渊区**（倒格子 Wigner–Seitz 原胞）、
+  高对称点与 k-path 线段，缩放/偏移/透明度/配色都可调，按子窗口独立保存。
+  ⚠ 倒空间是 2π/Å、实空间是 Å —— 场景里画的是**示意缩放**（形状/夹角准确，绝对尺寸只是排版），
+  真实 k 值以导出文件为准。打开开关不重置视角；想让并排的 BZ 进入画面请点 `⤢ 重新取景(含布里渊区)`。
+  - **标准 k-path 只覆盖 6 种格型**（cP/cF/cI/tP/oP/hP，Setyawan 2010）；其余 Bravais 格回落到
+    「几何推荐」（Γ→各 BZ 面心）并明确提示用 SeeK-path / AFLOW 生成文献可比路径。
+  - 文件没写格心时按 P 格处理，面板会提醒；fcc/bcc 常规胞会自动转成原胞，导出的 VASP KPOINTS
+    又把分数坐标反算回当前（POSCAR）晶胞的倒格矢基。
 - 等值面：一条面 = 来源 cube + 等值面值 + 着色方式 + 材质 + 周期镜像。MO 双相位、ESP（按密度面 + ESP 数据着色）都是一键预设
 - 数据着色：色标（BWR / RWB / 冷暖 / 彩虹 / 灰阶 / 蓝红）、值域可自动取 p25–p75 或手调
 - 视图：正交/透视双相机、四个视角预设、留白可调、背景纯色/渐变/图片
@@ -92,6 +170,9 @@ cube 的负格点数表示 Å、PDB 的 altLoc 过滤…… 逐条写在 `src/io
   - 分屏（后两项仅分屏生效）：「逐个子窗口」把每个有内容窗口各导出一张（文件名带 `_pNofM`，直接下载）；
     「拼成一张图」把分屏布局原样渲染进一张图，**并保持窗口宽高比**（与屏幕上看到的完全一致，不会留白或变形）。
 - **结构导出**：右键 → 导出 → 结构（当前内置 XYZ；新增格式见 `src/io/writers.js`，界面会自动出现）
+- **k-path 导出（v1.13.0）**：VASP `KPOINTS`（Line-mode / reciprocal，可直接配 POSCAR）、
+  k 点清单（两套分数坐标 + 2π/Å 笛卡尔坐标 + 路径与警告）、JSON（倒格矢 + BZ 网格 + 全部点与线段）；
+  路径字符串可一键复制。三种导出都按当前晶胞与所选格型实时重算。
 - **化学式与分子量**：状态栏按 Hill 式显示当前结构的组成与相对分子质量（按单元统计，不计周期镜像）
 
 ### 操作
@@ -117,7 +198,7 @@ web-render/
 ├─ index.html              页面骨架 + 样式 + 启动引导（importmap → src/main.js）
 ├─ serve.bat / serve.ps1   零依赖本地服务器（Windows 自带 PowerShell）
 ├─ serve.sh                macOS / Linux 用
-├─ lib/                    第三方 vendored（three 0.169、lil-gui 0.19、OrbitControls…），勿改
+├─ lib/                    第三方 vendored（three 0.169、lil-gui 0.19、OrbitControls、moyo-wasm…），勿改
 ├─ src/
 │  ├─ main.js              启动装配：初始化顺序 + URL 钩子 + window.__viewer
 │  ├─ app/                 状态·数据·业务动作（不知道 UI 的存在）
@@ -131,10 +212,13 @@ web-render/
 │  │  ├─ actions.js        载入、智能建面、删除、清空、批量重建
 │  │  ├─ export_png.js     PNG 出图（含透明背景）
 │  │  ├─ menu.js           右键菜单
-│  │  └─ bindings.js       文件输入 / 拖放 / 快捷键
+│  │  ├─ bindings.js       文件输入 / 拖放 / 快捷键
+│  │  ├─ symmetry.js       moyo 输入转换 + Worker 异步调用
+│  │  └─ symmetry_worker.js Worker 内跑 moyo-wasm（空间群判定）
 │  ├─ io/                  文件读写
 │  │  ├─ cube_reader.js    cube / CHGCAR / POSCAR / 分子格式解析（含 FORMATS 注册表）
-│  │  ├─ mol_reader.js     纯分子格式解析（xyz / pdb / mol2 / mdl / crd / cif）
+│  │  ├─ mol_reader.js     纯分子格式解析（xyz / pdb / mol2 / mdl / crd / cif / gro）
+│  │  └─ ms_reader.js      Materials Studio xsd / xtd（自带极简 XML 解析，零依赖）
 │  │  ├─ symmetry.js       CIF 对称操作解析与展开（分数坐标 ↔ 笛卡尔，零依赖）
 │  │  ├─ periodic_table.js ★ 元素周期表（118 种元素的名称/质量/半径/价电子/电负性/颜色/成键判据）
 │  │  ├─ elements.js       元素字段容错解析（PDB / MOL2 / CIF / VASP 的各种写法 → Z）
@@ -145,8 +229,15 @@ web-render/
 │  ├─ geom/                纯算法（不碰 DOM，不碰业务状态）
 │  │  ├─ marching_cubes.js MC 三角化
 │  │  ├─ iso_builder.js    MC → 几何 + 顶点色（周期补边 + 分数坐标裁剪）
-│  │  ├─ cell.js           晶胞向量、周期平移、镜像数规划
-│  │  ├─ bonds.js          成键判定（距离判据）
+│  │  ├─ cell.js           晶胞向量、周期平移、镜像数规划、保持朝向的参数改写
+│  │  ├─ crystal.js        几何提示 / 标准取向 / 原子重投影（最终晶系由 moyo 判定）
+│  │  ├─ space_groups.js   ★ 230 个空间群 → 晶系/点群/Bravais（手动覆盖用）
+│  │  ├─ frames.js         多帧语义（帧序数从 0 起）
+│  │  ├─ wrap.js           ★ 周期性三模式折叠（并查集分子分组 / 分数坐标，显示用、可无损恢复）
+│  │  ├─ bonds.js          成键判定（空间哈希）+ 键型分段 + 局部平面并列方向
+│  │  ├─ bond_order.js     ★ 键级来源三档：只信文件 / 沿用连接判键级 / 距离推断（GaussView 判据 + 价态裁剪 + 芳香环 + 最大匹配 Kekulé）
+│  │  ├─ brillouin.js      ★ 倒格子 + 第一布里渊区（Wigner–Seitz 半空间裁剪）
+│  │  ├─ kpath.js          ★ Setyawan 标准 k-path / 格型判定 / 原胞转换 / 导出文本
 │  │  └─ linalg.js         3×3 求逆 / 轴矩阵
 │  ├─ view/                three.js 场景
 │  │  ├─ scene.js          渲染器、场景、背景 quad、逐子窗口渲染、渲染循环
@@ -154,9 +245,11 @@ web-render/
 │  │  ├─ gizmo.js          ★ 左下角坐标轴导航器（Blender 风格：拖动旋转 / 点击对齐 / 悬停高亮）
 │  │  ├─ camera.js         取景 / 视角预设 / 投影切换（逐子窗口更新视锥）
 │  │  ├─ environment.js    背景、灯光、环境反射
-│  │  ├─ molecule.js       分子构建（模式/材质/周期镜像）
+│  │  ├─ molecule.js       ★ 分子构建（按元素 InstancedMesh / 大体系 LOD / 周期折叠 / 镜像）
+│  │  ├─ primitives.js     共享几何（球/圆柱 高模 + 低模）
 │  │  ├─ isosurface.js     等值面（几何、材质、镜像、重着色）
 │  │  ├─ cell_box.js       晶胞盒子
+│  │  ├─ reciprocal_view.js ★ 第一布里渊区 / k-path 的 3D 示意绘制（per-pane，示意缩放）
 │  │  ├─ primitives.js     共享几何（球/圆柱）
 │  │  └─ color.js          sRGB ↔ THREE.Color
 │  ├─ ui/                  lil-gui 面板
@@ -167,8 +260,14 @@ web-render/
 │  ├─ compute/             ★ 计算输入生成 / 输出解析注册表（含 Gaussian 参考实现）
 │  └─ chat/index.js        ★ 对话适配层 + 场景摘要
 ├─ tools/
-│  ├─ regress.mjs          端到端冒烟回归（无头 Edge + CDP，48 项）
-│  ├─ selftest.mjs         解析器自检（Node，153 项）
+│  ├─ regress.mjs          端到端冒烟回归（无头 Edge + CDP，49 项）
+│  ├─ regress_features.mjs 晶胞参数 / 键型 / 键级来源 / 芳香环 / 多帧 / 导入方式定向回归（102 项，含 32 项新增，夹具自合成）
+│  ├─ regress_ms_crystal.mjs  MS 格式 + moyo 对称性判定回归（51 项）
+│  ├─ regress_bz_kpath.mjs 布里渊区 / k-path 定向回归（45 项）
+│  ├─ regress_wrap_perf.mjs ★ 真实 System_27.xtd 折叠 / 性能回归（33 项，--shots 出三张对照图）
+│  ├─ make_bond_fixtures.mjs ★ 生成 atest 键级/芳香环验证文件集
+│  ├─ geom_fixtures.mjs    ★ 上述夹具的理想化几何（与 selftest 共用同一份）
+│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，670 项）
 │  ├─ tif_test.mjs         TIFF 产物校验（tiffinfo + 像素回读）
 │  ├─ gui_layout_test.html 微调按钮布局回归
 │  └─ periodic_test.html   周期镜像行控件回归
@@ -189,11 +288,16 @@ web-render/
 **单元自检（纯 Node，不需要浏览器，几秒钟）**
 
 ```bash
-node tools/selftest.mjs      # 153 项：元素表 / 成键判据 / 解析器 / 格式嗅探 / TIFF 编码器
+node tools/selftest.mjs      # 670 项：元素表 / 成键 / 键级来源 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
 node tools/tif_test.mjs      # TIFF 产物校验（tiffinfo 解析 + 像素回读）
 ```
 
-无头回归当前为 **48 项**（`tools/regress.mjs`）。
+无头回归共 **280 项**：`regress.mjs` 49 + `regress_features.mjs` 102 +
+`regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 45 + `regress_wrap_perf.mjs` 33
+（都连同一个 CDP 端口，顺次运行；大部分夹具由脚本现场合成，`regress_wrap_perf.mjs` 需要 `atest/System_27.xtd`）。
+加上 `selftest.mjs` 的 670 项，全套共 **950 项**，全部通过。
+⚠ 跑无头回归前确认静态服务器存活、脚本会 `Page.bringToFront`：服务器挂掉 / 后台标签 rAF 被节流
+都会把「载入」测成几十秒的假慢。
 
 **端到端回归（无头浏览器）**
 
@@ -206,16 +310,24 @@ msedge --headless=new --no-proxy-server --disable-sync --disable-extensions \
        --disable-gpu --enable-unsafe-swiftshader \
        --remote-debugging-port=9282 --user-data-dir=C:/tmp/edgeTest about:blank
 
-# 3) 跑回归（会自己生成 40³ 测试 cube）
+# 3) 跑回归（regress.mjs 会自己生成 40³ 测试 cube，其余脚本自己合成夹具）
 node tools/regress.mjs --base http://127.0.0.1:8000
+node tools/regress_features.mjs
+node tools/regress_ms_crystal.mjs
+node tools/regress_bz_kpath.mjs
+node tools/regress_wrap_perf.mjs --shots   # 真实 6.3 MB xtd：折叠三模式 + draw call/三角形；生成三张对照图
 ```
 
 **调试钩子**（控制台可用，无副作用）
 ```js
-__viewer.version               // "v1.10.0"（唯一来源：src/app/version.js）
+__viewer.version               // "v1.15.0"（唯一来源：src/app/version.js）
 __viewer.appInfo               // { name, version, versionString, line, tagline, releaseDate, isRelease }
-__viewer.state                 // 全部可调参数
+__viewer.state                 // 全部可调参数（含 atomWrap / atomLod）
 __viewer.store                 // cubes / isos
+__viewer.wrap.atoms(A, C, o, 'molecule', { bonds })  // 三模式折叠（纯函数，不改 A）
+__viewer.bz.first(C)           // 任意晶胞 → 第一布里渊区（顶点/面/棱/体积）
+__viewer.kpath.current()       // 当前文件的 k-path 规划（含 BZ、高分点、线段、警告）
+__viewer.kpath.vasp(plan, 20)  // VASP KPOINTS 文本（不改状态，可直接看）
 __viewer.S.renderer / .camera  // three 对象
 __viewer.buildMolecule()       // 重建分子
 __viewer.exportPNG(b => ...)   // 出图并拿到 blob
@@ -238,8 +350,10 @@ URL 参数：`?load=/a.cube,/b.cube`（预载）、`?diag=1`（GUI 项自查写�
 ## 5. 文档
 
 - **[overview/index.html](overview/index.html) —— 可视化总览白皮书**（自包含、离线可直接双击打开）：
-  当前功能全景、技术路线与架构图、8 项关键技术详解，以及 **v2 编辑器 / v3 计算软件适配器 / v4 对话式 agent**
+  技术路线与架构图、8 项关键技术详解，以及 **v2 编辑器 / v3 计算软件适配器 / v4 对话式 agent**
   各自「增加的功能 · 技术路线 · 关键技术 · 主要挑战」规划。想快速了解全貌从这里开始。
+  ⚠ 它是 **v1.10.0 时的快照**，v1.11–v1.15 的新能力（晶胞参数 / 键型 / 多帧 / MS·GROMACS 格式 / 晶系 /
+  布里渊区 / 周期折叠）请看 [CHANGELOG.md](CHANGELOG.md) 与本 README。
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) —— 分层与依赖方向、数据结构、渲染管线、**关键算法约定**（cube 单位、索引顺序、周期补边与裁剪、按数据着色的周期回绕、透明出图、lil-gui 坑）
 - [docs/DEV_GUIDE.md](docs/DEV_GUIDE.md) —— 加输入格式 / 加导出格式 / 加功能面板 / 加计算输入生成器 / 加输出解析器 / 接 chat 的逐步说明
 - [docs/ROADMAP.md](docs/ROADMAP.md) —— 版本规划：**v1 查看与渲染器（已完成）→ v2 编辑器 → v3 计算化学/材料软件适配器 → v4 对话式 agent**

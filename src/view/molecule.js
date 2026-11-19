@@ -3,7 +3,7 @@
 // 数据来源：store.cubes[state.molCube]（cube 结构，含 atoms/hasCell）——**当前子窗口**的文件。
 // 元素属性（颜色 / 球半径 / vdW 半径）全部来自 io/periodic_table.js，这里只做三维化。
 // 周期性：只有文件自带晶胞（hasCell !== false）才允许复制镜像；xyz/mol2/mol/crd 没有晶胞，
-//        即使 state.molP 残留非 0 值也强制按单元显示（planUnit）。
+//        即使某分子的 molP 残留非 0 值也强制按单元显示（planUnit）。
 //
 // 材质策略：按元素缓存材质，**球与棍共用同一元素材质** —— 棍因此自动按两端原子着色，
 //          也避免每个原子都新建一次材质（反复重建会 GPU 泄漏）。
@@ -11,21 +11,27 @@
 // ---- v1.7.0 起 ----
 // ① 每块子窗口自己一份构建状态（pane.mol），不再是模块级单例
 //    —— 否则切窗口时「上一块的对象」会被当成这一块的来释放，另一块就消失了。
-// ② 叠加显示（state.overlayMol）：一个子窗口里有**多个不同结构**时（「导入分子」导进来的另一个分子），
-//    除「分子来源」之外的结构也画出来 → 同一视口里同时看到两者。
-//    原子集完全相同的（_density.cube 与 _totesp.cube 常带同一套坐标）自动去重，不会出现重影闪烁。
+// ② v1.15.0：同一子窗口插入多个分子后，pane.cubes 里每个 cube 都各自渲染一份，
+//    显示模式 / 周期 / 帧 / 键级 / 材质 / 晶胞盒都取自己的 disp（pane.molDisp），
+//    「分子来源」只决定哪一份设置被 GUI 编辑。同坐标结构跳过，避免重影。
 
 import * as THREE from 'three';
-import { state, ATOM_LOOKS, MODE_NAMES, PERIODIC_CAP_MOL, paneDisp } from '../app/state.js';
+import { state, ATOM_LOOKS, MODE_NAMES, BOND_STYLE_NAMES, BOND_ORDER_MODE_NAMES, PERIODIC_CAP_MOL, molDispFor } from '../app/state.js';
 import { colorOf, ballRadius, vdwOfZ, hillFormula, formulaWeight } from '../io/periodic_table.js';
 import { store } from '../app/store.js';
 import { session } from '../app/session.js';
 import { status } from '../app/status.js';
-import { S } from './scene.js';
+import { S, renderOnce } from './scene.js';
 import { col } from './color.js';
-import { SPHERE_GEO, CYL_GEO, UP_CYL } from './primitives.js';
+import { SPHERE_GEO, CYL_GEO, SPHERE_LOW_GEO, CYL_LOW_GEO, UP_CYL } from './primitives.js';
 import { cellVectors, periodicShift, planPeriodic, planUnit } from '../geom/cell.js';
-import { detectBonds } from '../geom/bonds.js';
+import { frameAtoms, frameLabel, frameCount, clampFrame } from '../geom/frames.js';
+import { wrapAtoms, wrapSummary } from '../geom/wrap.js';
+import { bondCrossStubs } from '../geom/wrap_bonds.js';
+import {
+  bondsFor, detectBonds, bondStrands, bondSegments, applyBondStyle, buildBondPerps,
+} from '../geom/bonds.js';
+import { applyBondOrderMode } from '../geom/bond_order.js';
 import { buildCellBox, disposeCellBox } from './cell_box.js';
 
 /**
@@ -35,34 +41,53 @@ import { buildCellBox, disposeCellBox } from './cell_box.js';
  */
 export function molState(pane) {
   const p = pane || session.active;
-  if (!p) return { molGroup: null, lineGroup: null, atomMats: [] };
-  if (!p.mol) p.mol = { molGroup: null, lineGroup: null, atomMats: [] };
+  if (!p) return { molGroup: null, lineGroup: null, atomMats: [], views: new Map() };
+  if (!p.mol) p.mol = { molGroup: null, lineGroup: null, atomMats: [], views: new Map() };
+  if (!p.mol.views) p.mol.views = new Map();
   return p.mol;
 }
 
-/** 按当前原子质感 + 配色方案建一个元素材质（记住 Z，便于切换配色时就地改色） */
-function makeAtomMat(Z, bag) {
-  const L = ATOM_LOOKS[state.atomLook] || ATOM_LOOKS.steel;
-  const m = new THREE.MeshPhysicalMaterial({
-    color: col(colorOf(Z, state.atomColor)),
-    roughness: L.roughness, metalness: L.metalness,
-    clearcoat: L.clearcoat, clearcoatRoughness: 0.1, envMapIntensity: 1.0 * state.envI,
-  });
-  if ('specularIntensity' in m) m.specularIntensity = L.specular;
-  m.userData.envBase = 1.0;
+/** 超过这个原子数就自动启用 LOD（低模几何 + 轻量材质）；GUI 可强制开/关 */
+export const LOD_ATOMS = 1500;
+
+/**
+ * 按当前原子质感 + 配色方案建一个元素材质（记住 Z，便于切换配色时就地改色）。
+ * simple=true（大体系 LOD）时用 MeshLambertMaterial：省掉 MeshPhysicalMaterial 的
+ * clearcoat / 环境反射着色器，密集体系里肉眼差别很小，但每帧开销差好几倍。
+ */
+function makeAtomMat(Z, bag, simple, disp) {
+  const color = col(colorOf(Z, disp.atomColor));
+  let m;
+  if (simple) {
+    m = new THREE.MeshLambertMaterial({ color });
+    m.userData.simple = true;
+  } else {
+    const L = ATOM_LOOKS[disp.atomLook] || ATOM_LOOKS.steel;
+    m = new THREE.MeshPhysicalMaterial({
+      color,
+      roughness: L.roughness, metalness: L.metalness,
+      clearcoat: L.clearcoat, clearcoatRoughness: 0.1, envMapIntensity: 1.0 * state.envI,
+    });
+    if ('specularIntensity' in m) m.specularIntensity = L.specular;
+    m.userData.envBase = 1.0;
+  }
   m.userData.Z = Z;
   bag.push(m);
   return m;
 }
 
-/** 切换原子质感（不重建几何，只改现有材质参数）——每个子窗口按**自己的** atomLook 改 */
+/** 切换原子质感（不重建几何，只改现有材质参数）——每个分子按**自己的** atomLook 改 */
 export function updateAtomLook() {
   for (const p of session.panes) {
-    const L = ATOM_LOOKS[paneDisp(p).atomLook] || ATOM_LOOKS.steel;
-    for (const m of molState(p).atomMats) {   // 球与棍(按元素)共用这些材质，一并更新质感
-      m.roughness = L.roughness; m.metalness = L.metalness; m.clearcoat = L.clearcoat;
-      if ('specularIntensity' in m) m.specularIntensity = L.specular;
-      m.needsUpdate = true;
+    const st = molState(p);
+    for (const [cube, view] of st.views) {
+      const L = ATOM_LOOKS[molDispFor(p, cube).atomLook] || ATOM_LOOKS.steel;
+      for (const m of (view.mats || [])) {
+        if (m.userData.simple) continue;        // LOD 的 Lambert 材质没有这些参数
+        m.roughness = L.roughness; m.metalness = L.metalness; m.clearcoat = L.clearcoat;
+        if ('specularIntensity' in m) m.specularIntensity = L.specular;
+        m.needsUpdate = true;
+      }
     }
   }
 }
@@ -74,10 +99,13 @@ export function updateAtomLook() {
  */
 export function updateAtomColor() {
   for (const p of session.panes) {
-    const ac = paneDisp(p).atomColor;
-    for (const m of molState(p).atomMats) {
-      m.color.copy(col(colorOf(m.userData.Z, ac)));
-      m.needsUpdate = true;
+    const st = molState(p);
+    for (const [cube, view] of st.views) {
+      const ac = molDispFor(p, cube).atomColor;
+      for (const m of (view.mats || [])) {
+        m.color.copy(col(colorOf(m.userData.Z, ac)));
+        m.needsUpdate = true;
+      }
     }
   }
 }
@@ -90,15 +118,38 @@ export function disposeMolecule(pane) {
   const p = pane || session.active;
   const st = molState(p);
   const grp = p ? p.group : S.root;
-  if (st.molGroup) { grp.remove(st.molGroup); st.molGroup = null; }
-  if (st.lineGroup) {
-    if (st.lineGroup.geometry) st.lineGroup.geometry.dispose();
-    if (st.lineGroup.material) st.lineGroup.material.dispose();
-    grp.remove(st.lineGroup);
-    st.lineGroup = null;
+  const dropGroup = g => {
+    if (!g) return;
+    g.traverse(o => { if (o.isInstancedMesh && typeof o.dispose === 'function') o.dispose(); });
+    grp.remove(g);
+  };
+  // v1.15.0：同一子窗口里有多个分子 → 每个分子一组，全部释放
+  const legacyMol = st.molGroup, legacyLine = st.lineGroup;
+  const inViews = v => v.group === legacyMol || v.lineGroup === legacyLine;
+  const hadLegacy = [...st.views.values()].some(inViews);
+  for (const view of st.views.values()) {
+    dropGroup(view.group);
+    if (view.lineGroup) {
+      if (view.lineGroup.geometry) view.lineGroup.geometry.dispose();
+      if (view.lineGroup.material) view.lineGroup.material.dispose();
+      grp.remove(view.lineGroup);
+    }
   }
+  st.views.clear();
+  if (legacyMol && !hadLegacy) dropGroup(legacyMol);
+  if (legacyLine && !hadLegacy) {
+    if (legacyLine.geometry) legacyLine.geometry.dispose();
+    if (legacyLine.material) legacyLine.material.dispose();
+    grp.remove(legacyLine);
+  }
+  st.molGroup = null; st.lineGroup = null;
   for (const m of st.atomMats) m.dispose();
   st.atomMats = [];
+}
+
+/** 取某个文件的「显式键」描述（给 bondsFor 用）；没有就 null（退回距离判据） */
+function explicitOf(cube, nat) {
+  return (cube && cube.bonds && cube.bonds.length) ? { bonds: cube.bonds, nat } : null;
 }
 
 /** 两套原子坐标是否「同一套」（元素相同、坐标逐个在 1e-4 Å 内一致） */
@@ -112,63 +163,191 @@ function sameAtoms(a, b) {
   return true;
 }
 
-/**
- * 把一套原子（+键）画进 group。
- * @param {THREE.Group} g 目标 group
- * @param {object[]} atoms {Z, xyz}
- * @param {number[][]} bonds 顶点下标对
- * @param {(Z:number)=>THREE.Material} elMat 元素材质（球与棍共用）
- * @param {string} mode bs / cpk / stick
- */
-function addAtoms(g, atoms, bonds, elMat, mode) {
-  // 球：球棍式(逐元素视觉半径) 与 空间填充(CPK, 真实 vdW 半径)；其余模式无球
-  if (mode === 'bs' || mode === 'cpk') {
-    for (const at of atoms) {
-      const base = (mode === 'cpk') ? vdwOfZ(at.Z) : ballRadius(at.Z);
-      const m = new THREE.Mesh(SPHERE_GEO, elMat(at.Z));
-      m.scale.setScalar(base * state.ballScale);
-      m.position.set(at.xyz[0], at.xyz[1], at.xyz[2]);
-      g.add(m);
-    }
-  }
-  // 棍：球棍式 / 棍式；每根键拆成两段，分别用两端原子的元素材质着色
-  if (mode === 'bs' || mode === 'stick') {
-    for (const [i, j] of bonds) {
-      if (i >= atoms.length || j >= atoms.length) continue;
-      const a = new THREE.Vector3(...atoms[i].xyz), b = new THREE.Vector3(...atoms[j].xyz);
-      const d = new THREE.Vector3().subVectors(b, a);
-      const len = d.length();
-      if (len < 1e-6) continue;
-      const dir = d.clone().normalize();
-      const q = new THREE.Quaternion().setFromUnitVectors(UP_CYL, dir);
-      // 半 1: a → 中点（用 i 端元素材质）
-      const m1 = new THREE.Mesh(CYL_GEO, elMat(atoms[i].Z));
-      m1.position.copy(a).addScaledVector(d, 0.25);
-      m1.scale.set(state.bondRadius, len / 2, state.bondRadius);
-      m1.quaternion.copy(q);
-      g.add(m1);
-      // 半 2: 中点 → b（用 j 端元素材质）
-      const m2 = new THREE.Mesh(CYL_GEO, elMat(atoms[j].Z));
-      m2.position.copy(a).addScaledVector(d, 0.75);
-      m2.scale.set(state.bondRadius, len / 2, state.bondRadius);
-      m2.quaternion.copy(q);
-      g.add(m2);
+// ---------------------------------------------------------------- 实例化渲染（v1.14.0）
+//
+// ⚠ 性能铁律：以前每个球 / 每半根键都是**一个独立 Mesh**。System_27.xtd 有 12693 原子 +
+//   11806 键 ≈ 3.6 万个 Mesh → 每帧 3.6 万次 draw call，旋转必然卡死。
+//   现在按**元素材质**分组：每种元素一个 InstancedMesh(球) + 一个 InstancedMesh(棍)，
+//   常见体系只有 5–10 种元素 → draw call 从 3.6 万降到 ~20，几何/材质共享不变。
+//   视觉完全保留：球与棍仍共用同一套按元素缓存的材质，棍仍按两端元素分两截着色，
+//   键型（双/三/虚线/一实一虚）仍走 geom/bonds.js 的纯数据规划。
+//
+// 另一个坑：InstancedMesh 默认 frustumCulled=true，若不显式 computeBoundingSphere()，
+// three.js 会拿**单位球/单位圆柱**的包围球去做视锥剔除 → 大体系一转角度就整块消失。
+// computeBoundingBox() 同理是 frameCamera() 的 Box3.setFromObject 需要的。
+
+const _P = new THREE.Vector3(), _A = new THREE.Vector3(), _B = new THREE.Vector3();
+const _D = new THREE.Vector3(), _DIR = new THREE.Vector3();
+const _Q = new THREE.Quaternion(), _S = new THREE.Vector3();
+
+/** 单位球 → 实例矩阵（位置 + 半径缩放） */
+function sphereMatrix(p, r) {
+  _P.set(p[0], p[1], p[2]);
+  _Q.identity();
+  _S.setScalar(r);
+  return new THREE.Matrix4().compose(_P, _Q, _S);
+}
+
+/** 单位圆柱（+Y 方向、半径 1、高 1）→ 实例矩阵（平移 + 旋转 + 缩放） */
+function rodMatrix(p, q, radius) {
+  _A.set(p[0], p[1], p[2]);
+  _B.set(q[0], q[1], q[2]);
+  _D.subVectors(_B, _A);
+  const L = _D.length();
+  if (L < 1e-6) return null;
+  _DIR.copy(_D).multiplyScalar(1 / L);
+  _P.copy(_A).addScaledVector(_D, 0.5);
+  _Q.setFromUnitVectors(UP_CYL, _DIR);
+  _S.set(radius, L, radius);
+  return new THREE.Matrix4().compose(_P, _Q, _S);
+}
+
+function pushMatrix(map, Z, m) {
+  if (!m) return;
+  let list = map.get(Z);
+  if (!list) { list = []; map.set(Z, list); }
+  list.push(m);
+}
+
+/** 一根截断键的一截（从原子到晶胞壁）：按单元素着色，多键/虚线股数照常 */
+function addStub(col, p, q, Z, bd, radius, sep, perp, sides) {
+  for (const s of bondStrands(p, q, bd.order, bd.type, sep, perp, sides)) {
+    const r = radius * (s.rScale || 1);
+    for (const seg of bondSegments(p, q, s.off, s.dash, s.dashOpts)) {
+      pushMatrix(col.rods, Z, rodMatrix(seg.a, seg.b, r));
     }
   }
 }
 
-/** 线式：按原子顶点着色的一组线段 */
-function addLines(atoms, bonds) {
+/** 一次重建的收集器：按元素序号攒好所有球/棍的实例矩阵 */
+function newCollector() { return { spheres: new Map(), rods: new Map() }; }
+
+/**
+ * 芳香键内圈虚线的**符号**：把 `ringDirs()` 给出的「指向环心」方向投影到 perp 上取正负。
+ * 返回 Map<"i,j", number[]>，单环 → [±1]，稠环共用边 → [-1, 1]（两侧都画）。
+ */
+function aromSides(dirs, perps) {
+  const out = new Map();
+  if (!dirs || !dirs.size || !perps) return out;
+  for (const [k, list] of dirs) {
+    const p = perps.get(k);
+    if (!p) continue;
+    const set = new Set();
+    for (const u of list) {
+      const d = u[0] * p[0] + u[1] * p[1] + u[2] * p[2];
+      if (Math.abs(d) > 1e-6) set.add(d > 0 ? 1 : -1);
+    }
+    if (set.size) out.set(k, [...set].sort((a, b) => a - b));
+  }
+  return out;
+}
+
+/**
+ * 一根键拆成若干股 / 若干半段，分别归到两端元素的棍实例里。
+ * 单键 = 2 段；双键 = 4 段；三键 = 6 段；虚线再按 dashSpans 切短段。
+ */
+function addBondTo(col, ai, aj, bd, radius, sep, perp, sides) {
+  const A = ai.xyz, B = aj.xyz;
+  for (const s of bondStrands(A, B, bd.order, bd.type, sep, perp, sides)) {
+    const r = radius * (s.rScale || 1);      // 多股时每股更细，避免双/三键糊成一根粗棒
+    for (const seg of bondSegments(A, B, s.off, s.dash, s.dashOpts)) {
+      pushMatrix(col.rods, seg.end === 0 ? ai.Z : aj.Z, rodMatrix(seg.a, seg.b, r));
+    }
+  }
+}
+
+/**
+ * 把一套原子（+键）收集进 col（**不直接建 three.js 对象**）。
+ * 主结构与叠加结构共用同一个 col，最后一次性 flush 成 InstancedMesh。
+ * @param {object} [opts] { truncateCross:boolean, C:number[][], origin:number[] }
+ *   truncateCross=true（仅「全部折叠(逐原子)」模式）时，跨周期键会在晶胞边缘截断成两截。
+ */
+function addAtomsTo(col, atoms, bonds, mode, opts, disp) {
+  opts = opts || {};
+  const truncate = !!(opts.truncateCross && opts.C);   // 只在逐原子折叠时需要
+  const perps = opts.perps;                            // 局部平面并列方向（buildBondPerps 预算）
+  const sidesMap = opts.sides;                         // 芳香键内圈虚线画在哪一侧（ringDirs → 符号）
+  // 球：球棍式(逐元素视觉半径) 与 空间填充(CPK, 真实 vdW 半径)；其余模式无球
+  if (mode === 'bs' || mode === 'cpk') {
+    for (const at of atoms) {
+      const base = (mode === 'cpk') ? vdwOfZ(at.Z) : ballRadius(at.Z);
+      pushMatrix(col.spheres, at.Z, sphereMatrix(at.xyz, base * disp.ballScale));
+    }
+  }
+  // 棍：球棍式 / 棍式。多键（双/三键）按垂直方向偏移成若干股，虚线切成短段。
+  if (mode === 'bs' || mode === 'stick') {
+    const sep = disp.bondRadius * disp.bondSep;
+    for (const raw of bonds) {
+      if (raw.i >= atoms.length || raw.j >= atoms.length) continue;
+      const ai = atoms[raw.i], aj = atoms[raw.j];
+      const bd = applyBondStyle(raw, disp.bondStyle);
+      const perp = perps ? perps.get(`${raw.i},${raw.j}`) : undefined;
+      const sides = sidesMap ? sidesMap.get(`${raw.i},${raw.j}`) : undefined;
+      if (truncate) {
+        const stubs = bondCrossStubs(ai.xyz, aj.xyz, opts.C, opts.origin);
+        if (stubs) {   // 跨周期键：从每个原子沿真实键方向画到晶胞壁（A→壁、B→壁），不再穿盒相连
+          addStub(col, stubs[0][0], stubs[0][1], ai.Z, bd, disp.bondRadius, sep, perp, sides);
+          addStub(col, stubs[1][0], stubs[1][1], aj.Z, bd, disp.bondRadius, sep, perp, sides);
+          continue;
+        }
+      }
+      addBondTo(col, ai, aj, bd, disp.bondRadius, sep, perp, sides);
+    }
+  }
+}
+
+/** 把收集器一次性刷成按元素分组的 InstancedMesh；lod=true 时用低模几何 */
+function flushInstances(g, col, elMat, lod) {
+  const sphereGeo = lod ? SPHERE_LOW_GEO : SPHERE_GEO;
+  const cylGeo = lod ? CYL_LOW_GEO : CYL_GEO;
+  const mk = (geo, Z, list, kind) => {
+    if (!list.length) return;
+    const im = new THREE.InstancedMesh(geo, elMat(Z), list.length);
+    const arr = im.instanceMatrix.array;
+    for (let i = 0; i < list.length; i++) list[i].toArray(arr, i * 16);
+    im.instanceMatrix.needsUpdate = true;
+    im.computeBoundingSphere();       // 否则视锥剔除按单位几何算 → 转视角时整块消失
+    im.computeBoundingBox();          // frameCamera() 的 Box3.setFromObject 需要
+    im.userData.Z = Z;
+    im.name = `atoms-${kind}-Z${Z}`;  // 回归脚本按名字数实例网格
+    g.add(im);
+  };
+  for (const [Z, list] of col.spheres) mk(sphereGeo, Z, list, 'ball');
+  for (const [Z, list] of col.rods) mk(cylGeo, Z, list, 'bond');
+}
+
+/** 线式：按原子顶点着色的一组线段（虚线键在这里同样按 dashSpans 断开来画） */
+function addLines(atoms, bonds, opts, disp) {
   const pts = [], cols = [], cc = new THREE.Color();
-  for (const [i, j] of bonds) {
-    if (i >= atoms.length || j >= atoms.length) continue;
-    const ci = colorOf(atoms[i].Z, state.atomColor);
-    const cj = colorOf(atoms[j].Z, state.atomColor);
-    pts.push(atoms[i].xyz[0], atoms[i].xyz[1], atoms[i].xyz[2]);
-    pts.push(atoms[j].xyz[0], atoms[j].xyz[1], atoms[j].xyz[2]);
+  const sep = disp.bondRadius * disp.bondSep;
+  const push = (p, c) => {
+    pts.push(p[0], p[1], p[2]);
     // sRGB→线性：与 col() 一致，否则线色与球/棍色不一致
-    cc.setRGB(ci[0], ci[1], ci[2], THREE.SRGBColorSpace); cols.push(cc.r, cc.g, cc.b);
-    cc.setRGB(cj[0], cj[1], cj[2], THREE.SRGBColorSpace); cols.push(cc.r, cc.g, cc.b);
+    cc.setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace); cols.push(cc.r, cc.g, cc.b);
+  };
+  const truncate = !!(opts && opts.truncateCross && opts.C);
+  const perps = opts && opts.perps;
+  for (const raw of bonds) {
+    if (raw.i >= atoms.length || raw.j >= atoms.length) continue;
+    const bd = applyBondStyle(raw, disp.bondStyle);
+    const ai = atoms[raw.i], aj = atoms[raw.j];
+    const ci = colorOf(ai.Z, disp.atomColor), cj = colorOf(aj.Z, disp.atomColor);
+    if (truncate) {
+      const stubs = bondCrossStubs(ai.xyz, aj.xyz, opts.C, opts.origin);
+      if (stubs) {   // 跨周期键：截断成两截（A→壁、B→壁），整截用各自原子色
+        push(stubs[0][0], ci); push(stubs[0][1], ci);
+        push(stubs[1][0], cj); push(stubs[1][1], cj);
+        continue;
+      }
+    }
+    const perp = perps ? perps.get(`${raw.i},${raw.j}`) : undefined;
+    const sides = (opts && opts.sides) ? opts.sides.get(`${raw.i},${raw.j}`) : undefined;
+    for (const s of bondStrands(ai.xyz, aj.xyz, bd.order, bd.type, sep, perp, sides)) {
+      for (const seg of bondSegments(ai.xyz, aj.xyz, s.off, s.dash, s.dashOpts)) {
+        push(seg.a, seg.end === 0 ? ci : cj);
+        push(seg.b, seg.end === 0 ? ci : cj);
+      }
+    }
   }
   const lg = new THREE.BufferGeometry();
   lg.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
@@ -177,97 +356,181 @@ function addLines(atoms, bonds) {
 }
 
 /**
- * 按当前来源 / 显示模式 / 周期性设置重建**当前子窗口**的分子（同时重建晶胞盒子）。
- * 「分子来源」= 主结构（周期性 + 晶胞盒子都由它决定）；其余结构按叠加显示处理。
+ * 渲染**一个**分子，返回它的场景对象与本帧统计。
+ * 所有原本读 state.X 的分子级设置都改读 disp.X —— 这样同一子窗口里每个 cube 可以各有一套。
+ * @param {boolean} opts.render false = 只算统计、不入场景（同坐标结构去重时用）
  */
-export function buildMolecule() {
-  const pane = session.active;
-  disposeMolecule();
-
-  const c = store.cubes[state.molCube];
-  if (!c) { disposeCellBox(); return; }   // 文件被删空 → 分子与周期盒一并清掉
-
-  const st = molState(pane);
-  const mode = state.molMode;
+function renderOneMolecule(c, disp, pane, st, opts) {
   const g = new THREE.Group();
+  const mats = [];
 
-  // ---- 周期性：把单元原子按晶格向量复制成 (超)晶格；边界处的键由 detectBonds 距离判据自然覆盖 ----
+  // ---- 多帧：帧序数从 0 起，每分子各自停在自己的帧 ----
+  const fi = clampFrame(c, disp.frameIndex);
+  const base = frameAtoms(c, fi) || c.atoms;
+  const nFrames = frameCount(c);
+
+  // ---- 周期性折叠：只生成显示用坐标，cube.atoms / frames 一个字节都不动 ----
+  const C = (c.hasCell !== false) ? cellVectors(c) : null;
+  const origin = c.origin || [0, 0, 0];
+  const wrapMode = disp.atomWrap || 'off';
+  let unit = base, wrapStats = null;
+  if (C && wrapMode !== 'off') {
+    const groupBonds = (wrapMode === 'molecule')
+      ? ((c.bonds && c.bonds.length) ? c.bonds : detectBonds(base)) : [];
+    const w = wrapAtoms(base, C, c.origin || [0, 0, 0], wrapMode, { bonds: groupBonds });
+    if (w) { unit = w.atoms; wrapStats = w.stats; }
+  }
+
+  // ---- 周期性镜像：完整晶胞向量，不是 axes 格点步长 ----
   const canPeriodic = (c.hasCell !== false);
-  const plan = canPeriodic ? planPeriodic(state.molP, PERIODIC_CAP_MOL) : planUnit();
+  const plan = canPeriodic ? planPeriodic(disp.molP, PERIODIC_CAP_MOL) : planUnit();
   const periodic = (plan.x[2] > 1 || plan.y[2] > 1 || plan.z[2] > 1);
-  let atoms = c.atoms;
+  let atoms = unit;
   if (periodic) {
-    const cell = cellVectors(c);          // 完整晶胞向量（不是格点步长）
     const ext = [];
     for (let n0 = plan.x[0]; n0 <= plan.x[1]; n0++)
       for (let n1 = plan.y[0]; n1 <= plan.y[1]; n1++)
         for (let n2 = plan.z[0]; n2 <= plan.z[1]; n2++) {
-          const sh = periodicShift(cell, n0, n1, n2);
-          for (const at of c.atoms) {
+          const sh = periodicShift(C, n0, n1, n2);
+          for (const at of unit) {
             ext.push({ Z: at.Z, xyz: [at.xyz[0] + sh[0], at.xyz[1] + sh[1], at.xyz[2] + sh[2]] });
           }
         }
     atoms = ext;
   }
-  const bonds = detectBonds(atoms);
 
-  // 按元素缓存材质：球与棍共用 → 棍自动按元素着色，且避免重复建材质
+  const rawBonds = bondsFor(atoms, { explicit: explicitOf(c, unit.length) });
+  const boOpts = {
+    source: c.bondOrderSource, kind: c.kind,
+    aromatic: disp.bondAromatic !== false,
+    valenceCap: true,                       // 价态约束恒开，不是显示选项
+  };
+  const bo = applyBondOrderMode(atoms, rawBonds, disp.bondOrderMode || 'file', boOpts);
+  const bonds = bo.bonds;
+  const perps = buildBondPerps(atoms, bonds);
+  const sides = aromSides(bo.aromDirs, perps);
+  const drawOpts = { truncateCross: (wrapMode === 'atom'), C, origin, perps, sides };
+
+  // 大体系 LOD 是窗口级设置（对所有分子一致）
+  const lodMode = state.atomLod || 'auto';
+  const lod = (lodMode === 'auto') ? (atoms.length > LOD_ATOMS) : (lodMode === 'low');
+
+  const mode = disp.molMode;
   const matCache = new Map();
   const elMat = (Z) => {
-    if (!matCache.has(Z)) matCache.set(Z, makeAtomMat(Z, st.atomMats));
+    if (!matCache.has(Z)) matCache.set(Z, makeAtomMat(Z, mats, lod, disp));
     return matCache.get(Z);
   };
 
-  addAtoms(g, atoms, bonds, elMat, mode);
-  // 线（WebGL 线宽恒为 1px，不提供粗细调节）：按原子顶点着色
-  const lines = (mode === 'line') ? addLines(atoms, bonds) : null;
+  const col = newCollector();
+  addAtomsTo(col, atoms, bonds, mode, drawOpts, disp);
+  const lines = (mode === 'line') ? addLines(atoms, bonds, drawOpts, disp) : null;
 
-  // ---- 叠加显示：同一子窗口里其它结构（「导入分子」导进来的）也画出来 ----
-  // 与主结构原子集完全相同的跳过（同一体系的多份 cube 常带同一套坐标，重复画只会 z-fighting）
-  const over = [];
-  if (state.overlayMol) {
-    for (let i = 0; i < store.cubes.length; i++) {
-      if (i === state.molCube) continue;
-      const o = store.cubes[i];
-      if (!o.atoms || !o.atoms.length) continue;
-      if (sameAtoms(o.atoms, c.atoms)) continue;
-      if (over.some(x => sameAtoms(x.atoms, o.atoms))) continue;
-      over.push(o);
-      const oa = o.atoms;
-      addAtoms(g, oa, detectBonds(oa), elMat, mode);
-    }
+  if (opts.render !== false) {
+    flushInstances(g, col, elMat, lod);
+    const vis = disp.showMol !== false;      // 缺省视为显示，避免旧 disp 没这个字段时整组被藏掉
+    if (lines) { lines.visible = vis; pane.group.add(lines); }
+    g.visible = vis;
+    pane.group.add(g);
+    st.atomMats.push(...mats);
+  } else {
+    for (const m of mats) m.dispose();
   }
 
-  if (lines) {
-    st.lineGroup = lines;
-    st.lineGroup.visible = state.showMol;
-    pane.group.add(st.lineGroup);
-  }
-
-  st.molGroup = g;
-  st.molGroup.visible = state.showMol;
-  pane.group.add(st.molGroup);
-
+  // ---- 状态栏文案（只给活动分子打；其它分子不刷状态栏）----
   let ptag = periodic
     ? `周期镜像×${plan.x[2] * plan.y[2] * plan.z[2]}(X${plan.x[0]}..${plan.x[1]} Y${plan.y[0]}..${plan.y[1]} Z${plan.z[0]}..${plan.z[1]})`
     : '单元';
-  if (!canPeriodic && Object.values(state.molP).some(v => +v !== 0)) {
+  if (!canPeriodic && Object.values(disp.molP || {}).some(v => +v !== 0)) {
     ptag += '（该文件不含晶胞信息，周期性显示不可用）';
   }
-  // 化学式与分子量按**单元**统计（周期镜像只是复制，乘上会误导）
-  const formula = hillFormula(c.atoms);
-  const mass = formulaWeight(c.atoms);
-  const overTag = over.length
-    ? `　＋ 叠加 ${over.length} 个结构（${over.map(o => o.name).join('、')}）`
+  const wtag = (wrapStats && wrapStats.wrapped) ? `　折叠=${wrapSummary(wrapStats)}` : '';
+  const ltag = (atoms.length > LOD_ATOMS) ? `　渲染=${lod ? '简化(低模+Lambert)' : '精细(高模)'}` : '';
+  const formula = hillFormula(base), mass = formulaWeight(base);
+  const multi = bonds.reduce((s, b) => s + (b.order > 1 ? 1 : 0), 0);
+  const resonant = bonds.reduce((s, b) => s + ((b.type === 'aromatic' || b.type === 'mixed') ? 1 : 0), 0);
+  const aromTag = bo.stats.ringCount
+    ? `，${bo.stats.ringCount} 个芳香环`
+      + (bo.stats.aromaticRings ? ` ${bo.stats.aromaticRings} 根键` : '')
+      + (bo.stats.aromaticMode === 'kekule' ? '（Kekulé 交替）'
+        : (bo.stats.aromaticRings ? '（一实一虚）' : '（按文件键级）'))
     : '';
-  status(`分子：${c.name}，${atoms.length} 原子（${ptag}），${bonds.length} 键，模式=${MODE_NAMES[mode]}　`
-    + `${formula}　${mass.toFixed(2)} u${overTag}`);
-  buildCellBox();   // 盒子只画单元晶胞，与「周期性显示」的镜像数无关
+  const btag = `（键级来源=${BOND_ORDER_MODE_NAMES[disp.bondOrderMode || 'file'] || disp.bondOrderMode}`
+    + `／${bo.stats.from}：${multi} 根多重键${resonant ? ` + ${resonant} 根共振键` : ''}${aromTag}`
+    + `${bo.stats.capped ? `，${bo.stats.capped} 根因价态上限降为单键` : ''}`
+    + `${(bo.stats.valenceUnder || bo.stats.valenceOver) ? `，${bo.stats.valenceUnder} 个原子价态不足 / ${bo.stats.valenceOver} 个超价` : ''}`
+    + '）'
+    + (disp.bondStyle !== 'auto' ? `（键型已强制为「${BOND_STYLE_NAMES[disp.bondStyle] || disp.bondStyle}」）` : '');
+  const ftag = nFrames > 1 ? `，第 ${fi} / ${nFrames - 1} 帧` : '';
+  const flab = frameLabel(c, fi);
+  const text = `分子：${c.name}${ftag}${flab ? `（${flab}）` : ''}，${atoms.length} 原子（${ptag}），${bonds.length} 键${btag}，`
+    + `模式=${MODE_NAMES[mode]}　${formula}　${mass.toFixed(2)} u${wtag}${ltag}`;
+  return { group: g, lineGroup: lines, mats, text,
+    stats: { rawBonds, bonds, boStats: bo.stats, aromDirs: bo.aromDirs, aromSides: sides, perps } };
 }
 
-/** 显示/隐藏分子（球棍与线两套对象一起切）——改的是**当前子窗口** */
+/**
+ * 重建当前子窗口**所有**分子（各自用自己的 disp）+ 所有晶胞盒。
+ *
+ * v1.15.0 起「插入」进来的分子不再是共用一套设置的叠加层：
+ * pane.cubes 里每个 cube 都独立渲染一份，显示模式 / 周期 / 帧 / 键级 / 材质 / 晶胞盒各自独立；
+ * 「分子来源」下拉只决定**哪一份设置被 GUI 编辑**、状态栏显示谁。
+ * 原子集完全相同的结构（_density.cube 与 _totesp.cube）仍跳过绘制，避免 z-fighting。
+ */
+export function buildMolecule() {
+  const pane = session.active;
+  disposeMolecule();
+  if (!store.cubes.length || !pane) { disposeCellBox(); return; }
+
+  const st = molState(pane);
+  const active = store.cubes[state.molCube];
+  const seen = [];       // 已绘制的单元原子集（同坐标去重）
+  let activeView = null, activeText = '';
+  for (const cube of store.cubes) {
+    const disp = molDispFor(pane, cube);
+    const fi = clampFrame(cube, disp.frameIndex);
+    const base = frameAtoms(cube, fi) || cube.atoms;
+    const duplicate = seen.some(a => sameAtoms(a, base));
+    if (!duplicate) seen.push(base);
+    const view = renderOneMolecule(cube, disp, pane, st, { render: !duplicate });
+    if (!duplicate) st.views.set(cube, view);
+    if (cube === active) {
+      activeView = view; activeText = view.text;
+      st.rawBonds = view.stats.rawBonds;
+      st.bonds = view.stats.bonds;
+      st.boStats = view.stats.boStats;
+      st.aromDirs = view.stats.aromDirs;
+      st.aromSides = view.stats.aromSides;
+      st.perps = view.stats.perps;
+    }
+  }
+  if (activeView) { st.molGroup = activeView.group; st.lineGroup = activeView.lineGroup; }
+  const shown = [...st.views.keys()];
+  const extra = shown.length > 1
+    ? `　｜ 本窗同时显示 ${shown.length} 个分子：${shown.map(c => c.name).join('、')}`
+    : '';
+  if (activeText) status(activeText + extra);
+  buildCellBox();       // 每个分子按自己的 showCell/颜色/粗细画盒
+}
+
+/** 显示/隐藏**当前分子**（球棍与线两套对象一起切）；其它分子按它们自己的 showMol 各自保持 */
 export function setMoleculeVisible(v) {
-  const st = molState();
-  if (st.molGroup) st.molGroup.visible = v;
-  if (st.lineGroup) st.lineGroup.visible = v;
+  const p = session.active;
+  if (!p) return;
+  const st = molState(p);
+  const active = p.cubes[p.molCube || 0];
+  const d = active && molDispFor(p, active);
+  if (d) d.showMol = v;                      // 入口可能来自 actions.setShowMol，这里再兜一次
+  // ⚠ 不能只改 st.molGroup：它只是活动分子的入口，历史上还可能是上一轮的组。
+  //   逐视图按各自的 showMol 设置，才能保证「藏当前分子」绝不会连带藏掉同窗其它分子。
+  for (const [cube, view] of st.views) {
+    const vis = molDispFor(p, cube).showMol !== false;
+    if (view.group) view.group.visible = vis;
+    if (view.lineGroup) view.lineGroup.visible = vis;
+  }
+  if (!active || !st.views.has(active)) {
+    // 活动分子因同坐标去重没单独建组 → 重建一次，让它按 showMol 参与/退出显示
+    buildMolecule();
+  }
+  renderOnce();
 }

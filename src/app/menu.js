@@ -11,7 +11,7 @@ import { hooks } from './hooks.js';
 import { S } from '../view/scene.js';
 import { frameCamera, setViewPreset, setProjection } from '../view/camera.js';
 import { applyBackground } from '../view/environment.js';
-import { addIso, addMODual, addESP, removeIso, rebuildIso, refreshIsoMat } from '../view/isosurface.js';
+import { addIso, removeIso, rebuildIso, refreshIsoMat } from '../view/isosurface.js';
 import { exportPNG } from './export_png.js';
 import { clearAll, openCurrentInNewPane, closePane } from './actions.js';
 import { setShowMol } from './actions.js';
@@ -109,13 +109,13 @@ export function showMenu(ev) {
     hooks.refreshMolUI();
   });
   add('＋ 添加等值面', () => addIso());
-  add('＋ MO 双相位', () => addMODual());
-  add('＋ ESP 表面', () => addESP());
   sep();
 
   // ---- 子窗口（同一页面内的多视口，不是浏览器窗口）----
   head(`子窗口（共 ${session.panes.length} 个）`);
-  add('＋ 导入分子…（并入当前子窗口）', () => { const el = document.getElementById('import'); if (el) el.click(); });
+  add('＋ 载入文件…（新开子窗口）', () => { const el = document.getElementById('file'); if (el) el.click(); });
+  add('＋ 导入为新帧…（当前帧下一帧）', () => { const el = document.getElementById('import'); if (el) el.click(); });
+  add('＋ 插入到当前分子…（叠加显示）', () => { const el = document.getElementById('insert'); if (el) el.click(); });
   add('↗ 把当前分子放到新子窗口', () => openCurrentInNewPane());
   const LAYOUT_LABEL = { single: '单窗', lr: '横屏', tb: '竖屏', grid: '网格' };
   for (const m of ['single', 'lr', 'tb', 'grid']) {

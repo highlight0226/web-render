@@ -61,6 +61,7 @@ await send('Page.enable', {}, sessionId);
 await send('Runtime.enable', {}, sessionId);
 await send('Network.enable', {}, sessionId);
 await send('Network.setCacheDisabled', { cacheDisabled: true }, sessionId);
+await send('Network.clearBrowserCache', {}, sessionId);
 await send('Page.navigate', { url: APP }, sessionId);
 
 async function ev(expr) {
@@ -158,17 +159,20 @@ for (let i = 0; i < 60; i++) {
 }
 check('周期性镜像（iso）', per === 'clicked' && clones === 2, `clones=${clones} wrap=${await ev('__viewer.store.isos[0]._wrap')}`);
 
-// 4) 分子周期性：±1 镜像后原子数应从 1 变 3（球按元素共用几何，数 SphereGeometry 实例）
+// 4) 分子周期性：±1 镜像后原子数应从 1 变 3。
+//    v1.14.0 起球/棍是按元素分组的 InstancedMesh → 要数**实例数**（o.count），不是数 Mesh 个数。
 const molPer = await ev(`(() => {
   __viewer.state.molP.xLo = -1; __viewer.state.molP.xHi = 1;
   __viewer.buildMolecule();
-  let spheres = 0, cyls = 0;
+  let spheres = 0, cyls = 0, meshes = 0;
   __viewer.S.root.traverse(o => {
     if (!o.isMesh) return;
-    if (o.geometry.type === 'SphereGeometry') spheres++;
-    else if (o.geometry.type === 'CylinderGeometry') cyls++;
+    const n = o.isInstancedMesh ? o.count : 1;
+    meshes++;
+    if (o.geometry.type === 'SphereGeometry') spheres += n;
+    else if (o.geometry.type === 'CylinderGeometry') cyls += n;
   });
-  return { spheres, cyls };
+  return { spheres, cyls, meshes };
 })()`);
 check('周期性镜像（分子）', molPer.spheres === 3, JSON.stringify(molPer));
 
@@ -367,10 +371,13 @@ const paneInfo = await ev(`(async () => {
   await __viewer.loadFiles([new File([W('b', 0)], 'paneB.xyz')]);      // 内容一样也必须新开一个
   const n2 = __viewer.session.panes.length;
   const b = __viewer.session.active;
-  await __viewer.importFiles([new File([W('c', 5)], 'paneC.xyz')]);    // 并入 b（放在 x+5 处）
+  await __viewer.importFiles([new File([W('c', 5)], 'paneC.xyz')], { addAs: 'merge' });  // 并入 b（放在 x+5 处）
   const n3 = __viewer.session.panes.length;
   const cubesB = b.cubes.length;
-  const molKids = (b.mol && b.mol.molGroup) ? b.mol.molGroup.children.length : -1;
+  // v1.15.0：每个分子各自一组 InstancedMesh（不再合并到 molGroup），按全部视图的实例总数计
+  const views = (b.mol && b.mol.views) ? [...b.mol.views.values()] : [];
+  const molKids = views.reduce((sum, v) => sum + ((v.group && v.group.children)
+    ? v.group.children.reduce((s, o) => s + (o.isInstancedMesh ? o.count : 1), 0) : 0), 0);
   const overlay = __viewer.state.overlayMol;
   __viewer.panes.setSplit('lr');
   const rects = __viewer.panes.rects().map(r => [Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]);

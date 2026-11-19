@@ -19,6 +19,27 @@ export const hooks = {
   /** 「周期性显示」与晶胞盒子三件套的可用性（无晶胞文件 → 隐藏） */
   refreshMolPeriodicUI() { return false; },
 
+  /** 「晶胞参数」面板的输入值（切子窗口 / 换分子来源 / 晶胞被改后回填） */
+  refreshCellUI() {},
+
+  /**
+   * 「对称性」只读信息（文件声明 / moyo 判定）与「摆正到标准取向」按钮。
+   * 由 refreshCellUI() 调用；后续 BZ / k-path 面板也挂这里。
+   */
+  refreshCrystalUI() {},
+
+  /**
+   * 「倒空间 / 布里渊区」面板（v1.13.0）：重算 k-path → 刷新只读信息 → 重画当前子窗口的 BZ。
+   * 由 refreshCellUI() 调用；**切子窗口时必须也调一次**（pane 状态是各窗独立的，见 panes.setActive）。
+   */
+  refreshBZUI() {},
+
+  /**
+   * 「多帧」面板（v1.11.0）：单帧文件隐藏整组、多帧文件按实际帧数重设滑块范围与显示。
+   * 帧序数从 0 起，所以滑块范围是 0..N-1、文案是「第 i / N-1 帧」。
+   */
+  refreshFrameUI() {},
+
   /** 按背景模式 / 投影方式显示或隐藏对应控件 */
   refreshEnvUI() {},
 
@@ -49,4 +70,7 @@ export const hooks = {
 
   /** 刷新「联动」开关的外观（按住 A / 点按钮 / 菜单切换后调用） */
   refreshSyncBtn() {},
+
+  /** 停止帧播放定时器（切分子 / 切子窗口时由 app 触发） */
+  stopFramePlay() {},
 };

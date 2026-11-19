@@ -16,7 +16,7 @@
 import * as THREE from 'three';
 import { S, WORLD_UP, makeControlsFor, syncOrbitAxis } from './scene.js';
 import { session, rectsOf, rectAt, paneIndex } from '../app/session.js';
-import { state, currentDisp } from '../app/state.js';
+import { state, currentDisp, currentMolDisp } from '../app/state.js';
 import { hooks } from '../app/hooks.js';
 import { updateFrustumFor, refitAll } from './camera.js';
 
@@ -52,9 +52,12 @@ export function createPane(o = {}) {
     cubes: [], isos: [], isoSeq: 0, molCube: 0,
     // 每个子窗口独立的「显示 / 外观」状态（v1.10.0）：继承当前窗口的设置，使新子窗口长得像当前这个
     disp: currentDisp(),
+    // v1.15.0：分子级设置也继承当前分子（新窗第一个 cube 用它初始化自己的那份）
+    molDispTemplate: currentMolDisp(),
     // ---- 场景对象（模块级单例改成按子窗口存，见 view/molecule.js molState / cell_box.js cellState）----
     mol: { molGroup: null, lineGroup: null, atomMats: [] },
     cell: { cellGroup: null, cellMats: [] },
+    bz: { group: null, mats: [], geos: [], textures: [] },   // v1.13.0 第一布里渊区 / k-path
     // ---- 渲染外壳 ----
     group, camOrtho: ortho, camPersp: persp,
     camera: state.proj === 'persp' ? persp : ortho,
@@ -98,6 +101,10 @@ export function setActive(pane) {
   hooks.refreshMolCubeDropdown();        // 分子来源下拉 / 周期性可用性 / 「分子」各控件显示值
   hooks.rebuildIsoGUI();                 // 建新窗口的
   hooks.refreshMolUI();
+  // 以下是**按子窗口存**的面板 → 必须把新窗口的值回填进去，否则显示的是上一个窗口的
+  if (hooks.refreshCellUI) hooks.refreshCellUI();      // 晶胞参数（各窗可以是不同晶胞）
+  if (hooks.refreshBZUI) hooks.refreshBZUI();          // 布里渊区 / k-path（各窗可显示不同格型与路径）
+  if (hooks.refreshFrameUI) hooks.refreshFrameUI();    // 多帧（各窗可以停在不同的帧）
   hooks.refreshTabs();
   if (hooks.refreshExportUI) hooks.refreshExportUI();   // 出图范围/格式控件随分屏模式刷新
   return pane;

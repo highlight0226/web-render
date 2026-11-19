@@ -22,9 +22,27 @@
     background:#2d6cdf; color:#fff; border:0; border-radius:6px;
     padding:6px 11px; font-size:13px; cursor:pointer;
   }
-  /* 「导入分子」= 并入当前子窗口（不新开），用次级色与「载入文件」区分 */
-  #bar label.btn.alt { background:#3c4658; }
-  #bar label.btn.alt:hover { background:#4a5568; }
+  /* 「载入 / 导入 / 插入」= 同一个按钮的下拉菜单；三个隐藏 input 各自绑定一种语义 */
+  #addBtns { position:relative; flex:0 0 auto; align-self:center; }
+  #addBtns > #addBtn {
+    background:#2d6cdf; color:#fff; border:0; border-radius:6px;
+    padding:6px 11px; font-size:13px; cursor:pointer;
+  }
+  #addBtns > #addBtn:hover { filter:brightness(1.1); }
+  #addBtns .ddMenu {
+    position:absolute; top:calc(100% + 6px); left:0; z-index:30; display:none;
+    min-width:226px; padding:5px; border:1px solid #45506a; border-radius:8px;
+    background:#242a36; box-shadow:0 12px 34px rgba(0,0,0,.42); color:var(--fg);
+  }
+  #addBtns .ddMenu.show { display:block; }
+  #addBtns .ddMenu button {
+    display:block; width:100%; text-align:left; margin:0; padding:7px 9px;
+    border:0; border-radius:5px; background:transparent; color:#dfe6f2;
+    font-size:12px; line-height:1.35; cursor:pointer;
+  }
+  #addBtns .ddMenu button:hover { background:#333d52; color:#fff; }
+  #addBtns .ddMenu button b { display:block; font-size:13px; font-weight:600; }
+  #addBtns .ddMenu button small { display:block; color:#9fb0c9; font-size:11px; margin-top:2px; }
   #bar button:hover { filter:brightness(1.1); }
   /* ---- 子窗口标签栏（紧跟在「载入文件 / 导入分子」后面）---- */
   #tabs {
@@ -102,6 +120,43 @@
     padding:2px; font-size:12px; line-height:1.2;
   }
   .lil-gui .perNum:focus { outline:none; border-color:#2d6cdf; }
+  /* 晶胞参数（v1.14.0）：无滑块的数值行 + 3×3 基矢矩阵。
+     输入框 type=text 去掉原生箭头；数值按 4 位小数截断显示；
+     正在输入但尚未提交时描边变琥珀色，提示「按回车才生效」。 */
+  .lil-gui .cellLab { flex:0 0 auto; width:64px; color:#cdd6e4; font-size:12px; }
+  .lil-gui .cellNumWrap { display:inline-flex; align-items:center; justify-content:center; gap:2px; flex:0 0 auto; }
+  .lil-gui .cellNum {
+    width:92px; text-align:center; box-sizing:border-box;
+    border:1px solid #4a5568; border-radius:4px; background:#2a3142; color:#e8eaf0;
+    padding:2px 3px; font-size:12px; line-height:1.2;
+  }
+  .lil-gui .cellNum:focus { outline:none; border-color:#2d6cdf; }
+  .lil-gui .cellNum.dirty { border-color:#d7a13b; color:#ffe0a3; }
+  .lil-gui .cellMat { padding:3px 6px; }
+  .lil-gui .cellMatRow {
+    display:grid; grid-template-columns:26px repeat(3, 1fr);
+    gap:4px; align-items:center; width:100%; box-sizing:border-box;
+  }
+  .lil-gui .cellMatHead { margin-bottom:2px; }
+  .lil-gui .cellMatHead .cellLab { width:auto; }
+  .lil-gui .cellMatColLab { text-align:center; color:#9fb0c9; font-size:11px; }
+  .lil-gui .cellMatRow .cellLab { width:auto; }
+  .lil-gui .cellNumWrap.compact .perBtn { width:16px; height:18px; font-size:11px; }
+  .lil-gui .cellNumWrap.compact .cellNum { width:44px; font-size:11px; padding:2px 1px; }
+  /* 对称性信息：仿 VESTA 的层级（晶系 → 点阵类型 → 空间群 → 编号/设置/操作） */
+  .lil-gui .symTree {
+    margin: 2px 8px 6px 20px; padding: 4px 8px 5px 10px;
+    border-left: 2px solid rgba(91,147,238,.55);
+    font-size: 11.5px; line-height: 1.55; color: #cdd6e4; white-space: normal;
+  }
+  .lil-gui .symRow { display:flex; gap:6px; align-items:baseline; }
+  .lil-gui .symRow.lvl2 { padding-left:10px; }
+  .lil-gui .symRow.lvl3 { padding-left:22px; }
+  .lil-gui .symKey { flex:0 0 82px; color:#9fb0c9; }
+  .lil-gui .symVal { flex:1 1 auto; color:#e8eaf0; overflow-wrap:anywhere; }
+  .lil-gui .symNote { margin-top:4px; padding-left:2px; color:#8fa0ba; font-size:11px; overflow-wrap:anywhere; }
+  .lil-gui .symNote.warn { color:#ffcc7a; }
+  .lil-gui .symEmpty { color:#8fa0ba; font-size:11.5px; }
   #err {
     position:fixed; inset:0; z-index:50; display:none; place-items:center;
     background:rgba(10,12,18,.92); color:#ffb4b4; font-size:14px; padding:30px;
@@ -129,6 +184,25 @@
     align-items:center; justify-content:center;
   }
   .lil-gui .finebtn:hover { background:#2d6cdf; color:#fff; }
+  /* 多帧播放按钮行：复用 .perRow/.perBtn，但让按钮按内容宽度排、不给 width:100%。
+     双类选择器 .lil-gui .frameBtn / .framePlayInline 用于压过 lil-gui 自带 .lil-gui button{width:100%}。 */
+  .lil-gui .frameTransport .perGroup { justify-content:flex-start; gap:4px; }
+  .lil-gui .frameBtn { width:auto; min-width:26px; height:20px; padding:0 5px; font-size:12px; }
+  .lil-gui .frameBtn.active { background:#2d6cdf; color:#fff; border-color:#2d6cdf; }
+  /* 两个切换按钮的「开」态用不同颜色 + 不同图标（→/←、∞/1×），一眼看出当前是哪种播放方式 */
+  .lil-gui .frameBtn.frameRevBtn.active { background:#d7a13b; color:#20180a; border-color:#d7a13b; }
+  .lil-gui .frameBtn.frameLoopBtn.active { background:#2d6cdf; color:#fff; border-color:#2d6cdf; }
+  /* 帧数字框：输入未提交时琥珀描边（与晶胞参数输入一致），提交/撤销后恢复 */
+  .lil-gui .frameIdxInput.dirty { border-color:#d7a13b !important; color:#ffe0a3 !important; }
+  .lil-gui .framePlayInline {
+    flex:0 0 auto; width:auto; margin:0; padding:0; border:0; background:transparent;
+  }
+  .lil-gui .framePlayInline button {
+    width:auto; min-width:54px; height:20px; margin:0; padding:0 6px;
+    border:1px solid #4a5568; border-radius:4px; background:#39414f; color:#dfe3ec;
+    font-size:11px; line-height:1; cursor:pointer;
+  }
+  .lil-gui .framePlayInline button:hover { background:#2d6cdf; color:#fff; }
   /* 计算 / 加载中的等候指示：覆盖全屏、半透明遮罩 + 旋转圈 + 文案。
      pointer-events:none 保证它只是「指示」、绝不拦截交互（主线程被占用时本也点不动）。 */
   #busy {
@@ -153,14 +227,29 @@
   <div id="bar">
     <b>分子 / 晶体 Web 查看器</b>
     <span class="sep"></span>
-    <label class="btn" title="载入文件：新开一个子窗口，当前子窗口的内容保持原样（同一个文件再载一次也是新子窗口）">载入文件<input id="file" type="file" multiple hidden /></label>
-    <label class="btn alt" title="导入分子：把文件并进当前子窗口（不新开）—— 导入的分子会和已有的同时显示在同一个视口里">导入分子<input id="import" type="file" multiple hidden /></label>
+    <div id="addBtns">
+      <button id="addBtn" type="button" title="添加文件：载入到新窗口 / 导入为当前轨迹的新帧 / 插入到当前分子显示">＋ 添加文件 ▾</button>
+      <div id="addMenu" class="ddMenu">
+        <button type="button" data-act="load" title="每个文件新开一个子窗口，当前内容保持不变">
+          <b>载入文件</b><small>新开子窗口；批量载入时每个文件各一窗（原「载入」行为）</small>
+        </button>
+        <button type="button" data-act="import" title="把原子作为新帧插到当前帧的下一帧，不改晶胞与等值面">
+          <b>导入为新帧</b><small>当前子窗口，作为轨迹的一帧；可用首末/上下帧查看</small>
+        </button>
+        <button type="button" data-act="insert" title="把结构并入当前子窗口，与已有分子叠加显示">
+          <b>插入到当前分子</b><small>当前子窗口，新旧结构同时显示；补 cube 数据源用这项</small>
+        </button>
+      </div>
+      <input id="file" type="file" multiple hidden />
+      <input id="import" type="file" multiple hidden />
+      <input id="insert" type="file" multiple hidden />
+    </div>
     <span class="sep"></span>
     <div id="tabs"></div>
     <div id="layoutBtns"></div>
     <span class="sep"></span>
     <input id="bgfile" type="file" accept="image/*" hidden />
-    <span id="status">就绪：载入文件（cube / CHGCAR / POSCAR / xyz / pdb / mol2 / mol / cif / crd，可多选或拖入）</span>
+    <span id="status">就绪：载入文件（cube / CHGCAR / POSCAR / xyz / pdb / mol2 / mol / cif / crd / gro，可多选或拖入）</span>
   </div>
 
   <div id="menu"></div>

@@ -18,8 +18,32 @@ import {
 } from '../src/io/periodic_table.js';
 import { elementFromToken, elementStrict, speciesToZ } from '../src/io/elements.js';
 import { readCubeAuto, sniffCube, extOf, volStats } from '../src/io/cube_reader.js';
-import { detectBonds } from '../src/geom/bonds.js';
+import { detectBonds, bondsFor, bondStrands, bondSegments, dashSpans, perpBasis, applyBondStyle,
+  AROM_INSET,
+  localPlanePerp, buildBondPerps } from '../src/geom/bonds.js';
+import { polyacene, biphenyl, sixRingWithN, fiveRingWithNH, cyclohexane, overValentC, tropylium }
+  from './geom_fixtures.mjs';
+import { orderFromDistance, perceiveBondOrders, perceiveOrdersOnBonds, applyBondOrderMode,
+  kekulizeAromatic, ringInfo, ringDirs, isConjugatedBond, canPiAtom, valenceAudit, GV_SCALE, MULTI_BOND_Z,
+  TYPICAL_VALENCE } from '../src/geom/bond_order.js';
+import { readXYZ, readMOL2, readMDL, readPDB, readCIF } from '../src/io/mol_reader.js';
+import { readXSD, readXTD, sniffXSD, sniffXTD, parseXML, registerMSFormats } from '../src/io/ms_reader.js';
+import { readGRO, sniffGRO } from '../src/io/mol_reader.js';
+import { readGromacsTop, attachGromacsTopology } from '../src/io/gromacs_top.js';
+import { classifyCell, snapCellToSystem, standardVectors, reprojectAtoms, orientationDelta, orientBasis, CRYSTAL_SYSTEMS, systemFromITNumber } from '../src/geom/crystal.js';
+import { frameCount, frameAtoms, frameLabel, clampFrame, hasFrames, stepFrame, appendFrames }
+  from '../src/geom/frames.js';
+import {
+  cellVectors, axesFromCell, cellVolume, paramsFromVectors, vectorsFromParams, vectorsFromParamsKeep,
+} from '../src/geom/cell.js';
 import { encodeTIFF } from '../src/io/image_codec.js';
+import { firstBZ, reciprocalVectors, reciprocalVolume, fracToK, kToFrac,
+  geometricHighPoints, bzSummary } from '../src/geom/brillouin.js';
+import { planKPath, parseKPath, pointLabel, centeringFromMeta, detectLattice,
+  primitiveCell, kpathVASP, kpathText, kpathJSON, KPATH_LATTICES, LATTICE_OPTIONS } from '../src/geom/kpath.js';
+import { wrapAtoms, connectedGroups, wrapSummary, WRAP_MODES } from '../src/geom/wrap.js';
+import { bondCrossStubs, clipToUnitBox } from '../src/geom/wrap_bonds.js';
+import { formatCellNum } from '../src/ui/widgets.js';
 
 let pass = 0, fail = 0;
 const fails = [];
@@ -232,6 +256,51 @@ sec('10) 格式嗅探与错误输入拦截');
   const xr = readCubeAuto('3\nc\nC 0 0 0\nH 1 0 0\nH 0 1 0\n', 'mol.xyz');
   eq('xyz 由 mol 格式接管（kind=xyz，无格点数据）', [xr.kind, xr.cube.hasGrid], ['xyz', false]);
   eq('xyz 原子数', xr.cube.atoms.length, 3);
+
+  // GROMACS .gro：nm → Å、3 值盒、元素从残基/原子名推断
+  const groLine = (rn, res, an, num, x, y, z) =>
+    String(rn).padStart(5) + res.padEnd(5) + an.padEnd(5) + String(num).padStart(5)
+    + x.toFixed(3).padStart(8) + y.toFixed(3).padStart(8) + z.toFixed(3).padStart(8);
+  const groText = ['water', '3',
+    groLine(1, 'SOL', 'OW', 1, 0, 0, 0),
+    groLine(1, 'SOL', 'HW1', 2, 0.057, 0, 0),
+    groLine(1, 'SOL', 'HW2', 3, 0, 0.057, 0),
+    '3.0 3.0 3.0'].join('\n');
+  ok('sniffGRO 识别标准 .gro', sniffGRO(groText).ok === true, JSON.stringify(sniffGRO(groText)));
+  const gr = readCubeAuto(groText, 'water.gro');
+  ok('GROMACS .gro 坐标 nm→Å（0.057 nm → 0.57 Å）',
+    gr.kind === 'gro' && Math.abs(gr.cube.atoms[1].xyz[0] - 0.57) < 1e-9,
+    JSON.stringify([gr.kind, gr.cube.atoms[1].xyz]));
+  ok('GROMACS .gro 盒向量 nm→Å（3 nm → 30 Å）',
+    gr.cube.hasCell && Math.abs(gr.cube.cell.a - 30) < 1e-9, JSON.stringify(gr.cube.cell));
+
+  const triGro = ['tri', '1', groLine(1, 'CA', 'CA', 1, 0, 0, 0),
+    '3.0 4.0 5.0 0.5 0.0 0.2 0.0 0.0 0.3'].join('\n');
+  const tg = readGRO(triGro, 'tri.gro');
+  ok('GROMACS .gro 三斜盒按 GROMACS 9 值顺序组装',
+    tg.hasCell && Math.abs(tg.axes[0][1] - 5) < 1e-9 && Math.abs(tg.axes[1][0] - 2) < 1e-9
+      && Math.abs(tg.axes[2][1] - 3) < 1e-9, JSON.stringify(tg.axes));
+  ok('GROMACS .gro 残基 CA 识别为钙，蛋白质 ALA/CA 识别为碳',
+    tg.atoms[0].Z === 20 && readGRO(['t','1',groLine(1,'ALA','CA',1,0,0,0),'3 3 3'].join('\n'),'ala.gro').atoms[0].Z === 6,
+    JSON.stringify([tg.atoms[0].Z]));
+
+  // GROMACS 拓扑：单分子 / [ molecules ] 多分子展开 / 挂键
+  const topItp = ['[ moleculetype ]','SOL 3','[ atoms ]',
+    '1 OW 1 SOL OW 1 -0.834 15.9994','2 HW 1 SOL HW1 1 0.417 1.008','3 HW 1 SOL HW2 1 0.417 1.008',
+    '[ bonds ]','1 2 1','1 3 1'].join('\n');
+  const tp = readGromacsTop(topItp, 'water.itp');
+  ok('GROMACS .itp 读出 3 原子 / 2 键', tp.atoms.length === 3 && tp.bonds.length === 2, JSON.stringify([tp.atoms.length, tp.bonds.length]));
+  const top2 = topItp + '\n[ molecules ]\nSOL 2\n';
+  const tp2 = readGromacsTop(top2, 'water2.top');
+  ok('GROMACS [ molecules ] SOL 2 → 6 原子 / 4 键且全局编号不串',
+    tp2.atoms.length === 6 && tp2.bonds.length === 4
+      && tp2.bonds[2].i === 3 && tp2.bonds[2].j === 4, JSON.stringify(tp2.bonds));
+  const attachCube = readGRO(['water','3',groLine(1,'SOL','OW',1,0,0,0),groLine(1,'SOL','HW1',2,.05,0,0),groLine(1,'SOL','HW2',3,0,.05,0),'2 2 2'].join('\n'),'w.gro');
+  const ar = attachGromacsTopology(attachCube, tp);
+  ok('GROMACS 拓扑挂到同原子数坐标结构', ar.ok && ar.bonds === 2 && attachCube.bonds.length === 2, JSON.stringify(ar));
+  let mismatch = false;
+  try { attachGromacsTopology(attachCube, tp2); } catch { mismatch = true; }
+  ok('GROMACS 拓扑原子数不匹配时拒绝挂键', !mismatch && attachGromacsTopology(attachCube, tp2).ok === false, 'checked');
   eq('extOf 边界', ['a.cub', 'a.CUBE', 'archive.tar.gz', 'noext'].map(extOf), ['.cub', '.cube', '.gz', '']);
 }
 
@@ -529,6 +598,1262 @@ sec('5) 手写 TIFF 编码器（encodeTIFF，零依赖）');
     if (dv.getUint8(o) !== data[p * 4] || dv.getUint8(o + 1) !== data[p * 4 + 1] || dv.getUint8(o + 2) !== data[p * 4 + 2]) mismatch++;
   }
   ok('像素回读全部一致（3072 像素）', mismatch === 0, `mismatch=${mismatch}`);
+}
+
+// ---------------------------------------------------------------- 12) 晶胞参数（参数 ⇄ 基矢，v1.11.0）
+sec('12) 晶胞参数：参数形式 ⇄ 基矢形式');
+{
+  // 正交
+  const C0 = vectorsFromParams(3, 4, 5, 90, 90, 90);
+  // cos(90°) 不是精确的 0（~6e-17），所以按分量近似比较，不比严格相等
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+    near(`正交晶胞 C${i}[${j}]`, C0[i][j], [[3, 0, 0], [0, 4, 0], [0, 0, 5]][i][j], 1e-12);
+  }
+  const p0 = paramsFromVectors(C0);
+  near('回算 a', p0.a, 3, 1e-9);
+  near('回算 α/β/γ 全 90', [p0.alpha, p0.beta, p0.gamma].reduce((s, v) => s + Math.abs(v - 90), 0), 0, 1e-9);
+
+  // 三斜往返：params → vectors → params 应逐位复原
+  const tri = { a: 5.123, b: 6.234, c: 7.345, alpha: 78.9, beta: 95.4, gamma: 112.3 };
+  const Ct = vectorsFromParams(tri.a, tri.b, tri.c, tri.alpha, tri.beta, tri.gamma);
+  ok('三斜参数 → 向量（非退化）', !!Ct);
+  const pt = paramsFromVectors(Ct);
+  near('往返 a', pt.a, tri.a, 1e-9);
+  near('往返 α', pt.alpha, tri.alpha, 1e-9);
+  near('往返 β', pt.beta, tri.beta, 1e-9);
+  near('往返 γ', pt.gamma, tri.gamma, 1e-9);
+  near('体积（三斜）', cellVolume(Ct),
+    tri.a * tri.b * tri.c * Math.sqrt(1 - Math.cos(tri.alpha * Math.PI / 180) ** 2
+      - Math.cos(tri.beta * Math.PI / 180) ** 2 - Math.cos(tri.gamma * Math.PI / 180) ** 2
+      + 2 * Math.cos(tri.alpha * Math.PI / 180) * Math.cos(tri.beta * Math.PI / 180) * Math.cos(tri.gamma * Math.PI / 180)),
+    1e-6);
+
+  // 退化输入必须被拒（返回 null），绝不能造出 NaN 几何
+  eq('γ=180°（sinγ=0）→ null', vectorsFromParams(1, 1, 1, 90, 90, 180), null);
+  eq('边长 0 → null', vectorsFromParams(0, 1, 1, 90, 90, 90), null);
+  eq('零向量 → params null', paramsFromVectors([[0, 0, 0], [1, 0, 0], [0, 1, 0]]), null);
+  near('共面（三向量线性相关）→ 体积 0', cellVolume([[1, 0, 0], [0, 1, 0], [1, 1, 0]]), 0, 1e-12);
+
+  // axes ⇄ 晶胞向量：axes[i] = C_i / dims[i]（cellVectors 严格互逆）
+  const dims = [10, 20, 30];
+  const fake = { axes: axesFromCell(Ct, dims), dims };
+  const back = cellVectors(fake);
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+    near(`axes×dims 复原 C${i}[${j}]`, back[i][j], Ct[i][j], 1e-12);
+  }
+  eq('dims=[1,1,1] 时 axes 就是晶胞向量', axesFromCell(C0, [1, 1, 1]), C0);
+
+  // 改参数但保持取向：把规范晶胞整体转 40°，再把 a 翻倍 → a 的方向仍应是转过的方向
+  const th = 40 * Math.PI / 180;
+  const rotZ = (v) => [v[0] * Math.cos(th) - v[1] * Math.sin(th), v[0] * Math.sin(th) + v[1] * Math.cos(th), v[2]];
+  const Crot = C0.map(rotZ);
+  const Ckept = vectorsFromParamsKeep(Crot, 6, 4, 5, 90, 90, 90);   // a: 3 → 6
+  near('保持取向：a 变长到 6', Math.hypot(...Ckept[0]), 6, 1e-9);
+  const nrm = (v) => { const L = Math.hypot(...v); return v.map(x => x / L); };
+  const d0 = nrm(Crot[0]), d1 = nrm(Ckept[0]);
+  near('保持取向：C₀ 方向不变', Math.hypot(d0[0] - d1[0], d0[1] - d1[1], d0[2] - d1[2]), 0, 1e-9);
+  const pk = paramsFromVectors(Ckept);
+  eq('保持取向：参数按新请求', [pk.a, pk.b, pk.c].map(v => Math.round(v * 1e6) / 1e6), [6, 4, 5]);
+  near('保持取向：仍是正交', pk.alpha + pk.beta + pk.gamma, 270, 1e-9);
+  eq('无原晶胞时退回规范取向', vectorsFromParamsKeep(null, 3, 4, 5, 90, 90, 90), C0);
+}
+
+// ---------------------------------------------------------------- 13) 键型（双/三/虚线/一实一虚，v1.11.0）
+sec('13) 键型规划与显式键解析');
+{
+  const A = [0, 0, 0], B = [1.4, 0, 0];
+  // ---- 垂直基：单位、垂直于键方向、且与调用次序无关（确定性）
+  const [p, v] = perpBasis(A, B);
+  near('perpBasis 是单位向量', Math.hypot(...p), 1, 1e-12);
+  near('perpBasis 垂直于键方向', p[0] * 1 + p[1] * 0 + p[2] * 0, 0, 1e-12);
+  near('第二个基也垂直于键方向', v[0], 0, 1e-12);
+  eq('perpBasis 可重复（不抖动）', perpBasis(A, B)[0], p);
+  eq('反向键仍是同一个偏移方向', perpBasis(B, A)[0].map(x => Math.abs(x)), p.map(x => Math.abs(x)));
+
+  // ---- 股数 / 虚实
+  eq('单键 = 1 股实线', bondStrands(A, B, 1, 'solid', 0.24).map(s => s.dash), [false]);
+  eq('双键 = 2 股实线', bondStrands(A, B, 2, 'solid', 0.24).map(s => s.dash), [false, false]);
+  eq('三键 = 3 股实线', bondStrands(A, B, 3, 'solid', 0.24).map(s => s.dash), [false, false, false]);
+  eq('虚线键（单键）= 1 股虚线', bondStrands(A, B, 1, 'dashed', 0.24).map(s => s.dash), [true]);
+  eq('虚线键（双键）= 2 股都虚', bondStrands(A, B, 2, 'dashed', 0.24).map(s => s.dash), [true, true]);
+  eq('一实一虚（单键）拆成 2 股：实+虚', bondStrands(A, B, 1, 'mixed', 0.24).map(s => s.dash), [false, true]);
+  eq('一实一虚（双键）也是实+虚', bondStrands(A, B, 2, 'mixed', 0.24).map(s => s.dash), [false, true]);
+  eq('芳香键 = 实+虚', bondStrands(A, B, 1, 'aromatic', 0.24).map(s => s.dash), [false, true]);
+  {
+    const s2 = bondStrands(A, B, 2, 'solid', 0.24);
+    near('双键两股间距 = sep', Math.hypot(s2[0].off[0] - s2[1].off[0], s2[0].off[1] - s2[1].off[1], s2[0].off[2] - s2[1].off[2]), 0.24, 1e-12);
+    const s3 = bondStrands(A, B, 3, 'solid', 0.24);
+    near('三键外侧两股间距 = 2×sep', Math.hypot(s3[0].off[0] - s3[2].off[0], s3[0].off[1] - s3[2].off[1], s3[0].off[2] - s3[2].off[2]), 0.48, 1e-12);
+    near('三键中间那股不偏移', Math.hypot(...s3[1].off), 0, 1e-12);
+    // 多键粗细：多股时每股收细，两股并排不糊成一根粗棒
+    eq('单股粗细 = 1.0×', bondStrands(A, B, 1, 'solid', 0.24)[0].rScale, 1);
+    eq('双股粗细 = 0.78×', s2[0].rScale, 0.78);
+    eq('三股粗细 = 0.62×', s3[0].rScale, 0.62);
+    // 芳香键：实线留在键轴上（环的轮廓）+ 一条**内圈**虚线；稠环共用边两侧各一条
+    const ar = bondStrands(A, B, 1, 'aromatic', 0.24);
+    eq('芳香键 = 轴上实线 + 一条内圈虚线（实线不偏移）',
+      [ar.length, ar[0].dash, ar[1].dash, Math.hypot(...ar[0].off)], [2, false, true, 0]);
+    ok('芳香键内圈虚线比实线细', ar[1].rScale < ar[0].rScale, `${ar[1].rScale} vs ${ar[0].rScale}`);
+    near('芳香键内圈偏移 = AROM_INSET × sep', Math.hypot(...ar[1].off), 0.24 * AROM_INSET, 1e-12);
+    const ar2 = bondStrands(A, B, 1, 'aromatic', 0.24, [0, 0, 1], [-1, 1]);
+    eq('稠环共用边 → 两侧各一条内圈虚线（共 3 股）', [ar2.length, ar2.filter(x => x.dash).length], [3, 2]);
+  }
+
+  // ---- 虚线切段
+  {
+    const sp = dashSpans(A, B, [0, 0, 0], { step: 0.35, duty: 0.5, max: 24 });
+    eq('1.4 Å / 0.35 = 4 段', sp.length, 4);
+    ok('每段都落在键内', sp.every(([s, e]) => s[0] >= -1e-12 && e[0] <= 1.4 + 1e-12));
+    near('虚线占位比 = duty', sp.reduce((t, [s, e]) => t + (e[0] - s[0]), 0) / 1.4, 0.5, 1e-9);
+    ok('段与段之间有空隙', sp.every(([s], k) => k === 0 || s[0] > sp[k - 1][1][0]));
+    eq('键长为 0 时不产生段', dashSpans(A, A, [0, 0, 0]), []);
+    ok('超长键段数受 max 限制', dashSpans([0, 0, 0], [100, 0, 0], [0, 0, 0], { step: 0.3, max: 24 }).length === 24);
+  }
+
+  // ---- 半段（按两端元素着色）
+  {
+    const segs = bondSegments(A, B, [0, 0, 0], false);
+    eq('实线一股 → 2 个半段', segs.length, 2);
+    eq('半段归属：i 端 / j 端', segs.map(s => s.end), [0, 1]);
+    near('分界点在正中', segs[0].b[0], 0.7, 1e-12);
+    const dseg = bondSegments(A, B, [0, 0, 0], true, { step: 0.35 });
+    ok('虚线的每个半段都在自己那一侧', dseg.every(s => (s.end === 0 ? s.b[0] <= 0.7 + 1e-9 : s.a[0] >= 0.7 - 1e-9)));
+  }
+
+  // ---- 界面强制键型
+  eq('强制单键', applyBondStyle({ i: 0, j: 1, order: 3, type: 'dashed' }, 'single'), { i: 0, j: 1, order: 1, type: 'solid' });
+  eq('强制双键', applyBondStyle({ i: 0, j: 1, order: 1 }, 'double'), { i: 0, j: 1, order: 2, type: 'solid' });
+  eq('强制三键', applyBondStyle({ i: 0, j: 1, order: 1 }, 'triple'), { i: 0, j: 1, order: 3, type: 'solid' });
+  eq('强制虚线（保留键级）', applyBondStyle({ i: 0, j: 1, order: 2 }, 'dashed'), { i: 0, j: 1, order: 2, type: 'dashed' });
+  eq('强制一实一虚', applyBondStyle({ i: 0, j: 1, order: 2 }, 'mixed'), { i: 0, j: 1, order: 2, type: 'mixed' });
+  eq('auto 原样保留', applyBondStyle({ i: 0, j: 1, order: 2, type: 'aromatic' }, 'auto'), { i: 0, j: 1, order: 2, type: 'aromatic' });
+
+  // ---- bondsFor：显式键优先 + 周期镜像复制 + 去重
+  {
+    const atoms = [
+      { Z: 6, xyz: [0, 0, 0] }, { Z: 8, xyz: [1.2, 0, 0] }, { Z: 6, xyz: [3, 0, 0] },
+    ];
+    const ex = { bonds: [{ i: 0, j: 1, order: 2, type: 'solid' }], nat: 3 };
+    const b1 = bondsFor(atoms, { explicit: ex });
+    eq('有显式键时不再跑距离判据', b1.length, 1);
+    eq('显式键的键级被保留', [b1[0].order, b1[0].type], [2, 'solid']);
+
+    // 周期展开成 2 个镜像：显式键复制一份，跨边界键由距离判据补上
+    const ext = [...atoms, { Z: 6, xyz: [5, 0, 0] }, { Z: 8, xyz: [6.2, 0, 0] }, { Z: 6, xyz: [8, 0, 0] }];
+    const b2 = bondsFor(ext, { explicit: ex });
+    ok('镜像后键数增加（显式复制 + 跨边界补键）', b2.length >= 2, `bonds=${b2.length}`);
+    ok('两个镜像各有一根双键', b2.filter(b => b.order === 2).length === 2);
+    eq('无重复键', new Set(b2.map(b => `${b.i},${b.j}`)).size, b2.length);
+
+    eq('没有显式键 → 退回距离判据', bondsFor(atoms).length >= 1, true);
+  }
+
+  // ---- 各格式的显式键解析
+  {
+    const mol2 = [
+      '@<TRIPOS>MOLECULE', 't', ' 3 2 0 0 0', 'SMALL', 'NO_CHARGES',
+      '@<TRIPOS>ATOM',
+      '      1 C1          0.0000    0.0000    0.0000 C.3',
+      '      2 C2          1.4000    0.0000    0.0000 C.2',
+      '      3 O1          2.5000    0.0000    0.0000 O.2',
+      '@<TRIPOS>BOND',
+      '     1    1    2 2',
+      '     2    2    3 ar',
+      '     3    1    3 du',
+    ].join('\n');
+    const b = readMOL2(mol2, 'a.mol2').bonds;
+    eq('MOL2 键数（哑键 du 被丢弃）', b.length, 2);
+    eq('MOL2 双键', [b[0].i, b[0].j, b[0].order], [0, 1, 2]);
+    eq('MOL2 芳香键', [b[1].i, b[1].j, b[1].type], [1, 2, 'aromatic']);
+  }
+  {
+    const mdl = [
+      'title', '  prog', 'comment',
+      '  3  2  0  0  0  0  0  0  0  0999 V2000',
+      '    0.0000    0.0000    0.0000 C   0  0',
+      '    1.4000    0.0000    0.0000 C   0  0',
+      '    2.5000    0.0000    0.0000 O   0  0',
+      '  1  2  2  0',
+      '  2  3  1  0',
+      'M  END',
+    ].join('\n');
+    const b = readMDL(mdl, 'a.mol').bonds;
+    eq('MDL V2000 键数', b.length, 2);
+    eq('MDL V2000 双键（类型 2）', [b[0].i, b[0].j, b[0].order], [0, 1, 2]);
+    eq('MDL V2000 单键（类型 1）', [b[1].i, b[1].j, b[1].order], [1, 2, 1]);
+  }
+  {
+    const v3 = [
+      'title', '  prog', 'comment',
+      '  0  0  0  0  0  0  0  0  0  0999 V3000',
+      'M  V30 COUNTS 3 2 0 0 0',
+      'M  V30 BEGIN ATOM',
+      'M  V30 1 C 0.0000 0.0000 0.0000 0',
+      'M  V30 2 C 1.4000 0.0000 0.0000 0',
+      'M  V30 3 O 2.5000 0.0000 0.0000 0',
+      'M  V30 END ATOM',
+      'M  V30 BEGIN BOND',
+      'M  V30 1 2 1 2',
+      'M  V30 2 1 2 3',
+      'M  V30 END BOND',
+      'M  V30 END CTAB',
+      'M  END',
+    ].join('\n');
+    const b = readMDL(v3, 'a.mol').bonds;
+    eq('MDL V3000 键数', b.length, 2);
+    eq('MDL V3000 双键（类型 2）', [b[0].i, b[0].j, b[0].order], [0, 1, 2]);
+  }
+  {
+    // PDB：CONECT 只给连接关系，键级一律 1；双向重复要能去掉
+    const pdb = [
+      'CRYST1   10.000   10.000   10.000  90.00  90.00  90.00 P 1',
+      'ATOM      1  C   ALA A   1       0.000   0.000   0.000  1.00  0.00           C',
+      'ATOM      2  O   ALA A   1       1.200   0.000   0.000  1.00  0.00           O',
+      'CONECT    1    2',
+      'CONECT    2    1',
+      'END',
+    ].join('\n');
+    const r = readPDB(pdb, 'a.pdb');
+    eq('PDB CONECT → 1 条键（双向去重）', r.bonds.length, 1);
+    eq('PDB 键级一律 1', [r.bonds[0].i, r.bonds[0].j, r.bonds[0].order], [0, 1, 1]);
+  }
+  {
+    const cif = [
+      'data_t',
+      '_cell_length_a 10', '_cell_length_b 10', '_cell_length_c 10',
+      '_cell_angle_alpha 90', '_cell_angle_beta 90', '_cell_angle_gamma 90',
+      'loop_', '_atom_site_label', '_atom_site_fract_x', '_atom_site_fract_y', '_atom_site_fract_z',
+      'C1 0.1 0.1 0.1', 'C2 0.2 0.1 0.1',
+      'loop_', '_geom_bond_atom_site_label_1', '_geom_bond_atom_site_label_2', '_geom_bond_multiplicity',
+      'C1 C2 2',
+    ].join('\n');
+    const r = readCIF(cif, 'a.cif');
+    eq('CIF _geom_bond → 1 条键', r.bonds.length, 1);
+    eq('CIF 多重度 2 → 双键', [r.bonds[0].i, r.bonds[0].j, r.bonds[0].order], [0, 1, 2]);
+  }
+  {
+    // xyz 没有键信息 → bonds 应为 undefined（渲染时退回距离判据）
+    const xyz = ['3', 'c', 'C 0.0 0.0 0.0', 'O 1.2 0.0 0.0', 'C 3.0 0.0 0.0'].join('\n');
+    eq('XYZ 不产生显式键', readXYZ(xyz, 'a.xyz').bonds, undefined);
+  }
+}
+
+// ---------------------------------------------------------------- 9) 多帧 / 轨迹（v1.11.0）
+sec('9) 多帧 / 轨迹（帧序数从 0 起）');
+{
+  // ---- 纯数据模型：单帧退化语义 ----
+  const one = { atoms: [{ Z: 6, xyz: [0, 0, 0] }] };
+  eq('无 frames → 帧数 1', frameCount(one), 1);
+  ok('无 frames → 不是多帧', !hasFrames(one));
+  eq('frames 只有 1 帧 → 帧数 1', frameCount({ atoms: one.atoms, frames: [{ atoms: one.atoms }] }), 1);
+  eq('单帧取原子 → 就是 cube.atoms', frameAtoms(one, 0), one.atoms);
+  eq('单帧夹取越界序数 → 0', clampFrame(one, 99), 0);
+  eq('单帧无标签', frameLabel(one, 0), '');
+
+  // ---- 多帧：0 起、越界夹取、首帧不另存 ----
+  const fa = [{ Z: 1, xyz: [0, 0, 0] }], fb = [{ Z: 1, xyz: [1, 0, 0] }], fc = [{ Z: 1, xyz: [2, 0, 0] }];
+  const multi = { atoms: fa, frames: [{ atoms: fa, label: 'f0' }, { atoms: fb, label: 'f1' }, { atoms: fc, label: 'f2' }] };
+  eq('3 帧 → 帧数 3', frameCount(multi), 3);
+  ok('3 帧 → 是多帧', hasFrames(multi));
+  eq('frameAtoms(0) → 首帧（与 cube.atoms 同一份，不另存）', frameAtoms(multi, 0), fa);
+  eq('frameAtoms(2) → 末帧', frameAtoms(multi, 2), fc);
+  eq('越界 → 夹到末帧', frameAtoms(multi, 99), fc);
+  eq('负数 → 夹到第 0 帧', frameAtoms(multi, -5), fa);
+  eq('小数 → 四舍五入', frameAtoms(multi, 1.4), fb);
+  eq('clampFrame 上界', clampFrame(multi, 7), 2);
+  eq('clampFrame 下界', clampFrame(multi, -7), 0);
+  eq('帧标签', [frameLabel(multi, 0), frameLabel(multi, 2)], ['f0', 'f2']);
+  eq('越界取标签也夹到末帧', frameLabel(multi, 99), 'f2');
+
+  // ---- XYZ 拼接多帧 ----
+  const xyz3 = [
+    '2', 'step 0', 'H 0.0 0.0 0.0', 'H 0.7 0.0 0.0',
+    '2', 'step 1', 'H 0.0 0.0 0.1', 'H 0.7 0.0 0.1',
+    '2', 'step 2', 'H 0.0 0.0 0.2', 'H 0.7 0.0 0.2',
+  ].join('\n');
+  const rx = readXYZ(xyz3, 'traj.xyz');
+  eq('XYZ 三帧 → 帧数 3', frameCount(rx), 3);
+  eq('XYZ 首帧 atoms 即 cube.atoms', rx.atoms, rx.frames[0].atoms);
+  eq('XYZ 帧标签（注释行）', rx.frames.map(f => f.label), ['step 0', 'step 1', 'step 2']);
+  // v1.14.1 懒解析：i>0 的帧不预存 atoms，改为 frameLoader 按需解析；坐标仍必须正确
+  ok('懒帧：第 2 帧不预存 atoms（只有 frameLoader）',
+    rx.frames[2].atoms === undefined && typeof rx.frameLoader === 'function');
+  eq('XYZ 第 2 帧坐标（懒解析）', frameAtoms(rx, 2)[1].xyz, [0.7, 0, 0.2]);
+  eq('XYZ 各帧原子数一致（懒解析）', [0, 1, 2].map(i => frameAtoms(rx, i).length), [2, 2, 2]);
+  ok('XYZ 帧整齐 → 无告警', !rx.warnings);
+  // 懒帧有界缓存：重复取同一帧应命中（对象引用一致）
+  ok('懒帧缓存命中（同一引用）', frameAtoms(rx, 2) === frameAtoms(rx, 2));
+  // 元素序号复用首帧（第 2 帧 H 仍是 Z=1）
+  eq('懒帧复用首帧元素序号', frameAtoms(rx, 2).map(a => a.Z), [1, 1]);
+
+  // v1.14.1：旧的 2000 帧 / 200 万原子硬截断已取消（改为懒解析）——2100 帧不再被截
+  const many = [];
+  for (let k = 0; k < 2100; k++) many.push('1', 'f' + k, 'H 0 0 ' + (k * 0.01).toFixed(3));
+  const rMany = readXYZ(many.join('\n'), 'many.xyz');
+  eq('超过旧的 2000 帧上限也不再截断', frameCount(rMany), 2100);
+  eq('第 2099 帧懒解析正确', frameAtoms(rMany, 2099)[0].xyz, [0, 0, 20.99]);
+
+  // 单帧 xyz 不应产生 frames 字段（避免单帧文件白白多占内存 / 触发界面显示）
+  const rx1 = readXYZ('2\nonly\nH 0.0 0.0 0.0\nH 0.7 0.0 0.0', 'a.xyz');
+  eq('单帧 XYZ 不产生 frames', rx1.frames, undefined);
+  eq('单帧 XYZ 帧数 1', frameCount(rx1), 1);
+
+  // 末帧不完整 → 停止读取 + 告警，绝不静默丢数据
+  const rxBad = ['2', 'ok', 'H 0.0 0.0 0.0', 'H 0.7 0.0 0.0', '3', 'truncated', 'H 0 0 0'].join('\n');
+  const rb = readXYZ(rxBad, 'bad.xyz');
+  eq('末帧截断 → 只保留完整帧', frameCount(rb), 1);
+  ok('末帧截断 → 有告警', Array.isArray(rb.warnings) && rb.warnings.length > 0, rb.warnings && rb.warnings[0]);
+
+  // 各帧原子数不一致 → 告警（但仍读进来，用户可能确实在看变组成轨迹）
+  const rxMix = ['1', 'a', 'H 0 0 0', '2', 'b', 'H 0 0 0', 'H 1 0 0'].join('\n');
+  const rm = readXYZ(rxMix, 'mix.xyz');
+  eq('各帧原子数不一致 → 仍然读成 2 帧', frameCount(rm), 2);
+  ok('各帧原子数不一致 → 有告警', Array.isArray(rm.warnings) && rm.warnings.length > 0);
+
+  // ---- PDB MODEL / ENDMDL 多帧 ----
+  const atomLine = (ser, z) =>
+    `ATOM  ${String(ser).padStart(5)}  C   ALA A   1       0.000   0.000   ${z.toFixed(3).padStart(7)}  1.00  0.00           C`;
+  const pdb3 = [
+    'MODEL        1', atomLine(1, 0.0), 'ENDMDL',
+    'MODEL        2', atomLine(1, 1.0), 'ENDMDL',
+    'MODEL        3', atomLine(1, 2.0), 'ENDMDL',
+    'END',
+  ].join('\n');
+  const rp = readPDB(pdb3, 'traj.pdb');
+  eq('PDB 三帧 → 帧数 3', frameCount(rp), 3);
+  eq('PDB 首帧 atoms 即 cube.atoms', rp.atoms, rp.frames[0].atoms);
+  eq('PDB 帧标签 = MODEL 序号', rp.frames.map(f => f.label), ['1', '2', '3']);
+  eq('PDB 第 1 帧 z 坐标', rp.frames[1].atoms[0].xyz[2], 1.0);
+
+  const rp1 = readPDB([atomLine(1, 0), 'END'].join('\n'), 'a.pdb');
+  eq('无 MODEL 的 PDB → 单帧，不产生 frames', rp1.frames, undefined);
+
+  // altLoc 过滤必须**逐帧独立**：否则第 0 帧记下的构象会把后面所有帧的同名原子全滤掉
+  // 列位：13-16 原子名（" CA "）、17 altLoc、18-20 残基名、22 链
+  const altOf = (ser, alt, z) =>
+    `ATOM  ${String(ser).padStart(5)}  CA ${alt}ALA A   1       0.000   0.000   ${z.toFixed(3).padStart(7)}  1.00  0.00           C`;
+  const pdbAlt = [
+    'MODEL        1', altOf(1, 'A', 0.0), altOf(2, 'B', 0.0), 'ENDMDL',
+    'MODEL        2', altOf(1, 'A', 1.0), altOf(2, 'B', 1.0), 'ENDMDL',
+    'END',
+  ].join('\n');
+  const ra = readPDB(pdbAlt, 'alt.pdb');
+  eq('altLoc 逐帧过滤：2 帧各留 1 个原子', ra.frames.map(f => f.atoms.length), [1, 1]);
+  eq('altLoc 逐帧过滤：第 2 帧 z 正确', ra.frames[1].atoms[0].xyz[2], 1.0);
+}
+
+// ---------------------------------------------------------------- MS 格式与晶系判定（v1.12.0）
+sec('14) Materials Studio .xsd / .xtd 解析');
+{
+  const nearVec = (name, got, want) =>
+    ok(name, got.length === want.length && got.every((v, i) => Math.abs(v - want[i]) <= 1e-9),
+      `got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+  const XSD_PERIODIC = `<?xml version="1.0" encoding="UTF-8"?>
+<XSD Version="6.0">
+  <AtomisticTreeRoot ID="1" NumChildren="1">
+    <!-- MS 周期体系 -->
+    <SymmetrySystem ID="2"><MappingSet ID="9"><MappingFamily ID="10">
+      <IdentityMapping ID="11">
+        <SpaceGroup ID="6" Parent="2" XYZ="0.00,0.00,0.00"
+          AVector="4.0000000000000000,0.0000000000000000,0.0000000000000000"
+          BVector="0.0000000000000000,5.0000000000000000,0.0000000000000000"
+          CVector="0.0000000000000000,0.0000000000000000,6.0000000000000000"
+          OrientationBase="C along Z, B in YZ plane" LongName="P 1" ITNumber="1"
+          System="Orthorhombic" SchoenfliesName="D2-1" Centering="3D Primitive-Centered"/>
+        <Atom3d ID="4" Components="C" XYZ="0.1,0.2,0.3"/>
+        <Atom3d ID="5" Components="O" XYZ="0.5,0.4,0.6"/>
+        <Bond ID="7" Connects="4,5"/>
+      </IdentityMapping>
+    </MappingFamily></MappingSet></SymmetrySystem>
+  </AtomisticTreeRoot>
+</XSD>`;
+
+  ok('sniffXSD 认出周期 XSD', sniffXSD(XSD_PERIODIC).ok);
+  ok('sniffXSD 拒绝普通文本', !sniffXSD('ATOM 1 C 0 0 0').ok);
+  ok('sniffXSD 给出压缩 xsd 的可操作提示', /压缩/.test(sniffXSD('PK\u0003\u0004 blah').reason || ''));
+  ok('sniffXTD 认出 XTD 根元素', sniffXTD('<XTD Version="6.0"><AtomisticTreeRoot/></XTD>').ok);
+
+  const c = readXSD(XSD_PERIODIC, 'cell.xsd');
+  eq('周期 XSD 原子数与元素', [c.atoms.length, c.atoms[0].Z, c.atoms[1].Z], [2, 6, 8]);
+  nearVec('周期 XSD 分数坐标已换算成笛卡尔', c.atoms[0].xyz, [0.4, 1.0, 1.8]);
+  nearVec('周期 XSD 第二原子笛卡尔', c.atoms[1].xyz, [2.0, 2.0, 3.6]);
+  ok('周期 XSD 带晶胞', c.hasCell === true && c.hasGrid === false);
+  near('周期 XSD a=4', c.cell.a, 4, 1e-9);
+  near('周期 XSD c=6', c.cell.c, 6, 1e-9);
+  eq('周期 XSD 显式键（Bond/Connects → 下标）', c.bonds, [{ i: 0, j: 1, order: 1, type: 'solid' }]);
+  eq('周期 XSD 读出 MS 自带的晶系/空间群元数据',
+    [c.msSymmetry.system, c.msSymmetry.hm, c.msSymmetry.itNumber], ['Orthorhombic', 'P 1', '1']);
+  eq('周期 XSD 无告警', c.warnings, []);
+
+  const XSD_MOL = `<XSD Version="6.0"><AtomisticTreeRoot ID="1"><Molecule ID="2" Name="mol">
+    <Atom3d ID="3" Components="C" XYZ="1.0,2.0,3.0"/>
+    <Atom3d ID="4" Components="H" XYZ="1.0,2.0,4.0"/>
+    <Bond ID="5" Connects="3,4"/>
+  </Molecule></AtomisticTreeRoot></XSD>`;
+  const m = readXSD(XSD_MOL, 'mol.xsd');
+  eq('非周期 XSD 的 XYZ 是笛卡尔（不换算）', m.atoms[0].xyz, [1, 2, 3]);
+  ok('非周期 XSD 无晶胞', m.hasCell === false);
+  eq('非周期 XSD 显式键', m.bonds, [{ i: 0, j: 1, order: 1, type: 'solid' }]);
+
+  const XTD = `<XTD Version="6.0"><AtomisticTreeRoot ID="1">
+    <Trajectory NumFrames="12" FrameData=".trj"/>
+    <Molecule ID="2"><Atom3d ID="3" Components="C" XYZ="0,0,0"/></Molecule>
+  </AtomisticTreeRoot></XTD>`;
+  const t = readXTD(XTD, 'traj.xtd');
+  eq('XTD 能读出结构', t.atoms.length, 1);
+  ok('XTD 明确告警 .trj 私有二进制不解析', t.warnings.some(w => w.includes('.trj')));
+  ok('XTD 读出索引声明的帧数', t.warnings.some(w => w.includes('12 帧')));
+
+  // XML 子集：命名空间前缀、实体、自闭合、注释、CDATA、属性值里的 '>'
+  const doc = parseXML(`<?xml version="1.0"?><!-- c --><ms:Root a="1 &gt; 0" b='&quot;q&quot;'>
+    <ms:Child x="1"/><![CDATA[plain text]]></ms:Root>`);
+  const rt = findAllMS(doc, 'Root')[0];
+  eq('XML 实体与命名空间前缀', [rt.attrs.a, rt.attrs.b], ['1 > 0', '"q"']);
+  eq('XML 自闭合子元素', findAllMS(doc, 'Child')[0].attrs.x, '1');
+  ok('XML CDATA 文本', rt.text.includes('plain text'));
+
+  registerMSFormats();     // 注册到统一格式表（与 boot() 里做的是同一件事）
+  const auto = readCubeAuto(XSD_MOL, 'mol.xsd');
+  eq('readCubeAuto 按扩展名分派到 xsd', auto.kind, 'xsd');
+  eq('readCubeAuto 的 xsd 结果无格点', auto.cube.hasGrid, false);
+}
+function findAllMS(node, tag) {   // 小工具：selftest 里的 findAll（避免和被测模块的同名函数混淆）
+  const out = [], t = tag.toLowerCase();
+  (function walk(n) { for (const c of n.children || []) { if (c.tag.toLowerCase() === t) out.push(c); walk(c); } })(node);
+  return out;
+}
+
+sec('15) 晶系判定 / 标准取向 / 参数编辑不旋转');
+{
+  const V = vectorsFromParams;
+  const Ccub = V(3, 3, 3, 90, 90, 90);
+  const Ctet = V(3, 3, 5, 90, 90, 90);
+  const Cort = V(3, 4, 5, 90, 90, 90);
+  const Chex = V(3, 3, 5, 90, 90, 120);
+  const Ctri = V(3, 3, 3, 70, 70, 70);
+  const Cmon = V(3, 4, 5, 90, 105, 90);
+  const CtriCl = V(3, 4, 5, 80, 85, 100);
+  const sys = (C) => classifyCell(C).system;
+  eq('7 晶系逐一判定', [sys(Ccub), sys(Ctet), sys(Cort), sys(Chex), sys(Ctri), sys(Cmon), sys(CtriCl)],
+    ['cubic', 'tetragonal', 'orthorhombic', 'hexagonal', 'trigonal', 'monoclinic', 'triclinic']);
+  eq('晶系表 7 项', Object.keys(CRYSTAL_SYSTEMS).length, 7);
+  eq('标准晶胞置信度高', classifyCell(Chex).confidence, 'high');
+  eq('六方 γ=60° 同样判为六方', sys(V(3, 3, 5, 90, 90, 60)), 'hexagonal');
+  eq('轻微容差内扰动仍是四方', sys(V(3, 3.02, 5, 90, 90, 90)), 'tetragonal');
+  eq('三斜给出最接近的晶系', classifyCell(CtriCl).nearest, 'monoclinic');
+  eq('唯一轴 c 的单斜被明确报告',
+    [classifyCell(V(3, 4, 5, 90, 90, 105)).system, classifyCell(V(3, 4, 5, 90, 90, 105)).uniqueAxis],
+    ['monoclinic', 'c']);
+  ok('退化晶胞判为 invalid', classifyCell([[1, 0, 0], [0, 1, 0], [0, 0, 0]]).invalid);
+
+  // orientBasis：严格正交、右手系
+  const E = orientBasis(CtriCl);
+  const dot = (i, j) => E[0][i] * E[0][j] + E[1][i] * E[1][j] + E[2][i] * E[2][j];
+  near('E 列 0·1 正交', dot(0, 1), 0, 1e-12);
+  near('E 列 1·2 正交', dot(1, 2), 0, 1e-12);
+  near('E 列归一', dot(2, 2), 1, 1e-12);
+  const det = E[0][0] * (E[1][1] * E[2][2] - E[1][2] * E[2][1])
+            - E[0][1] * (E[1][0] * E[2][2] - E[1][2] * E[2][0])
+            + E[0][2] * (E[1][0] * E[2][1] - E[1][1] * E[2][0]);
+  near('E 是右手系 det=+1', det, 1, 1e-12);
+
+  // 关键回归：对任意（含旋转过的）晶胞，用自身参数回代应还原自身
+  const th = 0.6, cs = Math.cos(th), sn = Math.sin(th);
+  const Rz = [[cs, -sn, 0], [sn, cs, 0], [0, 0, 1]];
+  const rot = (C) => C.map(v => [
+    Rz[0][0] * v[0] + Rz[0][1] * v[1] + Rz[0][2] * v[2],
+    Rz[1][0] * v[0] + Rz[1][1] * v[1] + Rz[1][2] * v[2],
+    Rz[2][0] * v[0] + Rz[2][1] * v[1] + Rz[2][2] * v[2],
+  ]);
+  const Cr = rot(CtriCl), pr = paramsFromVectors(Cr);
+  const back = vectorsFromParamsKeep(Cr, pr.a, pr.b, pr.c, pr.alpha, pr.beta, pr.gamma);
+  let maxErr = 0;
+  for (let i = 0; i < 3; i++) for (let k = 0; k < 3; k++) maxErr = Math.max(maxErr, Math.abs(back[i][k] - Cr[i][k]));
+  ok('旋转过的三斜晶胞：自身参数回代精确还原（QR 一致性）', maxErr < 1e-9, `maxErr=${maxErr}`);
+
+  // 核心需求：改参数只改形状，角度严格等于输入、朝向不动
+  const C3 = vectorsFromParamsKeep(Cr, pr.a, pr.b, pr.c + 1, pr.alpha, pr.beta, pr.gamma);
+  const p3 = paramsFromVectors(C3);
+  near('改 c 后 c 精确 +1', p3.c, pr.c + 1, 1e-9);
+  near('改 c 后 α 不变', p3.alpha, pr.alpha, 1e-9);
+  near('改 c 后 γ 不变', p3.gamma, pr.gamma, 1e-9);
+  near('改 c 后整体朝向不变（无集体旋转）', orientationDelta(Cr, C3), 0, 1e-6);
+
+  // 反复拖动参数不应累积漂移（老式矩阵反解的痛点）
+  let Cc = Cr;
+  for (let i = 0; i < 60; i++) {
+    const q = paramsFromVectors(Cc);
+    Cc = vectorsFromParamsKeep(Cc, q.a + (i % 2 ? 0.01 : -0.01), q.b, q.c, q.alpha, q.beta, q.gamma);
+  }
+  near('反复编辑 60 次后角度仍精确', paramsFromVectors(Cc).gamma, pr.gamma, 1e-8);
+  near('反复编辑 60 次后朝向不漂移', orientationDelta(Cr, Cc), 0, 1e-6);
+
+  // 按晶系吸附：保持朝向，只把参数吸到理想值
+  const Cnear = V(3, 3.05, 5, 90, 90, 118);
+  const snapped = snapCellToSystem(Cnear, 'hexagonal');
+  const ps = paramsFromVectors(snapped.C);
+  near('吸附后 γ=120°', ps.gamma, 120, 1e-8);
+  near('吸附后 a=b', ps.a, ps.b, 1e-8);
+  near('吸附保持当前朝向', orientationDelta(Cnear, snapped.C), 0, 1e-6);
+  eq('吸附返回晶系与改动清单', snapped.system, 'hexagonal');
+  ok('吸附列出被改的参数', snapped.changes.length >= 2, snapped.changes.join(' | '));
+
+  // 规范取向 + 原子同步重投影
+  const Cs = standardVectors(Chex, 'hexagonal');
+  near('规范取向 a 沿 +x（y=0）', Cs[0][1], 0, 1e-9);
+  near('规范取向 a 沿 +x（z=0）', Cs[0][2], 0, 1e-9);
+  near('规范取向 b 在 xy 平面', Cs[1][2], 0, 1e-9);
+  near('规范取向 γ=120°', paramsFromVectors(Cs).gamma, 120, 1e-9);
+  const at = [{ Z: 6, xyz: [1.5, 1.0, 2.5] }];        // 在 Cort 里 f=(0.5,0.25,0.5)
+  const Cnew = [[3, 0, 0], [0, 4, 0], [0, 0, 8]];
+  const moved = reprojectAtoms(at, Cort, Cnew, [0, 0, 0]);
+  ok('重投影保持分数坐标（c 拉长 → z 同比例变）',
+    moved[0].xyz.every((v, i) => Math.abs(v - [1.5, 1.0, 4.0][i]) <= 1e-9), JSON.stringify(moved[0].xyz));
+  ok('重投影不改原数组', at[0].xyz[2] === 2.5);
+
+  const rotC = Cort.map(v => [-v[1], v[0], v[2]]);
+  near('orientationDelta 报告 90° 旋转', orientationDelta(Cort, rotC), 90, 1e-6);
+
+  // v1.12.0 修正：三方用六方轴时不能按菱方（a=b=c、α=β=γ）吸附，否则晶胞会被毁掉
+  const CtrigHex = V(5, 5, 13, 90, 90, 120);
+  const snappedHex = snapCellToSystem(CtrigHex, 'trigonal');
+  const pth = paramsFromVectors(snappedHex.C);
+  near('三方（六方轴）吸附后 a 仍 = 5', pth.a, 5, 1e-8);
+  near('三方（六方轴）吸附后 c 仍 = 13', pth.c, 13, 1e-8);
+  near('三方（六方轴）吸附后 γ 仍 = 120', pth.gamma, 120, 1e-8);
+  near('三方（六方轴）吸附不把角度抹成 100°', pth.beta, 90, 1e-8);
+
+  // 「摆正」只旋转、不改形状：三斜晶胞的参数与体积必须原样保留
+  const CtriRaw = V(3.1, 4.2, 5.3, 78, 83, 71);
+  const CtriStd = standardVectors(CtriRaw);
+  const pb = paramsFromVectors(CtriRaw), pc = paramsFromVectors(CtriStd);
+  near('摆正三斜：a 不变', pc.a, pb.a, 1e-9);
+  near('摆正三斜：b 不变', pc.b, pb.b, 1e-9);
+  near('摆正三斜：c 不变', pc.c, pb.c, 1e-9);
+  near('摆正三斜：α 不变', pc.alpha, pb.alpha, 1e-9);
+  near('摆正三斜：β 不变', pc.beta, pb.beta, 1e-9);
+  near('摆正三斜：γ 不变', pc.gamma, pb.gamma, 1e-9);
+  near('摆正三斜：体积不变', cellVolume(CtriStd), cellVolume(CtriRaw), 1e-9);
+
+  // IT 编号 → 晶系（CIF 常只有 IT 号，没有显式 crystal-system 标签）
+  eq('IT 1 → 三斜', systemFromITNumber(1), 'triclinic');
+  eq('IT 14 → 单斜', systemFromITNumber(14), 'monoclinic');
+  eq('IT 62 → 正交', systemFromITNumber(62), 'orthorhombic');
+  eq('IT 139 → 四方', systemFromITNumber(139), 'tetragonal');
+  eq('IT 167 → 三方', systemFromITNumber(167), 'trigonal');
+  eq('IT 194 → 六方', systemFromITNumber(194), 'hexagonal');
+  eq('IT 225 → 立方', systemFromITNumber(225), 'cubic');
+}
+
+// ---------------------------------------------------------------- X) 第一布里渊区（v1.13.0 C）
+sec('X) 倒格子与第一布里渊区（Wigner–Seitz 半空间裁剪）');
+{
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const len = v => Math.hypot(v[0], v[1], v[2]);
+  const cub = [[3, 0, 0], [0, 3, 0], [0, 0, 3]];
+  const a = 4;
+  const fccConv = [[a, 0, 0], [0, a, 0], [0, 0, a]];
+  const fccPrim = [[0, a / 2, a / 2], [a / 2, 0, a / 2], [a / 2, a / 2, 0]];
+  const bccPrim = [[-a / 2, a / 2, a / 2], [a / 2, -a / 2, a / 2], [a / 2, a / 2, -a / 2]];
+  const hex = [[3, 0, 0], [-1.5, 3 * Math.sqrt(3) / 2, 0], [0, 0, 5]];
+  const tri = [[3.1, 0, 0], [0.4, 3.4, 0], [0.3, -0.2, 4.2]];
+
+  const B = reciprocalVectors(cub);
+  ok('倒格矢 B·C = 2π δ（对角）', [0, 1, 2].every(i => Math.abs(dot(B[i], cub[i]) - 2 * Math.PI) < 1e-9));
+  ok('倒格矢 B·C = 0（非对角）', [0, 1, 2].every(i => [0, 1, 2].every(j => i === j || Math.abs(dot(B[i], cub[j])) < 1e-9)));
+  near('倒格子体积 = (2π)³ / V(cell)', reciprocalVolume(B), 8 * Math.PI ** 3 / cellVolume(cub), 1e-9);
+  ok('twoPi=false 时 B·C = 1', Math.abs(dot(reciprocalVectors(cub, false)[0], cub[0]) - 1) < 1e-9);
+  eq('退化晶胞 → 倒格矢 null', reciprocalVectors([[1, 0, 0], [2, 0, 0], [0, 0, 1]]), null);
+  const f = [0.25, -0.5, 0.75];
+  ok('fracToK / kToFrac 互逆', kToFrac(B, fracToK(B, f)).every((v, i) => Math.abs(v - f[i]) < 1e-9));
+
+  const cases = [
+    ['简单立方 sc', cub, [8, 6, 12]],
+    ['面心立方 fcc（原胞）', fccPrim, [24, 14, 36]],
+    ['体心立方 bcc（原胞）', bccPrim, [14, 12, 24]],
+    ['六方 hcp', hex, [12, 8, 18]],
+  ];
+  for (const [name, C, shape] of cases) {
+    const bz = firstBZ(C);
+    ok(`${name} BZ 顶点/面/棱 = ${shape.join('/')}`,
+      bz && bz.vertices.length === shape[0] && bz.faces.length === shape[1] && bz.edges.length === shape[2],
+      bz ? `${bz.vertices.length}/${bz.faces.length}/${bz.edges.length}` : 'null');
+    ok(`${name} 欧拉公式 V−E+F=2`, bz.vertices.length - bz.edges.length + bz.faces.length === 2);
+    ok(`${name} BZ 体积守恒（Wigner–Seitz 覆盖 1 个倒格子原胞）`, bz.valid,
+      `V=${bz.volume.toFixed(6)} 理论=${bz.theoretical.toFixed(6)} 误差=${bzSummary(bz).volumeError.toExponential(2)}`);
+    // 所有顶点必须落在每个面的半空间 k·G ≤ |G|²/2 内（裁剪正确性的直接检验）
+    ok(`${name} 所有顶点都在每个半空间内`, bz.faceNormals.every(G =>
+      bz.vertices.every(v => dot(v, G) <= dot(G, G) / 2 + 1e-8 * dot(G, G))));
+    ok(`${name} 面数 = 起作用的裁剪平面数`, bz.planes.length === bz.faces.length);
+  }
+  const t = firstBZ(tri);
+  ok('任意三斜晶胞也能生成合法 BZ（体积守恒）', !!t && t.valid, t ? `V=${t.volume.toFixed(4)}` : 'null');
+  const b1 = firstBZ(cub, { shell: 1 }), b2 = firstBZ(cub, { shell: 2 });
+  eq('shell=1 与 shell=2 得到同一 BZ（顶点数/面数）', [b1.vertices.length, b1.faces.length], [b2.vertices.length, b2.faces.length]);
+  eq('退化晶胞 → BZ null', firstBZ([[1, 0, 0], [2, 0, 0], [0, 0, 1]]), null);
+  const gp = geometricHighPoints(b2);
+  eq('立方 BZ 的不等价面心 = 3 个（±x/±y/±z）', gp.length, 3);
+  ok('不等价面心的分数坐标 = 半整数', gp.every(p => p.frac.some(v => Math.abs(Math.abs(v) - 0.5) < 1e-8)));
+  near('BZ 外接半径 = √3·π/a（立方）', b2.radius, Math.sqrt(3) * Math.PI / 3, 1e-9);
+}
+
+// ---------------------------------------------------------------- Y) k-path（v1.13.0 D）
+sec('Y) 能带 k-path 规划 / Setyawan 2010 表 / 导出');
+{
+  const f3 = v => v.map(x => Math.abs(x) < 1e-9 ? 0 : x);
+  const nearV = (name, got, want) => ok(name, got.every((v, i) => Math.abs(v - want[i]) < 1e-8),
+    `got [${got.map(x => x.toFixed(4))}] want [${want}]`);
+  const a = 4;
+  const cub = [[3, 0, 0], [0, 3, 0], [0, 0, 3]];
+  const fccConv = [[a, 0, 0], [0, a, 0], [0, 0, a]];
+  const bccConv = [[a, 0, 0], [0, a, 0], [0, 0, a]];
+  const hex = [[3, 0, 0], [-1.5, 3 * Math.sqrt(3) / 2, 0], [0, 0, 5]];
+  const tri = [[3.1, 0, 0], [0.4, 3.4, 0], [0.3, -0.2, 4.2]];
+
+  eq('标准格型恰好 6 种', Object.keys(KPATH_LATTICES).sort(), ['bcc', 'cub', 'fcc', 'hex', 'orc', 'tet'].sort());
+  eq('GUI 选项 = auto + 6 标准格 + geometric', Object.keys(LATTICE_OPTIONS).length, 8);
+  eq('解析 Setyawan 紧凑路径串', parseKPath('GXMGRX,MR'), [['G', 'X', 'M', 'G', 'R', 'X'], ['M', 'R']]);
+  eq('标签 G→Γ、数字后缀→下标', [pointLabel('G'), pointLabel('X'), pointLabel('Z1')], ['Γ', 'X', 'Z₁']);
+
+  eq('H-M 符号首字母给格心 F', centeringFromMeta({ hm: 'F m -3 m' }), 'F');
+  eq('H-M 符号首字母给格心 P', centeringFromMeta({ hm: 'P 6/mmm' }), 'P');
+  eq('MS Centering 字符串给格心 I', centeringFromMeta({ centering: '3D Body-Centered' }), 'I');
+  eq('无元数据 → null', centeringFromMeta(null), null);
+  eq('moyo bravaisClass cF → 格心 F', centeringFromMeta({ bravaisClass: 'cF' }), 'F');
+  eq('moyo bravaisClass tI → 格心 I', centeringFromMeta({ bravaisClass: 'tI' }), 'I');
+
+  eq('自动判定：立方 + F → fcc', detectLattice(fccConv, { hm: 'Fm-3m' }).key, 'fcc');
+  eq('自动判定：立方 + I → bcc', detectLattice(bccConv, { hm: 'Im-3m' }).key, 'bcc');
+  eq('自动判定：立方 + P → cub', detectLattice(cub, { hm: 'Pm-3m' }).key, 'cub');
+  eq('自动判定：未声明格心按 P（并给提示）', detectLattice(cub, null).key, 'cub');
+  eq('自动判定：六方 → hex', detectLattice(hex, { hm: 'P 6/mmm' }).key, 'hex');
+  eq('自动判定：体心四方不覆盖 → null', detectLattice([[3, 0, 0], [0, 3, 0], [0, 0, 5]], { hm: 'I 4/mmm' }).key, null);
+  eq('自动判定：三斜 → null', detectLattice(tri, null).key, null);
+  // moyo 判定/文件声明优先于晶胞度量：轻微畸变的立方 F 胞仍用 fcc 标准路径
+  const fccSlight = [[4.1, 0, 0], [0, 4, 0], [0, 0, 4]];
+  eq('轻微畸变 + 判定晶系 cubic/Bravais cF → 仍选 fcc',
+    detectLattice(fccSlight, { hm: 'Fm-3m', system: 'cubic', bravaisClass: 'cF' }).key, 'fcc');
+
+  const pf = primitiveCell(fccConv, 'fcc'), pb = primitiveCell(bccConv, 'bcc');
+  ok('F 心常规胞 → 原胞体积 = 1/4', Math.abs(cellVolume(pf.C) - cellVolume(fccConv) / 4) < 1e-9);
+  ok('I 心常规胞 → 原胞体积 = 1/2', Math.abs(cellVolume(pb.C) - cellVolume(bccConv) / 2) < 1e-9);
+  eq('常规胞转换标记', [pf.converted, pb.converted], [true, true]);
+  const fccPrim = [[0, a / 2, a / 2], [a / 2, 0, a / 2], [a / 2, a / 2, 0]];
+  eq('已经是原胞（α≈60°）时不再转换', primitiveCell(fccPrim, 'fcc').converted, false);
+  eq('P 格不转换', primitiveCell(cub, 'cub').converted, false);
+
+  const Psc = planKPath(cub, { name: 'sc', meta: { hm: 'Pm-3m' } });
+  eq('sc：标准模式 / cP', [Psc.mode, Psc.lattice], ['standard', 'cub']);
+  eq('sc：6 条连续线段', Psc.segments.length, 6);
+  eq('sc：路径字符串', Psc.pathString, 'Γ–X–M–Γ–R–X | M–R');
+  eq('sc：每个高分点的 cell 分数坐标 = 原胞（P 格）', Psc.points.every(p => p.fracPrim.every((v, i) => Math.abs(v - p.fracCell[i]) < 1e-8)), true);
+
+  const Pf = planKPath(fccConv, { name: 'fcc', meta: { hm: 'Fm-3m' }, nPoints: 20 });
+  eq('fcc：标准模式 / 10 条线段', [Pf.lattice, Pf.segments.length], ['fcc', 10]);
+  const F = key => Pf.points.find(p => p.key === key).fracCell.map(x => Math.abs(x) < 1e-9 ? 0 : x);
+  nearV('fcc X → 常规胞 (0,1,0)', F('X'), [0, 1, 0]);
+  nearV('fcc W → 常规胞 (1/2,1,0)', F('W'), [.5, 1, 0]);
+  nearV('fcc K → 常规胞 (3/4,3/4,0)', F('K'), [.75, .75, 0]);
+  nearV('fcc U → 常规胞 (1/4,1,1/4)', F('U'), [.25, 1, .25]);
+  nearV('fcc L → 常规胞 (1/2,1/2,1/2)', F('L'), [.5, .5, .5]);
+  ok('fcc：提示已把分数坐标反算回当前晶胞', Pf.warnings.some(w => w.includes('反算回当前')));
+
+  const Pb = planKPath(bccConv, { name: 'bcc', meta: { hm: 'Im-3m' } });
+  eq('bcc：路径分段', Pb.pathString, 'Γ–H–N–Γ–P–H | P–N');
+  nearV('bcc N → 常规胞 (1/2,1/2,0)', Pb.points.find(p => p.key === 'N').fracCell.map(x => Math.abs(x) < 1e-9 ? 0 : x), [.5, .5, 0]);
+
+  const Ph = planKPath(hex, { name: 'hex', meta: { hm: 'P 6/mmm' } });
+  eq('hex：9 条线段', Ph.segments.length, 9);
+  nearV('hex K = (1/3,1/3,0)', Ph.points.find(p => p.key === 'K').fracPrim, [1 / 3, 1 / 3, 0]);
+  eq('hex：无格心提示（文件已给 P）', Ph.warnings.filter(w => w.includes('未提供空间群')).length, 0);
+
+  const Pt = planKPath(tri, { name: 'tri' });
+  eq('三斜 → 几何推荐（非标准）', [Pt.mode, Pt.lattice], ['geometric', null]);
+  ok('几何推荐：线段数 = 不等价面心数', Pt.segments.length === geometricHighPoints(Pt.bz).length);
+  ok('几何推荐：明确提示不是 Setyawan 标准路径', Pt.warnings.some(w => w.includes('不是 Setyawan 标准约定')));
+  ok('几何推荐：提示用 SeeK-path / AFLOW', Pt.warnings.some(w => w.includes('SeeK-path')));
+  ok('无格心元数据：给出「按 P 处理」提醒', planKPath(cub, { name: 'sc' }).warnings.some(w => w.includes('按 P')));
+  eq('手动指定 geometric 覆盖自动判定', planKPath(cub, { lattice: 'geometric' }).mode, 'geometric');
+  ok('手动指定与自动判定冲突时给出警告',
+    planKPath(cub, { lattice: 'fcc', meta: { hm: 'Pm-3m' } }).warnings.some(w => w.includes('不一致')));
+
+  const vasp = kpathVASP(Pf, 20);
+  ok('VASP KPOINTS 含 Line-mode / reciprocal', vasp.includes('Line-mode') && vasp.includes('reciprocal'));
+  eq('VASP KPOINTS 非空行数 = 4 + 2×线段数', vasp.split('\n').filter(Boolean).length, 4 + 2 * Pf.segments.length);
+  ok('VASP 首段起点用当前晶胞分数坐标', vasp.split('\n')[4].startsWith('0.00000000'));
+  ok('VASP 段间用空行断开（逗号 = 断点）', vasp.includes('! U–X') === false && vasp.includes('\n\n'));
+  ok('k 点清单含两套分数坐标说明', kpathText(Pf).includes('frac_prim') && kpathText(Pf).includes('frac_cell'));
+  ok('k 点清单写出路径', kpathText(Pf).includes(Pf.pathString));
+  const js = JSON.parse(kpathJSON(Pf));
+  eq('JSON 含 BZ 顶点数 / 点数 / 线段数', [js.bz.vertices.length, js.points.length, js.segments.length],
+    [Pf.bz.vertices.length, Pf.points.length, Pf.segments.length]);
+  eq('JSON 里同时有两套倒格矢', [js.reciprocal.length, js.reciprocalCurrentCell.length], [3, 3]);
+}
+
+// ---------------------------------------------------------------- Z) CIF 空间群符号（k-path 自动判定要用）
+sec('Z) CIF 空间群符号（只读格心字母）');
+{
+  const cif = `data_fcc
+_space_group_name_H-M_alt 'F m -3 m'
+_space_group_IT_number 225
+_cell_length_a 4.0
+_cell_length_b 4.0
+_cell_length_c 4.0
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_atom_site_label
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_type_symbol
+C1 0.0 0.0 0.0 C
+`;
+  const r = readCIF(cif, 'fcc.cif');
+  eq('CIF 保留 H-M 符号', r.spaceGroup && r.spaceGroup.hm, 'F m -3 m');
+  eq('CIF 保留 IT 编号', r.spaceGroup && r.spaceGroup.itNumber, '225');
+  eq('CIF 由 IT 225 推出声明晶系 = 立方', r.declaredSystem, 'cubic');
+  eq('该符号的格心 = F', centeringFromMeta(r.spaceGroup), 'F');
+  eq('据此自动判定为 fcc', detectLattice(cellVectors(r), r.spaceGroup).key, 'fcc');
+}
+
+// ---------------------------------------------------------------- AA) 周期性折叠（v1.14.0）
+sec('AA) 周期性折叠：三模式 / 分子分组 / 无损恢复');
+{
+  const C = [[10, 0, 0], [0, 10, 0], [0, 0, 10]];
+  const A = [
+    { Z: 6, xyz: [1, 1, 1] }, { Z: 8, xyz: [2, 1, 1] },   // 同一分子（键 0-1）
+    { Z: 6, xyz: [11, 1, 1] },                              // +1 个晶胞的副本
+    { Z: 6, xyz: [21, 1, 1] },                              // +2 个晶胞的副本
+  ];
+  const bonds = [{ i: 0, j: 1 }];
+  const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+
+  eq('GUI 三模式枚举', Object.values(WRAP_MODES), ['off', 'atom', 'molecule']);
+  eq('connectedGroups：键连通 + 孤立原子', connectedGroups(5, [{ i: 0, j: 1 }, { i: 2, j: 3 }]),
+    [[0, 1], [2, 3], [4]]);
+
+  const off = wrapAtoms(A, C, [0, 0, 0], 'off', { bonds });
+  ok('off：直接返回原数组引用（零复制）', off.atoms === A && off.stats.wrapped === false);
+  eq('off：坐标逐位不变', off.atoms.map(a => a.xyz), A.map(a => a.xyz));
+  ok('off 摘要说明未折叠', wrapSummary(off.stats).includes('未折叠'));
+
+  const atom = wrapAtoms(A, C, [0, 0, 0], 'atom', { bonds });
+  ok('逐原子折叠：所有 x 落进 [0,10)', atom.atoms.every(a => a.xyz[0] >= 0 && a.xyz[0] < 10),
+    JSON.stringify(atom.atoms.map(a => a.xyz[0])));
+  ok('逐原子折叠：副本与本体重合',
+    atom.atoms[2].xyz.every((v, k) => Math.abs(v - atom.atoms[0].xyz[k]) < 1e-9),
+    JSON.stringify(atom.atoms[2].xyz));
+  eq('逐原子折叠：移动 2 个原子', atom.stats.movedAtoms, 2);
+  ok('折叠不修改原始 atoms（可无损恢复）', A[2].xyz[0] === 11 && A[3].xyz[0] === 21);
+
+  const mol = wrapAtoms(A, C, [0, 0, 0], 'molecule', { bonds });
+  eq('按分子折叠：3 个分子组', mol.stats.groups, 3);
+  near('按分子折叠：分子内键长不变（整组平移）',
+    dist(mol.atoms[0].xyz, mol.atoms[1].xyz), dist(A[0].xyz, A[1].xyz), 1e-9);
+  ok('按分子折叠：副本按质心整组搬回',
+    mol.atoms[2].xyz.every((v, k) => Math.abs(v - A[0].xyz[k]) < 1e-9),
+    JSON.stringify(mol.atoms[2].xyz));
+  ok('按分子折叠摘要含分子数', wrapSummary(mol.stats).includes('3 个分子'));
+
+  // 「边缘直接键连的分子」：文件已按周期取模，一端 0.99 一端 0.01（键两端分数差 ≈ 0.98）
+  const cross = [
+    { Z: 6, xyz: [9.9, 5, 5] }, { Z: 6, xyz: [0.1, 5, 5] },  // 跨边界成键
+    { Z: 6, xyz: [15, 5, 5] },                                  // 普通副本，应折叠
+  ];
+  const cx = wrapAtoms(cross, C, [0, 0, 0], 'molecule', { bonds: [{ i: 0, j: 1 }] });
+  eq('跨边界成键分子保持原样（不折叠）', [cx.atoms[0].xyz, cx.atoms[1].xyz],
+    [cross[0].xyz, cross[1].xyz]);
+  eq('跨边界统计', [cx.stats.keptGroups, cx.stats.keptAtoms, cx.stats.crossBonds], [1, 2, 1]);
+  eq('同文件里的普通副本仍被折叠', cx.atoms[2].xyz, [5, 5, 5]);
+
+  // 三斜晶胞：分数坐标必须解 M⁻¹，不能用 |C_i| 去除
+  const triC = [[10, 0, 0], [3, 9, 0], [1, 2, 11]];
+  const M = [[10, 3, 1], [0, 9, 2], [0, 0, 11]];
+  const f = [2.3, -1.2, 0.4];
+  const p = [0, 1, 2].map(k => M[k][0] * f[0] + M[k][1] * f[1] + M[k][2] * f[2]);
+  const tri = wrapAtoms([{ Z: 6, xyz: p }], triC, [0, 0, 0], 'atom');
+  const back = [0, 1, 2].map(k => tri.atoms[0].xyz[k]);
+  // 折回后的分数应等于 f − floor(f) = (0.3, 0.8, 0.4)
+  const expect = [0, 1, 2].map(k => M[k][0] * 0.3 + M[k][1] * 0.8 + M[k][2] * 0.4);
+  ok('三斜晶胞折叠正确（矩阵求逆，非按边长除）',
+    back.every((v, k) => Math.abs(v - expect[k]) < 1e-8), JSON.stringify(back));
+  eq('退化晶胞 → null', wrapAtoms(A, [[1, 0, 0], [2, 0, 0], [0, 0, 1]], [0, 0, 0], 'atom'), null);
+}
+
+// ---------------------------------------------------------------- BC) 跨周期键截断（v1.14.0 修正）
+sec('BC) 逐原子折叠后跨周期键在边缘截断（不再穿盒相连）');
+{
+  const C = [[34.34, 0, 0], [0, 34.34, 0], [0, 0, 105.51]];
+  const inBox = (p) => p.every(v => v >= -1e-6 && v <= 105.51 + 1e-6);
+  // 跨 x 边界：原子 A 在 0.99·Lx，B 在 0.01·Lx（折叠后被取模到盒两端）
+  const A = [0.99 * 34.34, 17.17, 52.755];
+  const B = [0.01 * 34.34, 17.17, 52.755];
+  const s = bondCrossStubs(A, B, C);
+  ok('跨周期键 → 返回两截截断端点', !!s, s ? 'ok' : 'null');
+  if (s) {
+    ok('两截都在单元盒内', inBox(s[0][0]) && inBox(s[0][1]) && inBox(s[1][0]) && inBox(s[1][1]));
+    ok('A 端截到 +x 盒壁', Math.abs(s[0][1][0] - 34.34) < 1e-3);
+    ok('B 端截到 -x 盒壁', Math.abs(s[1][1][0]) < 1e-3);
+    // 截断后两截之间的最大距离应远小于「穿盒长棍」(≈34 Å)；每截 ≤ 盒边长
+    const len = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+    ok('A 截 ≤ 盒边长', len(s[0][0], s[0][1]) <= 34.34 + 1e-6);
+    ok('B 截 ≤ 盒边长', len(s[1][0], s[1][1]) <= 34.34 + 1e-6);
+  }
+  // 真实短键（不在盒两端）应返回 null，照常画整根
+  eq('真实短键不截断', bondCrossStubs([5, 5, 5], [6.5, 5, 5], C), null);
+  // 三斜晶胞里的跨边界键也能正确截断（用矩阵求逆换算）
+  const triC = [[5, 0.3, 0], [0, 6, 0], [0.2, 0, 7]];
+  const toCart = (f) => [
+    f[0] * triC[0][0] + f[1] * triC[1][0] + f[2] * triC[2][0],
+    f[0] * triC[0][1] + f[1] * triC[1][1] + f[2] * triC[2][1],
+    f[0] * triC[0][2] + f[1] * triC[1][2] + f[2] * triC[2][2],
+  ];
+  const tA = toCart([0.99, 0.5, 0.5]);
+  const tB = toCart([0.01, 0.5, 0.5]);
+  const ts = bondCrossStubs(tA, tB, triC);
+  ok('三斜晶胞跨边界键也截断', !!ts, ts ? 'ok' : 'null');
+  // clipToUnitBox 基本正确性
+  const c1 = clipToUnitBox([0.1, 0.2, 0.3], [0.9, 0.2, 0.3]);
+  ok('clipToUnitBox 无裁剪', c1 && c1[0][0] === 0.1 && c1[1][0] === 0.9);
+  const c2 = clipToUnitBox([0.2, 0.2, 0.2], [1.8, 0.2, 0.2]);
+  ok('clipToUnitBox 夹在 1.0', c2 && Math.abs(c2[1][0] - 1.0) < 1e-9, JSON.stringify(c2));
+}
+
+// ---------------------------------------------------------------- BB) 成键检测空间哈希（v1.14.0）
+sec('BB) detectBonds 空间哈希：结果与暴力 O(N²) 完全一致');
+{
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const mk = (n, spread, shifted) => {
+    const out = [];
+    for (let i = 0; i < n; i++) out.push({
+      Z: [6, 8, 1][i % 3],
+      xyz: [rnd() * spread + (shifted ? -spread : 0), rnd() * spread, rnd() * spread],
+    });
+    return out;
+  };
+  const brute = (atoms, scale = 1.15, min = 0.35) => {
+    const out = [];
+    for (let i = 0; i < atoms.length; i++) for (let j = i + 1; j < atoms.length; j++) {
+      const a = atoms[i].xyz, b = atoms[j].xyz;
+      const d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+      const cut = scale * (rcovOfZ(atoms[i].Z) + rcovOfZ(atoms[j].Z));
+      if (d > min && d < cut && shouldBond(atoms[i].Z, atoms[j].Z, d, { scale, min })) out.push([i, j]);
+    }
+    return out;
+  };
+  for (const [name, atoms] of [
+    ['400 原子 / 20 Å 盒（触发网格）', mk(400, 20, false)],
+    ['300 原子 / 含负坐标', mk(300, 20, true)],
+  ]) {
+    const fast = detectBonds(atoms, { scale: 1.15, min: 0.35 });
+    const ref = brute(atoms);
+    ok(`${name}：空间哈希 == 暴力法（${ref.length} 根键）`, JSON.stringify(fast) === JSON.stringify(ref),
+      `fast=${fast.length} brute=${ref.length}`);
+  }
+  eq('小体系（<64 原子）走原路径，结果不变',
+    detectBonds([{ Z: 6, xyz: [0, 0, 0] }, { Z: 8, xyz: [1.2, 0, 0] }], { scale: 1.15, min: 0.35 }), [[0, 1]]);
+}
+
+// ---------------------------------------------------------------- CC) MS 大文档快速扫描（v1.14.0）
+sec('CC) MS 大文档快速扫描 / .xtd 嗅探');
+{
+  const pad = '<Property Name="ForcefieldType" Type="Enumerated"/>'.repeat(6500);  // ≈ 330 KB
+  const atomXml = [
+    '<Atom3d ID="10" Components="C" XYZ="0.1,0.2,0.3"/>',
+    '<Atom3d ID="11" Components="O" XYZ="0.2,0.2,0.3"/>',
+    '<Atom3d ID="12" Components="H" XYZ="0.3,0.2,0.3"/>',
+    '<Atom3d ID="13" ImageOf="10" Visible="0"/>',           // 镜像原子引用：无 XYZ，应跳过
+  ].join('');
+  const bondXml = '<Bond ID="20" Connects="10,11"/><Bond ID="21" Connects="11,12"/>';
+  const body = (p) => `<?xml version="1.0" encoding="latin1"?><XSD Version="24.1"><AtomisticTreeRoot ID="1">`
+    + `<SymmetrySystem ID="2" PeriodicDisplayType="Original"><MappingSet><MappingFamily><IdentityMapping>`
+    + `<SpaceGroup AVector="10,0,0" BVector="0,12,0" CVector="0,0,14" LongName="P 1" System="Triclinic" ITNumber="1"/>`
+    + atomXml + bondXml
+    + `</IdentityMapping></MappingFamily></MappingSet></SymmetrySystem>${p}`
+    + `<Trajectory Frame="0" Type="trj"/></AtomisticTreeRoot></XSD>`;
+  const big = body(pad), small = body('');
+  ok('合成文档超过快速扫描阈值 256 KB', big.length > 256 * 1024, `${big.length} bytes`);
+  ok('sniffXTD 接受 MS 24.1 的 <XSD> 根', sniffXTD(big).ok === true);
+  ok('sniffXTD 拒绝无关文本', sniffXTD('hello world').ok === false);
+  const c = readXTD(big, 'big.xtd'), c2 = readXTD(small, 'small.xtd');
+  eq('快速扫描：原子数（跳过镜像引用）', c.atoms.length, 3);
+  eq('快速扫描：显式键数', c.bonds.length, 2);
+  eq('快速扫描：显式键下标', c.bonds.map(b => [b.i, b.j]), [[0, 1], [1, 2]]);
+  ok('快速扫描：周期晶胞与分数坐标换算',
+    c.hasCell && Math.abs(c.atoms[0].xyz[0] - 1) < 1e-9 && Math.abs(c.atoms[0].xyz[1] - 2.4) < 1e-9,
+    JSON.stringify(c.atoms[0].xyz));
+  eq('快速扫描与完整树解析坐标一致', c.atoms.map(a => a.xyz), c2.atoms.map(a => a.xyz));
+  eq('快速扫描与完整树解析键一致', c.bonds, c2.bonds);
+  ok('镜像引用节点只汇总成 1 条提示', c.warnings.filter(w => w.includes('镜像原子引用')).length === 1,
+    JSON.stringify(c.warnings));
+  ok('快速路径不误报「原子节点不在标准容器内」',
+    !c.warnings.some(w => w.includes('全文档扫描')));
+  ok('xtd 提示 .trj 不解析', c.warnings.some(w => w.includes('.trj')));
+  ok('大文档解析后的伪树仍可被 findAll 遍历', parseXML(big).children.length >= 1);
+}
+
+// ---------------------------------------------------------------- BD) 晶胞参数数值截断（v1.14.0 UI 改进）
+sec('BD) 晶胞参数数值显示截断（formatCellNum）');
+{
+  eq('浮点噪声 34.343999999999994 → 34.344', formatCellNum(34.343999999999994), '34.344');
+  eq('整数不带多余尾零 12 → 12', formatCellNum(12), '12');
+  eq('1/3 保留 4 位 → 0.3333', formatCellNum(1 / 3), '0.3333');
+  eq('−0 归零', formatCellNum(-0), '0');
+  eq('NaN / 非数值 → 0（不显示 NaN）', formatCellNum(NaN), '0');
+  eq('极小值归零', formatCellNum(1e-9), '0');
+  eq('105.5060000001 → 105.506', formatCellNum(105.5060000001), '105.506');
+  eq('自定义精度 2 位', formatCellNum(1 / 3, 2), '0.33');
+  ok('字符串数字也能规范化', formatCellNum('3.14159265') === '3.1416');
+}
+
+// ---------------------------------------------------------------- BE) 键级来源：PDB (b) / 距离推断 / 局部平面并列方向
+sec('BE) 键级来源开关：重复 CONECT(b) · 距离判级 · 双键并列方向');
+{
+  // ---- (a) 标准 PDB：双向冗余不能当多键 ----
+  const atom2 = [
+    'ATOM      1  C   ALA A   1       0.000   0.000   0.000  1.00  0.00           C',
+    'ATOM      2  O   ALA A   1       1.200   0.000   0.000  1.00  0.00           O',
+  ];
+  const std = readPDB([...atom2, 'CONECT    1    2', 'CONECT    2    1', 'END'].join('\n'), 'std.pdb');
+  eq('(a) 标准双向冗余 → 1 条单键', std.bonds.map(b => b.order), [1]);
+  eq('(a) 键级来源标记 = connectivity', std.bondOrderSource, 'connectivity');
+  ok('(a) 明确提示 PDB 不含键级', (std.warnings || []).some(w => w.includes('不含键级')));
+
+  // ---- (b) 非标准约定：同一行重复 target / 整行重复 ----
+  const rep = readPDB([...atom2, 'CONECT    1    2    2', 'CONECT    2    1    1', 'END'].join('\n'), 'rep.pdb');
+  eq('(b) 同一行重复 target → 双键', rep.bonds.map(b => b.order), [2]);
+  eq('(b) 键级来源标记 = conect-multi', rep.bondOrderSource, 'conect-multi');
+  ok('(b) 提示这是非标准约定', (rep.warnings || []).some(w => w.includes('非标准约定')));
+  const dup = readPDB([...atom2, 'CONECT    1    2', 'CONECT    1    2', 'CONECT    2    1', 'END'].join('\n'), 'dup.pdb');
+  eq('(b) 整行重复 → 双键', dup.bonds.map(b => b.order), [2]);
+  const tri = readPDB([...atom2, 'CONECT    1    2    2    2', 'CONECT    2    1    1    1', 'END'].join('\n'), 'tri.pdb');
+  eq('(b) 重复 3 次 → 三键', tri.bonds.map(b => b.order), [3]);
+  eq('(b) 重复 4 次 → 夹到 3', readPDB([...atom2, 'CONECT    1    2    2    2    2', 'END'].join('\n'), 'q.pdb').bonds.map(b => b.order), [3]);
+
+  // ---- 距离分档（GaussView 系数 + 项目半径 C=0.76）----
+  eq('只有 C/N/O/Si/P/S 参与多重键判级', [...MULTI_BOND_Z].sort((a, b) => a - b), [6, 7, 8, 14, 15, 16]);
+  eq('C–C 1.20 Å → 三键', orderFromDistance(6, 6, 1.20).order, 3);
+  eq('C–C 1.34 Å → 双键', orderFromDistance(6, 6, 1.34).order, 2);
+  eq('C–C 1.39 Å → 共振键(aromatic)', orderFromDistance(6, 6, 1.39), { order: 1, type: 'aromatic' });
+  eq('C–C 1.54 Å → 单键', orderFromDistance(6, 6, 1.54), { order: 1, type: 'solid' });
+  eq('含 H 的键一律单键', orderFromDistance(6, 1, 0.9), { order: 1, type: 'solid' });
+  eq('Na–O 配位一律单键', orderFromDistance(11, 8, 2.0), { order: 1, type: 'solid' });
+  eq('GaussView 单键系数（pdb 放宽）> 常规', GV_SCALE.singlePdb > GV_SCALE.single, true);
+
+  // ---- 完整感知（含单键）：甲烷 4 根 C–H，全部单键且不会超价 ----
+  const ch4 = [
+    { Z: 6, xyz: [0, 0, 0] }, { Z: 1, xyz: [1.09, 0, 0] }, { Z: 1, xyz: [-1.09, 0, 0] },
+    { Z: 1, xyz: [0, 1.09, 0] }, { Z: 1, xyz: [0, -1.09, 0] },
+  ];
+  const pm = perceiveBondOrders(ch4, { singleScale: GV_SCALE.single });
+  eq('甲烷感知到 4 根 C–H 单键', pm.bonds.length, 4);
+  ok('甲烷没有键被误判成多重键', pm.stats.multi === 0, JSON.stringify(pm.stats));
+  eq('碳的价态上限 = 4', TYPICAL_VALENCE[6], 4);
+  // 乙炔 HC≡CH：C–C 1.20 Å 应判三键
+  const c2h2 = [
+    { Z: 1, xyz: [-2.26, 0, 0] }, { Z: 6, xyz: [-1.06, 0, 0] },
+    { Z: 6, xyz: [0.14, 0, 0] }, { Z: 1, xyz: [1.34, 0, 0] },
+  ];
+  const pc = perceiveBondOrders(c2h2, { singleScale: GV_SCALE.single });
+  eq('乙炔 C≡C 判为三键', pc.bonds.find(b => b.i === 1 && b.j === 2).order, 3);
+  // Kekulé 化：共振档的键在价态允许时升级为双键，其余降为单键（GaussView 的芳环检查）
+  {
+    // 苯环 6 根等长 C–C（1.3948 Å 落在共振档）+ 6 根 C–H
+    const benz = [];
+    for (let k = 0; k < 6; k++) {
+      const t = k * Math.PI / 3;
+      benz.push({ Z: 6, xyz: [1.3948 * Math.cos(t), 1.3948 * Math.sin(t), 0] });
+    }
+    for (let k = 0; k < 6; k++) {
+      const t = k * Math.PI / 3;
+      benz.push({ Z: 1, xyz: [2.48 * Math.cos(t), 2.48 * Math.sin(t), 0] });
+    }
+    const noK = perceiveBondOrders(benz, { singleScale: GV_SCALE.single, kekulize: false });
+    const rings = perceiveBondOrders(benz, { singleScale: GV_SCALE.single, kekulize: true });
+    eq('不 Kekulé 化 → 6 根共振键、0 根双键', [noK.stats.aromatic, noK.stats.multi], [6, 0]);
+    eq('识别出芳香环 → 6 根键保留 aromatic、不 Kekulé',
+      [rings.stats.aromaticRings, rings.stats.ringCount, rings.stats.kekule], [6, 1, 0]);
+    // 「芳香键显示」关闭时走 kekulizeAromatic（GUI 开关的同一入口）
+    const kk = perceiveBondOrders(benz, { singleScale: GV_SCALE.single });
+    const nK = kekulizeAromatic(benz, kk.bonds);
+    eq('芳香键关闭 → Kekulé 成 3 根双键（苯环交替）',
+      [nK, kk.bonds.filter(b => b.order > 1).length, kk.bonds.filter(b => b.type === 'aromatic').length],
+      [3, 3, 0]);
+    ok('Kekulé 化遵守价态：每个碳的键级和 ≤ 4', (() => {
+      const v = new Float64Array(benz.length);
+      for (const b of kk.bonds) { v[b.i] += b.order; v[b.j] += b.order; }
+      return v.slice(0, 6).every(x => x <= 4);
+    })());
+    // 5 元芳香环（吡咯式）也应被识别。正五边形：边长 L = 2R·sin(36°) → R = L / (2 sin36°)
+    const five = [];
+    const R5 = 1.39 / (2 * Math.sin(Math.PI / 5));
+    for (let k = 0; k < 5; k++) {
+      const t = k * 2 * Math.PI / 5;
+      five.push({ Z: 6, xyz: [R5 * Math.cos(t), R5 * Math.sin(t), 0] });
+    }
+    const r5 = perceiveBondOrders(five, { singleScale: GV_SCALE.single });
+    eq('5 元全共振环也识别为芳香环', r5.stats.aromaticRings, 5);
+  }
+
+  // ---- 三档模式 ----
+  const fakeBonds = [{ i: 0, j: 1, order: 2, type: 'solid' }, { i: 1, j: 2, order: 1, type: 'aromatic' }];
+  const off = applyBondOrderMode(ch4, fakeBonds, 'off', {});
+  eq('off：全部单键实线', off.bonds.map(b => [b.order, b.type]), [[1, 'solid'], [1, 'solid']]);
+  const file = applyBondOrderMode(ch4, fakeBonds, 'file', { source: 'explicit' });
+  eq('file + 文件有键级 → 原样保留', file.bonds.map(b => b.order), [2, 1]);
+  eq('file + 文件有键级 → 来源标为「文件记录」', file.stats.from, '文件记录');
+  // 有连接无键级（标准 PDB / MS xsd·xtd）→ **沿用文件连接**，只按距离判键级
+  const fileConn = applyBondOrderMode(ch4, [{ i: 0, j: 1, order: 1, type: 'solid' }], 'file', { source: 'connectivity' });
+  ok('file + 文件有连接无键级 → 沿用文件连接（不重推连接）',
+    fileConn.stats.from === '原子距离（沿用文件连接）' && fileConn.bonds.length === 1,
+    JSON.stringify(fileConn.stats));
+  // 完全没有键信息（xyz / cube）→ **不再推断**（2026-11-13 用户要求：这一档只信文件）
+  const fileNone = applyBondOrderMode(ch4, [{ i: 0, j: 1, order: 1, type: 'solid' }], 'file', { source: 'none' });
+  ok('file + 文件无任何键信息 → 全单键、不做推断',
+    fileNone.stats.from === '文件无键信息（全单键）' && fileNone.bonds.length === 1
+    && fileNone.bonds.every(b => b.order === 1 && b.type === 'solid'), JSON.stringify(fileNone.stats));
+  const dist = applyBondOrderMode(ch4, fakeBonds, 'distance', { source: 'explicit' });
+  eq('distance：忽略文件键级、重判为 4 根单键', dist.bonds.length, 4);
+  ok('共振键计入 multi 统计',
+    applyBondOrderMode(ch4, fakeBonds, 'file', { source: 'explicit' }).stats.resonant === 1);
+
+  // ---- 局部平面并列方向：苯环躺在 xy 平面 → 偏移方向 z 分量应为 0 ----
+  const ring = [
+    { Z: 6, xyz: [1.40, 0, 0] }, { Z: 6, xyz: [0.70, 1.212, 0] }, { Z: 6, xyz: [-0.70, 1.212, 0] },
+    { Z: 6, xyz: [-1.40, 0, 0] }, { Z: 6, xyz: [-0.70, -1.212, 0] }, { Z: 6, xyz: [0.70, -1.212, 0] },
+    { Z: 1, xyz: [2.48, 0, 0] }, { Z: 1, xyz: [1.24, 2.147, 0] }, { Z: 1, xyz: [-1.24, 2.147, 0] },
+    { Z: 1, xyz: [-2.48, 0, 0] }, { Z: 1, xyz: [-1.24, -2.147, 0] }, { Z: 1, xyz: [1.24, -2.147, 0] },
+  ];
+  const rb = [];
+  for (let k = 0; k < 6; k++) rb.push({ i: k, j: (k + 1) % 6, order: k % 2 === 0 ? 2 : 1, type: 'solid' });
+  for (let k = 0; k < 6; k++) rb.push({ i: k, j: k + 6, order: 1, type: 'solid' });
+  const perps = buildBondPerps(ring, rb);
+  ok('为多重键预算了局部平面方向', perps.size === 3, `size=${perps.size}`);
+  ok('苯环双键的并列方向落在环平面内（|p.z|=0）',
+    [...perps.values()].every(p => Math.abs(p[2]) < 1e-9), JSON.stringify([...perps.values()]));
+  ok('并列方向垂直于键轴', [...perps.entries()].every(([key, p]) => {
+    const [i, j] = key.split(',').map(Number);
+    const d = ring[j].xyz.map((v, k) => v - ring[i].xyz[k]);
+    return Math.abs(p[0] * d[0] + p[1] * d[1] + p[2] * d[2]) < 1e-9;
+  }));
+  // 无邻居 → 返回 null，bondStrands 退回 perpBasis
+  eq('无邻居时 localPlanePerp 返回 null', localPlanePerp([0, 0, 0], [1.4, 0, 0], []), null);
+  eq('线性分子（邻居在键轴上）也返回 null', localPlanePerp([0, 0, 0], [1.4, 0, 0], [[3, 0, 0]]), null);
+  // 传入的 perp 会被正交化到新键方向
+  const forced = bondStrands([0, 0, 0], [0, 0, 1.4], 2, 'solid', 0.24, [1, 0, 0]);
+  eq('指定 perp 仍保持 2 股且间距不变', forced.length, 2);
+  near('指定 perp 下两股间距 = sep', Math.hypot(...forced[0].off.map((v, k) => v - forced[1].off[k])), 0.24, 1e-12);
+}
+
+// ---------------------------------------------------------------- BG 多帧播放步进 / 追加为新帧
+sec('BG 多帧：播放步进（方向 / 循环）与导入为新帧');
+
+{
+  const A = (z) => ({ Z: 6, xyz: [0, 0, z] });
+  const cube = { atoms: [A(0)], frames: [{ atoms: null }, { atoms: [A(1)] }, { atoms: [A(2)] }] };
+  cube.frames[0] = { atoms: cube.atoms };
+  eq('三帧夹具', frameCount(cube), 3);
+  eq('正向下一步 0→1', stepFrame(cube, 0, 1, true).index, 1);
+  eq('正向末帧绕回 2→0（循环）', stepFrame(cube, 2, 1, true).index, 0);
+  eq('倒放一步 2→1', stepFrame(cube, 2, -1, true).index, 1);
+  eq('倒放到头绕回末帧 0→2（循环）', stepFrame(cube, 0, -1, true).index, 2);
+  const fwd = stepFrame(cube, 2, 1, false);
+  eq('单次播放到末帧 → done=true 且停在末帧', [fwd.index, fwd.done], [2, true]);
+  const rev = stepFrame(cube, 0, -1, false);
+  eq('倒放单次到第 0 帧 → done=true 且停在 0 帧', [rev.index, rev.done], [0, true]);
+  eq('单帧文件播放 → done=true', [stepFrame({ atoms: [A(0)] }, 0, 1, true).index,
+    stepFrame({ atoms: [A(0)] }, 0, 1, true).done], [0, true]);
+
+  // 追加为新帧：首帧必须仍与 cube.atoms 同一份
+  const c2 = { atoms: [A(0)], name: 'traj.xyz' };
+  const r = appendFrames(c2, [{ atoms: [A(1)], label: 'imported.xyz' }]);
+  eq('单帧 cube 追加 1 帧 → 从 1 号开始、共 2 帧', [r.from, r.count, frameCount(c2)], [1, 1, 2]);
+  ok('frames[0].atoms 仍就是 cube.atoms（首帧不另存）', c2.frames[0].atoms === c2.atoms);
+  eq('新帧 label 与坐标正确', [c2.frames[1].label, frameAtoms(c2, 1)[0].xyz[2]], ['imported.xyz', 1]);
+
+  // 多帧 cube 再追加：原帧不动、编号接着排
+  const r2 = appendFrames(c2, [{ atoms: [A(2)], label: 'x' }, { atoms: [A(3)], label: 'y' }]);
+  eq('再追加 2 帧 → 从 2 号开始、共 4 帧', [r2.from, r2.count, frameCount(c2)], [2, 2, 4]);
+  eq('原 0/1 帧没被改', [frameAtoms(c2, 0)[0].xyz[2], frameAtoms(c2, 1)[0].xyz[2]], [0, 1]);
+
+  // 指定插入位置：导入为新帧时要插到**当前帧的下一帧**，不是无脑追加到末尾
+  const c4 = { atoms: [A(0)], frames: [{ atoms: null }, { atoms: [A(1)] }, { atoms: [A(2)] }] };
+  c4.frames[0].atoms = c4.atoms;
+  const r3 = appendFrames(c4, [{ atoms: [A(8)], label: 'after 0' }], 1);
+  eq('插到当前帧下一帧：起号 1、总帧数 4', [r3.from, frameCount(c4)], [1, 4]);
+  eq('插入后帧序 0,新,1,2', [0, 1, 2, 3].map(i => frameAtoms(c4, i)[0].xyz[2]), [0, 8, 1, 2]);
+  const r4 = appendFrames(c4, [{ atoms: [A(9)], label: 'end' }], 99);
+  eq('插入位置越界 → 夹到末尾', [r4.from, frameCount(c4)], [4, 5]);
+
+  // 懒帧 entry：loader 按需解析，不必物化全部
+  let calls = 0;
+  const c3 = { atoms: [A(0)] };
+  appendFrames(c3, [{ loader: () => { calls++; return [A(9)]; }, label: 'lazy' }]);
+  eq('懒帧未访问时不解析', calls, 0);
+  eq('首次取懒帧才解析', frameAtoms(c3, 1)[0].xyz[2], 9);
+  eq('解析只发生一次', calls, 1);
+  ok('frames[0].atoms 未被 loader 覆盖', c3.frames[0].atoms === c3.atoms);
+}
+
+// ---------------------------------------------------------------- BF 芳香环 / 稠环 / Kekulé 交替
+sec('BF 芳香环判定：联苯 / 并苯（萘·蒽·并四苯）/ 杂环 / 对照');
+
+{
+  // 理想化几何由 tools/geom_fixtures.mjs 提供 —— 与 atest 夹具**同一份**，避免两处各写一遍。
+  // 这些体系全部键长相等（C–C 1.40），「交替」只能靠图论决定，最能暴露匹配算法的缺陷。
+  // geom_fixtures 里是 {el:'C', xyz}（写文件用），几何算法要 {Z, xyz} → 在这里转一次
+  const EL = { H: 1, C: 6, N: 7, O: 8, S: 16 };
+  const toAtoms = (mol) => mol.atoms.map(a => ({ Z: EL[a.el], xyz: a.xyz }));
+
+  const cases = [
+    ['苯',      polyacene(1),     { rings: 1, ringBonds: 6,  kekule: 3 }],
+    ['萘',      polyacene(2),     { rings: 2, ringBonds: 11, kekule: 5 }],
+    ['蒽',      polyacene(3),     { rings: 3, ringBonds: 16, kekule: 7 }],
+    ['并四苯',  polyacene(4),     { rings: 4, ringBonds: 21, kekule: 9 }],
+    ['联苯',    biphenyl(),       { rings: 2, ringBonds: 12, kekule: 6 }],
+    ['吡啶',    sixRingWithN(),   { rings: 1, ringBonds: 6,  kekule: 3 }],
+    ['吡咯',    fiveRingWithNH(), { rings: 1, ringBonds: 5,  kekule: 2 }],
+    ['䓬鎓(7元)', tropylium(),      { rings: 1, ringBonds: 7,  kekule: 3 }],
+    ['环己烷（对照）', cyclohexane(), { rings: 0, ringBonds: 0, kekule: 0 }],
+  ];
+
+  for (const [name, mol, want] of cases) {
+    const atoms = toAtoms(mol);
+    const r = perceiveBondOrders(atoms, { singleScale: GV_SCALE.single });
+    // 芳香环识别：环数 / 环上键数 / 环上键全部标 aromatic 且 order=1
+    const ringBonds = r.bonds.filter(b => b.type === 'aromatic');
+    eq(`${name}：芳香环数 = ${want.rings}`, r.stats.ringCount, want.rings);
+    eq(`${name}：环上键数 = ${want.ringBonds}`, r.stats.aromaticRings, want.ringBonds);
+    ok(`${name}：环上键全部为 aromatic 且 order=1`,
+      ringBonds.length === want.ringBonds && ringBonds.every(b => b.order === 1),
+      JSON.stringify(r.stats));
+
+    // 芳香环上的原子不做价态体检（离域键不可与典型价态相比）→ 不该有误报
+    eq(`${name}：芳香原子不产生价态误报`, [r.stats.valenceUnder, r.stats.valenceOver], [0, 0]);
+
+    // 「芳香键关闭」→ Kekulé：双键数 = 化学预期
+    const kk = perceiveBondOrders(atoms, { singleScale: GV_SCALE.single });
+    const nDbl = kekulizeAromatic(atoms, kk.bonds);
+    eq(`${name}：Kekulé 双键数 = ${want.kekule}`, nDbl, want.kekule);
+    ok(`${name}：Kekulé 后不再有 aromatic 残留`,
+      kk.bonds.every(b => b.type !== 'aromatic'), `${kk.bonds.filter(b => b.type === 'aromatic').length} 根残留`);
+
+    // Kekulé 合法性：每个原子至多 1 根双键（等价于「没有相邻双键」）+ 不超价
+    const cnt = new Map();
+    for (const b of kk.bonds) if (b.order > 1) {
+      cnt.set(b.i, (cnt.get(b.i) || 0) + 1);
+      cnt.set(b.j, (cnt.get(b.j) || 0) + 1);
+    }
+    ok(`${name}：每个原子至多参与 1 根双键（交替正确）`,
+      [...cnt.values()].every(n => n === 1), JSON.stringify([...cnt.entries()].filter(([, n]) => n > 1)));
+
+    const val = new Float64Array(mol.atoms.length);
+    for (const b of kk.bonds) { val[b.i] += b.order; val[b.j] += b.order; }
+    ok(`${name}：Kekulé 后无原子超价`,
+      atoms.every((a, i) => {
+        const v = TYPICAL_VALENCE[a.Z];
+        return v === undefined || val[i] <= v + 1e-9;
+      }), Array.from(val).join(','));
+  }
+
+  // 稠环的「交替」还要保证不出现「两根双键共用一个顶点」以外的病态解：
+  // 萘的 11 根环键里 5 根双键 + 6 根单键，且双键构成完美匹配（10 个碳全部覆盖）
+  {
+    const mol = polyacene(2); const atoms = toAtoms(mol);
+    const kk = perceiveBondOrders(atoms, { singleScale: GV_SCALE.single });
+    kekulizeAromatic(atoms, kk.bonds);
+    const dbl = kk.bonds.filter(b => b.order > 1);
+    const covered = new Set();
+    for (const b of dbl) { covered.add(b.i); covered.add(b.j); }
+    eq('萘：5 根双键覆盖全部 10 个环碳（完美匹配）', covered.size, 10);
+  }
+  {
+    // 联苯的桥键是单键：两个苯环各自完美匹配，6 根双键分布在两个环上，桥键不会被升成双键
+    const mol = biphenyl(); const atoms = toAtoms(mol);
+    const kk = perceiveBondOrders(atoms, { singleScale: GV_SCALE.single });
+    kekulizeAromatic(atoms, kk.bonds);
+    const ringV = new Set(); for (let i = 0; i < 12; i++) ringV.add(i);
+    const perRing = [0, 0];
+    for (const b of kk.bonds) {
+      if (b.order !== 2) continue;
+      if (b.i < 6 && b.j < 6) perRing[0]++;
+      else if (b.i >= 6 && b.j >= 6) perRing[1]++;
+    }
+    eq('联苯：每个苯环各 3 根双键（桥键保持单键）', perRing, [3, 3]);
+  }
+
+  // 「基于文件」+「文件只给连接」的萘（标准 CONECT 式）→ 沿用连接、判出芳香环
+  {
+    const mol = polyacene(2); const atoms = toAtoms(mol);
+    const base = mol.bonds.map(b => ({ i: b.i, j: b.j, order: 1, type: 'solid' }));
+    const r = perceiveOrdersOnBonds(atoms, base);
+    eq('萘（沿用文件连接）：2 个芳香环 / 11 根环键', [r.stats.ringCount, r.stats.aromaticRings], [2, 11]);
+    eq('萘（沿用文件连接）：不重推连接（19 根键原样保留）', r.bonds.length, 19);
+  }
+
+  // 环候选距离门槛：d ≤ 共价半径和（1.00）。放宽是有意的 —— 真实力场里苯环常被拉到 1.47 Å，
+  // 化学合理性交给「近平面 + 配位数」两道判据（见下面的 canPiAtom 用例）。
+  ok('C–C 1.40 Å → 环候选', isConjugatedBond(6, 6, 1.40));
+  ok('C–C 1.47 Å（被拉长的苯环）→ 仍是环候选', isConjugatedBond(6, 6, 1.47));
+  ok('C–C 1.53 Å（环己烷单键）→ 非候选', !isConjugatedBond(6, 6, 1.53));
+  ok('C–O 1.36 Å（呋喃）→ 环候选', isConjugatedBond(6, 8, 1.36));
+  ok('C–O 1.43 Å（醚单键）→ 非候选', !isConjugatedBond(6, 8, 1.43));
+
+  // 「成键数 / 价态」判据：sp³ 碳（4 根 σ 键）不可能参与 π 体系
+  ok('C 3 配位（sp²）→ 可参与芳香环', canPiAtom(6, 3));
+  ok('C 4 配位（sp³）→ 不可参与（环己烯/C–H2 环被挡在这里）', !canPiAtom(6, 4));
+  ok('N 3 配位（吡咯 N–H）→ 可以（用孤对）', canPiAtom(7, 3));
+  ok('N 4 配位 → 不可以', !canPiAtom(7, 4));
+  ok('O 2 配位（呋喃）→ 可以', canPiAtom(8, 2));
+  ok('O 3 配位（醚氧再连一根）→ 不可以', !canPiAtom(8, 3));
+
+  // ---- 价态约束到底在做什么：中心碳连 3 根 1.35 Å 短键 ----
+  {
+    const atoms = toAtoms(overValentC());
+    const sum = (bs) => { const v = new Float64Array(atoms.length); for (const b of bs) { v[b.i] += b.order; v[b.j] += b.order; } return v[0]; };
+    const on = perceiveBondOrders(atoms, { singleScale: GV_SCALE.single, valenceCap: true });
+    const off = perceiveBondOrders(atoms, { singleScale: GV_SCALE.single, valenceCap: false });
+    eq('价态约束开：中心碳 4 价（1 双 + 2 单），2 根被降为单键',
+      [sum(on.bonds), on.stats.capped], [4, 2]);
+    eq('价态约束关：3 根都判双键 → 中心碳 6 价（化学上不可能）',
+      [sum(off.bonds), off.stats.capped], [6, 0]);
+    ok('开价态约束后不再报「超价」', on.stats.valenceOver === 0 && off.stats.valenceOver > 0,
+      `on=${on.stats.valenceOver} off=${off.stats.valenceOver}`);
+  }
+
+  // ---- 芳香环必须近平面：把苯的一个碳拉出平面 0.6 Å → 不再是芳香环 ----
+  {
+    const mol = polyacene(1);
+    mol.atoms[0].xyz = [mol.atoms[0].xyz[0], mol.atoms[0].xyz[1], 0.6];
+    const r = perceiveBondOrders(toAtoms(mol), { singleScale: GV_SCALE.single });
+    eq('非平面六元环（一个碳偏离 0.6 Å）→ 不判为芳香环', r.stats.ringCount, 0);
+  }
+
+  // ---- 环心方向：稠环共用边给出**两个相反**的方向（两侧都画内圈虚线） ----
+  {
+    const atoms = toAtoms(polyacene(2));
+    const r = perceiveBondOrders(atoms, { singleScale: GV_SCALE.single });
+    const dirs = ringDirs(atoms, r.bonds);
+    eq('萘：11 根芳香键都有环心方向', dirs.size, 11);
+    const two = [...dirs.values()].filter(d => d.length === 2);
+    eq('萘：只有共用边有 2 个方向（两侧都在环内）', two.length, 1);
+    const [u, w] = two[0];
+    ok('共用边的两个环心方向相反（点积 < 0）', u[0] * w[0] + u[1] * w[1] + u[2] * w[2] < -0.9,
+      String(u[0] * w[0] + u[1] * w[1] + u[2] * w[2]));
+  }
+
+  // 价态约束开关：关掉后不再裁剪，可能出现违反价态的结构（仅供调试）
+  {
+    const atoms = toAtoms(polyacene(1));
+    const on = perceiveBondOrders(atoms, { singleScale: GV_SCALE.single, valenceCap: true });
+    const off = perceiveBondOrders(atoms, { singleScale: GV_SCALE.single, valenceCap: false });
+    eq('价态约束开启：苯 1 个芳环 6 根环键', [on.stats.ringCount, on.stats.aromaticRings], [1, 6]);
+    eq('价态约束关闭：环识别不受影响（环判定与价态无关）',
+      [off.stats.ringCount, off.stats.aromaticRings], [1, 6]);
+  }
 }
 
 // ---------------------------------------------------------------- 汇总

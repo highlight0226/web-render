@@ -16,31 +16,106 @@
 import GUI from 'lil-gui';
 import {
   state, MODES, BG_MODES, BG_DIRS, BG_FITS, PROJ_MODES, ATOM_COLORS,
-  RAMPS, ISO_PRESETS, ISO_PRESET_NAMES,
+  RAMPS, ISO_PRESETS, ISO_PRESET_NAMES, CELL_MODES, BOND_STYLES, BOND_ORDER_MODES, LOD_MODES,
 } from '../app/state.js';
 import { store, molOptions, gridOptions } from '../app/store.js';
+import { session } from '../app/session.js';
 import { hooks } from '../app/hooks.js';
 import { status } from '../app/status.js';
-import { removeCurrentCube, loadExtraCube } from '../app/actions.js';
+import { removeCurrentCube, loadExtraCube, setCubeCell, clearCubeCell, restoreCubeCell, gotoFrame,
+  gotoFrameForCube, selectMolecule, determineSymmetry, currentSymmetry, currentEffectiveSymmetry,
+  setSymmetryOverride, setSymmetryLock, clearSymmetryOverride,
+  orientCurrentCellToStandard, currentKPath, exportKPath } from '../app/actions.js';
+import {
+  cellVectors, paramsFromVectors, vectorsFromParamsKeep, cellVolume,
+} from '../geom/cell.js';
+import { classifyCell, declaredSystemKey, CRYSTAL_SYSTEMS } from '../geom/crystal.js';
+import { frameCount, frameLabel, clampFrame, stepFrame } from '../geom/frames.js';
+import { LATTICE_OPTIONS } from '../geom/kpath.js';
+import { SPACE_GROUPS, POINT_GROUPS, SYSTEM_ORDER } from '../geom/space_groups.js';
+import { WRAP_MODES } from '../geom/wrap.js';
 import { exportPNG } from '../app/export_png.js';
 import { frameCamera, setProjection, setViewPreset, updateFrustum } from '../view/camera.js';
+import { buildBZ, disposeBZ } from '../view/reciprocal_view.js';
 import { applyBackground, applyLights, applyEnvIntensity, fitUV } from '../view/environment.js';
 import { buildMolecule, updateAtomLook, updateAtomColor, setMoleculeVisible } from '../view/molecule.js';
 import { buildCellBox, disposeCellBox } from '../view/cell_box.js';
 import {
-  addIso, addMODual, addESP, rebuildIso, refreshIsoMat, recolorIso, autoRangeIso,
+  addIso, rebuildIso, refreshIsoMat, recolorIso, autoRangeIso,
   removeIso, applyIsoPeriodic, isoNeedsWrap,
 } from '../view/isosurface.js';
-import { addFineTuneInline, addRangeRow } from './widgets.js';
+import { addFineTuneInline, addRangeRow, addCellParamRow, addCellMatrix, addFrameTransportRow } from './widgets.js';
 import { buildFeaturePanels } from '../features/index.js';
 
 /** 界面层可变状态（lil-gui 对象都属于 UI，不进 state/store） */
 export const U = {
   gui: null,
-  molFolder: null, envFolder: null, molPeriodicFolder: null, isoRoot: null,
+  molFolder: null, envFolder: null, molPeriodicFolder: null, periodicSymFolder: null, cellFolder: null, symFolder: null, isoRoot: null,
   cellCtrls: [],        // 盒子三件套（显示盒子/盒颜色/盒线粗），无晶胞时整组隐藏
   exportModeCtrl: null, exportFmtCtrl: null, exportQualityCtrl: null,
+  // 「晶胞参数」面板（v1.11.0）
+  cellFolder: null, cellEnableCtrl: null, cellModeCtrl: null, cellRestoreCtrl: null,
+  cellParamCtrls: [],   // a,b,c,α,β,γ（自绘数值行，controller-like）
+  cellVecCtrls: [],     // 基矢矩阵 9 个分量（自绘数值格，controller-like）
+  cellMatBox: null,     // 3×3 矩阵整块 DOM（随「输入形式」显隐）
+  // 「对称性」（moyo/spglib）：文件声明 / 未判定 + 手动判定按钮 + VESTA 式分级信息
+  symInfoBox: null,
+  crystalDetermineCtrl: null, crystalSymprecPresetCtrl: null, crystalSymprecCtrl: null,
+  symSystemCtrl: null, symPointCtrl: null, symSpaceCtrl: null, symLockCtrl: null, symResetCtrl: null,
+  // 「多帧」面板（v1.11.0）
+  frameFolder: null, frameIdxCtrl: null, framePlayCtrl: null,
+  frameTimers: new Map(),  // Map<cube, timer>：每个分子各自的播放定时器
+  frameTransport: null,   // 紧凑播放按钮行（首帧/上一帧/播放/下一帧/末帧/倒放/循环）
+  // 「倒空间 / 布里渊区 / k-path」（v1.13.0）
+  bzFolder: null, bzInfoCtrl: null, bzPathCtrl: null, bzWarnCtrl: null,
+  // 「周期性折叠」（v1.14.0）：无晶胞文件时整组隐藏
+  wrapCtrl: null, wrapResetCtrl: null, lodCtrl: null,
+  periodicRows: [],      // 周期性显示的自绘行 + 控件，合并进「晶胞与盒子」后按有无晶胞单独显隐
 };
+
+// 兼容旧回归/外部脚本的 `U.frameTimer`：它代表**当前分子**的定时器，真实状态按 cube 存在 frameTimers 里。
+Object.defineProperty(U, 'frameTimer', {
+  get() { const c = store.cubes[state.molCube]; return c ? (U.frameTimers.get(c) || null) : null; },
+  set(v) {
+    const c = store.cubes[state.molCube];
+    if (!c) return;
+    if (v) U.frameTimers.set(c, v); else U.frameTimers.delete(c);
+  },
+  enumerable: true, configurable: true,
+});
+
+/**
+ * 「晶胞参数」的输入代理（UI 层对象，**不进 state**：它是面板的输入缓冲，不是渲染状态）。
+ * 两种形式各占一组字段，任一改动后另一组立刻由 refreshCellUI() 反算回填 —— 这就是「联动」。
+ */
+const CE = {
+  enabled: false,
+  a: 0, b: 0, c: 0, alpha: 90, beta: 90, gamma: 90,
+  v0x: 0, v0y: 0, v0z: 0, v1x: 0, v1y: 0, v1z: 0, v2x: 0, v2y: 0, v2z: 0,
+};
+
+/** 对称性判定的输入缓冲：moyo 只吃 symprec（Å）和 setting，不用长度%/角度° */
+const CT = { symprecPreset: '标准', symprec: 0.05, symCube: null };
+const SYMPREC_PRESETS = { '严格': 0.01, '标准': 0.05, '宽松': 0.1 };
+
+/** 手动覆盖晶系/点群/空间群的界面缓冲；true 时防止 setValue 触发 onChange 递归 */
+const SYMUI = { system: 'auto', pointGroup: 'auto', spaceGroupNumber: 0, locked: false, syncing: false };
+const SYSTEM_OPTIONS = { '自动（按文件/判定）': 'auto',
+  ...Object.fromEntries(SYSTEM_ORDER.map(k => [`${CRYSTAL_SYSTEMS[k].zh} ${CRYSTAL_SYSTEMS[k].en}`, k])) };
+const POINT_GROUP_OPTIONS = { '自动（按空间群）': 'auto',
+  ...Object.fromEntries(POINT_GROUPS.map(p => [`${p.name} · ${CRYSTAL_SYSTEMS[p.system].zh}`, p.name])) };
+const SPACE_GROUP_OPTIONS = { '自动（按文件/判定）': 0,
+  ...Object.fromEntries(SPACE_GROUPS.map(g => [`No.${String(g.number).padStart(3, '0')}  ${g.hm}`, g.number])) };
+
+/** 「倒空间」面板的只读显示缓冲（v1.13.0；不进 state，纯 UI 文案） */
+const BZ = { info: '（无晶胞）', path: '—', warn: '—' };
+/** BZ 重画去重：切子窗口/换来源时 refreshBZUI 会被调用多次，参数没变就不重建几何 */
+let lastBZKey = '';
+
+/** 基矢矩阵的三行（对应 CE 的字段名）；行标签 a1/a2/a3、列头 x/y/z（v1.14.0 验收要求） */
+const CELL_VEC_KEYS = [['v0x', 'v0y', 'v0z'], ['v1x', 'v1y', 'v1z'], ['v2x', 'v2y', 'v2z']];
+const CELL_MAT_ROWS = ['a1', 'a2', 'a3'];
+const CELL_MAT_COLS = ['x', 'y', 'z'];
 
 /** 装配全部面板（只调一次；等值面文件夹之后动态增删） */
 export function buildGUI() {
@@ -49,10 +124,7 @@ export function buildGUI() {
 
   // ---------------------------------------------------------------- 分子
   U.molFolder = gui.addFolder('分子 Molecule');
-  U.molFolder.add(state, 'molCube', molOptions()).name('分子来源').onChange(() => {
-    hooks.refreshMolPeriodicUI();      // 换来源 → 周期性显示是否可用随之变化（xyz 等无晶胞 → 隐藏）
-    buildMolecule(); frameCamera();
-  });
+  U.molFolder.add(state, 'molCube', molOptions()).name('分子来源').onChange(v => selectMolecule(v));
   U.molFolder.add(state, 'molMode', MODES).name('显示模式').onChange(v => {
     state.ballScale = (v === 'cpk') ? 0.85 : 1.35;   // CPK 用 vdW 半径，尺度不同
     buildMolecule();
@@ -69,30 +141,250 @@ export function buildGUI() {
   });
   // 成键比例：共价半径和的倍数上限。调大能补上长一点的键（金属-金属、氢键争议键），
   // 调小能去掉勉强够得着的接触。改完必须重建（键的几何要重算）。
+  // ---- 键型（v1.11.0）：文件自带键级时按文件画；也可以强制成单/双/三/虚线/一实一虚 ----
+  const bsCtrl = U.molFolder.add(state, 'bondStyle', BOND_STYLES).name('键型').onChange(() => {
+    buildMolecule();          // 股的条数与虚线切法都变了 → 必须重建几何
+    hooks.refreshMolUI();
+  });
+  bsCtrl.domElement.title = '自动(按文件)：MOL2 / MDL·SDF / CIF 自带的键级与键型（双键、三键、芳香…）该怎么画就怎么画；\n'
+    + 'xyz / pdb(无 CONECT) / crd 没有键级信息，一律按单键 + 距离判据。\n'
+    + '其余选项是**强制**画法（示意图 / 检查连接关系用），会盖掉文件自带的键级。';
+
+  // ---- 键级来源（v1.14.0）：是否显示多键、键级从哪来 ----
+  const bomCtrl = U.molFolder.add(state, 'bondOrderMode', BOND_ORDER_MODES).name('多键显示 / 键级来源')
+    .onChange(() => { buildMolecule(); hooks.refreshMolUI(); }).listen();
+  bomCtrl.domElement.title = '· 全单键：所有键画成单实线。\n'
+    + '· 多键级（基于文件）：只信文件 —— MDL / MOL2 / CIF 的键级 + PDB「重复 CONECT」非标准约定（Jmol 兼容）；'
+    + '文件只给连接不给键级时（标准 PDB、MS xsd/xtd）沿用文件连接、只按距离判键级；'
+    + '**文件完全没有键信息时（xyz / cube / crd）全按单键显示，不做推断** —— 想看推断请切下一档。\n'
+    + '· 多键级（基于距离）：忽略文件键级，按 GaussView 式共价半径阈值重判连接与键级（含单键），'
+    + '并识别 5/6 元芳香环（苯、萘、蒽、吡啶、吡咯…）。\n'
+    + '⚠ 距离推断是**可视化层面的形式键级**，非 Wiberg/Mayer 量子化学键级；'
+    + '金属配位、超价、自由基/离子等电荷转移体系会失真（价态上限只按中性常见价态）。';
+
+  // ---- 芳香键画法（v1.14.0，2026-11-13）：一实一虚 ⇄ Kekulé 交替 ----
+  U.aromCtrl = U.molFolder.add(state, 'bondAromatic').name('芳香键(一实一虚)')
+    .onChange(() => { buildMolecule(); hooks.refreshMolUI(); }).listen();
+  U.aromCtrl.domElement.title = '开：芳香环 = **环的实线轮廓 + 环内一圈虚线**（离域表示）。'
+    + '实线留在键轴上，虚线朝环心偏移；稠环的共用边两侧各画一条。\n'
+    + '关：把芳香环 **Kekulé 化**成交替的单/双键（每个环原子至多参与一根双键，稠环同样适用）。\n'
+    + '芳香环的来源：MOL2 的 ar / CIF 的 _geom_bond_type A，以及「基于距离」档下识别出的 5/6 元共轭环。\n'
+    + '「全单键」档下本开关无效。';
+
+  // 多键间距：双键/三键两股之间的距离 = 该值 × 棍粗细
+  const sepCtrl = U.molFolder.add(state, 'bondSep', 1.0, 5.0, 0.05).name('多键间距(×棍粗)')
+    .onFinishChange(() => buildMolecule()).listen();
+  addFineTuneInline(sepCtrl, 0.1);
+
   addFineTuneInline(U.molFolder.add(state, 'bondScale', 0.80, 1.60, 0.01).name('成键比例')
     .onFinishChange(() => buildMolecule()).listen(), 0.02);
   U.molFolder.add(state, 'showMol').name('显示分子').onChange(v => setMoleculeVisible(v));
-  // 叠加显示：同一个子窗口里若有**多个不同结构**（「导入分子」导进来的另一个分子），一起画出来
-  const ovCtrl = U.molFolder.add(state, 'overlayMol').name('叠加显示其它结构').onChange(() => buildMolecule());
-  ovCtrl.domElement.title = '一个子窗口里有多个不同的结构时（用「导入分子」导进来的另一个分子），\n'
-    + '把「分子来源」之外的结构也一起画出来 —— 同一视口里同时看到两者。\n'
-    + '原子集完全相同的（_density 与 _totesp 常带同一套坐标）会自动去重，不会叠出重影。';
-  U.molFolder.add({ a: () => document.getElementById('import').click() }, 'a').name('＋ 导入分子…');
+
+  // ---- 大体系渲染 LOD（v1.14.0）----
+  U.lodCtrl = U.molFolder.add(state, 'atomLod', LOD_MODES).name('大体系渲染')
+    .onChange(() => buildMolecule()).listen();
+  U.lodCtrl.domElement.title =
+    '大体系的瓶颈是三角形数量（12693 个 32×24 球 ≈ 975 万三角形），不是 draw call。\n'
+    + '· 自动：原子数 > 1500 时自动用 8×6 低模球 / 8 段圆柱 + Lambert 材质，三角形降到约 1/7，旋转流畅。\n'
+    + '· 强制精细：始终用 32×24 高模 + MeshPhysicalMaterial（论文级出图；大体系会卡）。\n'
+    + '切换只重建几何，不重新取景。';
+  // v1.15.0：插入的各分子恒同时显示，旧「叠加显示其它结构」开关已无意义 → 移除。
+  // 面板里的按钮走「插入」路径（并入当前子窗口，成为另一个独立设置的分子）。
+  const addMolCtrl = U.molFolder.add({ a: () => document.getElementById('insert').click() }, 'a').name('＋ 插入分子…');
+  addMolCtrl.domElement.title = '把结构插入当前子窗口：它与已有分子同时显示，但显示 / 周期 / 多帧 / 晶胞盒各自独立；\n'
+    + '用上方的「分子来源」下拉选择要设置哪一个。';
   U.molFolder.add({ a: () => removeCurrentCube() }, 'a').name('✖ 删除当前文件');
 
-  // ---- 周期性显示（只在当前来源自带晶胞时出现）----
+  // ---- 周期性显示（并入「晶胞与盒子」大面板；只在当前来源自带晶胞时出现）----
   // 改周期设置**不**调用 frameCamera()，否则用户的视角每次都被重置
-  U.molPeriodicFolder = U.molFolder.addFolder('周期性显示');
+  U.periodicSymFolder = gui.addFolder('周期性与对称性 Periodicity & Symmetry');
+  U.cellFolder = U.periodicSymFolder.addFolder('晶胞与盒子 Cell & Box');
+  U.symFolder = U.periodicSymFolder.addFolder('对称性 Symmetry');
+  U.molPeriodicFolder = U.cellFolder;      // 兼容旧脚本：它就是合并后的同一面板
   const rebP = () => { buildMolecule(); };
-  const mkR = (l, h, lab) => addRangeRow(U.molPeriodicFolder, state.molP, l, h, lab, rebP);
+  const mkR = (l, h, lab) => {
+    const row = addRangeRow(U.cellFolder, state.molP, l, h, lab, rebP);
+    U.periodicRows.push(row); return row;
+  };
   mkR('xLo', 'xHi', 'x'); mkR('yLo', 'yHi', 'y'); mkR('zLo', 'zHi', 'z');
-  U.molPeriodicFolder.close();
+  // ---- 周期性折叠（v1.14.0，放在「周期性显示」分组内）----
+  // 只改显示用坐标、不动 cube.atoms / frames，所以「不折叠」是**无损恢复**。
+  // ⚠ 切换模式会让分子的空间范围从多个周期突然收进一个盒子 → 必须重新取景（否则看到空画面），
+  //   这与「只增删显示对象的开关不要取景」不矛盾：这里是几何整体变位，不是加/减一个可见物。
+  const reWrap = () => { buildMolecule(); frameCamera(); };
+  U.wrapCtrl = U.cellFolder.add(state, 'atomWrap', WRAP_MODES).name('折叠进盒子')
+    .onChange(reWrap).listen();
+  U.periodicRows.push(U.wrapCtrl.domElement);
+  U.wrapCtrl.domElement.title =
+    '文件里的原子常被摆在不同周期副本位置（如 MS .xtd 的分数坐标可到 ±4），直接画是一大片散开的超晶格。\n'
+    + '· 不折叠：完全按文件原值（MS 的 PeriodicDisplayType="Original"）。\n'
+    + '· 全部折叠(逐原子)：每个原子取模进 [0,1)³；跨边界的键会在周期边缘截断成两截，不再在盒内相连。\n'
+    + '· 折叠但保持成键分子完整：用键把原子并成分子，整组平移进盒（不逐原子取模）；\n'
+    + '  跨边界分子会有一部分探出盒外，文件已按周期取模的「边缘直接键连分子」保持原样不折叠 —— 对应 MS 直出图。\n'
+    + '⚠ 只改显示坐标，原始数据不动；随时选「不折叠」即可恢复。切换后会自动重新取景。';
+  U.wrapResetCtrl = U.cellFolder.add({
+    a: () => { state.atomWrap = 'off'; reWrap(); hooks.refreshMolUI(); },
+  }, 'a').name('↺ 不折叠（恢复文件原值）');
+  U.periodicRows.push(U.wrapResetCtrl.domElement);
+  U.wrapResetCtrl.domElement.title = '一键回到载入时的坐标（等价于把「折叠进盒子」选成「不折叠」）。';
+
+  // ---- 晶胞参数（显示 + 自定义；「边长+夹角」⇄「基矢 3×3」实时联动）----
+  // 数据真值是 cube 的**完整晶胞向量**（cellVectors = axes × dims）；两种形式只是同一组向量的两种写法。
+  // 无晶胞的文件（xyz/mol2/mol/crd）也可以在这里**手动开一个晶胞** → 周期性显示与盒子随即可用。
+  U.cellEnableCtrl = U.cellFolder.add(CE, 'enabled').name('启用周期性').onChange(v => {
+    const c = store.cubes[state.molCube];
+    if (!c) { refreshCellUI(); return; }
+    if (!v) { clearCubeCell(c); return; }
+    // 打开：原本就有合法晶胞 → 不用动；没有 → 用「包住分子的正交盒子」给个起点，再让用户改成真实晶胞
+    const cur = (c.hasCell !== false) ? cellVectors(c) : null;
+    if (cur && cellVolume(cur) > 1e-6) { refreshCellUI(); return; }
+    const box = atomBox(c.atoms);
+    if (!box) { status('⚠ 该文件没有原子坐标，无法给出初始晶胞'); refreshCellUI(); return; }
+    const pad = 1.0;
+    const o = box.lo.map(v => v - pad);
+    const C = [0, 1, 2].map(k => {
+      const v = [0, 0, 0]; v[k] = Math.max(0.5, box.size[k] + 2 * pad); return v;
+    });
+    setCubeCell(C, c, { origin: o });
+    status(`已按分子包围盒（各向外扩 ${pad} Å）给出初始正交晶胞，请再按需要改成真实晶胞；` +
+           '改完可用「周期性显示」复制镜像、「显示盒子」画边框。');
+  });
+  U.cellEnableCtrl.domElement.title = '文件自带晶胞（cif / pdb / poscar / cube…）时这里默认就是开的。\n'
+    + 'xyz / mol2 / mol / crd 不含晶胞信息 —— 勾选它可以**手动指定**一个，随后即可周期性显示、画晶胞盒子。';
+
+  U.cellModeCtrl = U.cellFolder.add(state, 'cellMode', CELL_MODES).name('输入形式')
+    .onChange(() => refreshCellUI());
+
+  // 形式一：边长 + 夹角 —— **无滑块**的输入行 [标签][− 输入框 ＋]。
+  // ⚠ 改任一个仍保持晶胞当前取向（只改形状，见 vectorsFromParamsKeep）；
+  //   输入过程中绝不重建，按 Enter / 移开焦点才写回（± 按钮是明确动作，立即生效）。
+  const paramDefs = [
+    ['a', 'a (Å)', 0.1, 200, 0.1], ['b', 'b (Å)', 0.1, 200, 0.1], ['c', 'c (Å)', 0.1, 200, 0.1],
+    ['alpha', 'α (°)', 1, 179, 1], ['beta', 'β (°)', 1, 179, 1], ['gamma', 'γ (°)', 1, 179, 1],
+  ];
+  for (const [key, label, min, max, step] of paramDefs) {
+    const cell = addCellParamRow(U.cellFolder, label, {
+      get: () => CE[key],
+      set: v => { CE[key] = v; },
+      onCommit: () => applyCellEdit('params'),
+      step, min, max, digits: 4,
+      title: `${label}：输入数值后按回车才生效；两侧的 −/＋ 每次 ${step}，点击立即生效`,
+    });
+    U.cellParamCtrls.push(cell);
+  }
+
+  // 形式二：3×3 基矢矩阵，三行 a1/a2/a3、列头 x/y/z（Å，世界坐标分量）。
+  // 数值同样截断显示、输入完成才生效；改完由 refreshCellUI() 反算回填参数侧，联动不变。
+  const mat = addCellMatrix(U.cellFolder, CELL_MAT_COLS, CELL_MAT_ROWS,
+    CELL_VEC_KEYS.map((ks, i) => ks.map((k, j) => ({
+      get: () => CE[k],
+      set: v => { CE[k] = v; },
+      onCommit: () => applyCellEdit('vectors'),
+      step: 0.1, digits: 4,
+      title: `基矢 ${CELL_MAT_ROWS[i]} 的 ${CELL_MAT_COLS[j]} 分量 (Å)：输入后按回车才生效；−/＋ 每次 0.1`,
+    }))));
+  U.cellMatBox = mat.box;
+  U.cellVecCtrls.push(...mat.cells);
+
+  U.cellRestoreCtrl = U.cellFolder.add({ a: () => restoreCubeCell() }, 'a').name('↺ 恢复文件原值');
+  U.cellRestoreCtrl.domElement.title = '退回该文件载入时的晶胞（含「原本没有晶胞」这种情况）。\n只有在晶胞被改过之后才出现这一项。';
+
+  // ---- 对称性（moyo/spglib）：文件声明 / 未判定 + 手动结构判定 ----
+  // 判定走 Worker 里的 moyo-wasm：空间群 → 晶系/格系/Bravais/Wyckoff；不再做几何猜晶系。
+  U.symInfoBox = document.createElement('div');
+  U.symInfoBox.className = 'symTree';
+  U.symInfoBox.title = 'Setting number（设置编号）不是空间群编号：它选择该空间群的一种标准设定，'
+    + '包括唯一轴/晶轴顺序、原点选择（origin choice 1/2）和单斜胞选择。'
+    + '例如 P 2_1/c (#14) 的 1–3 是 b 轴三种胞选择，4–6 是 c 轴，7–9 是 a 轴；F m -3 m (#225) 只有 1 种。\n'
+    + '来源：基于文件 / 基于结构判定（moyo-wasm）。';
+  U.symInfoBox.innerHTML = '<div class="symEmpty">（无晶胞）</div>';
+  U.cellFolder.$children.appendChild(U.symInfoBox);
+
+  // ---- 手动覆盖：晶系 / 点群 / 空间群三者互相约束 ----
+  U.symSystemCtrl = U.cellFolder.add(SYMUI, 'system', SYSTEM_OPTIONS).name('晶系')
+    .onChange(() => applySymSelection('system'));
+  U.symSystemCtrl.domElement.title = '手动指定晶系。选定后会自动挑一个该晶系的空间群，并据此确定点群；\n'
+    + '锁定时晶胞参数会按该晶系约束。选「自动」清除手动覆盖。';
+
+  U.symPointCtrl = U.cellFolder.add(SYMUI, 'pointGroup', POINT_GROUP_OPTIONS).name('点群')
+    .onChange(() => applySymSelection('point'));
+  U.symPointCtrl.domElement.title = '32 个晶体学点群之一。选择点群会自动确定晶系，并在该点群内挑一个空间群；\n'
+    + '选「自动」时按空间群/晶系的标准点群处理。';
+
+  U.symSpaceCtrl = U.cellFolder.add(SYMUI, 'spaceGroupNumber', SPACE_GROUP_OPTIONS).name('空间群')
+    .onChange(() => applySymSelection('space'));
+  U.symSpaceCtrl.domElement.title = '230 个 ITA 空间群。选定后自动推出晶系与点群；\n'
+    + '这是分类覆盖，不会重新计算对称操作或 Wyckoff 位置。';
+
+  U.symLockCtrl = U.cellFolder.add(SYMUI, 'locked').name('🔒 锁定对称性')
+    .onChange(v => {
+      if (SYMUI.syncing) return;
+      setSymmetryLock(v);
+      refreshCrystalUI();
+    });
+  U.symLockCtrl.domElement.title = '锁定后：① 重新判定不会覆盖手动晶系/点群/空间群；\n'
+    + '② 晶胞参数与格矢编辑会按选定晶系自动投影并提示。解锁后手动分类仍保留。';
+
+  U.symResetCtrl = U.cellFolder.add({ a: () => { clearSymmetryOverride(); refreshCrystalUI(); } }, 'a')
+    .name('↺ 恢复判定结果');
+  U.symResetCtrl.domElement.title = '清除手动覆盖和锁定，回到文件声明 / moyo 判定结果。';
+
+  U.crystalDetermineCtrl = U.cellFolder.add({ a: async () => {
+    await determineSymmetry({ symprec: CT.symprec });
+  } }, 'a').name('⚙ 判定空间群');
+  U.crystalDetermineCtrl.domElement.title = '用 moyo-wasm 从晶胞 + 原子坐标判定空间群，再查表给出晶系/格系/Bravais。\n'
+    + '不修改晶胞与原子坐标；判定结果按分子各自保存。';
+
+  U.crystalSymprecPresetCtrl = U.cellFolder.add(CT, 'symprecPreset', Object.keys(SYMPREC_PRESETS)).name('精度档')
+    .onChange(v => {
+      const x = SYMPREC_PRESETS[v];
+      if (x) { CT.symprec = x; U.crystalSymprecCtrl.updateDisplay(); }
+    });
+  U.crystalSymprecCtrl = U.cellFolder.add(CT, 'symprec', 0.001, 0.5, 0.001).name('symprec (Å)')
+    .onChange(() => {
+      CT.symprecPreset = '自定义';
+      U.crystalSymprecPresetCtrl.updateDisplay();
+    });
+  U.crystalSymprecCtrl.domElement.title = 'moyo/spglib 的原子映射距离容差（Å）。严格 0.01 / 标准 0.05 / 宽松 0.1。\n'
+    + '这是搜索的起点/上限，不是最终值：moyo 在迭代中可能调整容差后重试。\n'
+    + '精修结构用严格，DFT 弛豫后的结构常用 0.05–0.1。';
+
+  U.cellOrientCtrl = U.cellFolder.add({ a: () => orientCurrentCellToStandard() }, 'a').name('⤾ 摆正到标准取向');
+  U.cellOrientCtrl.domElement.title = '把晶胞转到晶体学规范取向（a 沿 +x、b 在 xy 平面、c 的 z>0）。\n'
+    + '只改朝向，不改 a/b/c/角度；按分数坐标不变同步重投影全部帧的原子坐标。';
+  U.cellFolder.close();
+
+  // ---- 多帧（轨迹）：**帧序数从 0 起**，按子窗口存 → 分屏时各窗可停在不同帧 ----
+  // 只在文件确实是多帧时出现（单帧文件显示这一组没有意义）。
+  // 滑块范围随文件帧数重设（0..N-1），显示成「帧 i / N-1」—— 用户一眼看到 0 起与总数。
+  U.frameFolder = U.molFolder.addFolder('多帧 Frames');
+  U.frameIdxCtrl = U.frameFolder.add(state, 'frameIndex', 0, 0, 1).name('帧')
+    // fromSlider=true 表示值来自滑块/输入框的正式提交：必须 force，否则 gotoFrame 会因
+    // 「值已等于 state.frameIndex」提前返回，只动滑块不重建分子（用户报的 bug）。
+    .onChange(v => gotoFrame(v, { fromSlider: true, force: true }));
+  U.frameIdxCtrl.domElement.title = '帧序数**从 0 开始记**（与 VMD / Python 索引一致）。\n'
+    + '换帧只换原子坐标：晶胞与体数据不动 → 不重建等值面，也不重新取景（视角不会跳）。\n'
+    + '拖动滑块立即生效；在右边数字框里输入时**不会生效**，按回车才跳帧，Esc / 移开焦点撤销。';
+  installDeferredFrameInput(U.frameIdxCtrl);
+  // 播放按钮仍是 lil-gui controller（回归脚本按它的 button 点击），但被搬进下面的紧凑行里
+  U.framePlayCtrl = U.frameFolder.add({ a: () => togglePlay() }, 'a').name('▶ 播放');
+  U.framePlayCtrl.domElement.title = '播放 / 停止。方向由 ⇄ 倒放决定，到边界是绕回还是停止由 ⟳ 决定。';
+  U.frameTransport = addFrameTransportRow(U.frameFolder, U.framePlayCtrl, {
+    first: () => gotoFrame(0),
+    prev: () => gotoFrame(state.frameIndex - 1),
+    next: () => gotoFrame(state.frameIndex + 1),
+    last: () => gotoFrame(frameCount(store.cubes[state.molCube]) - 1),
+    reverse: () => { state.frameReverse = !state.frameReverse; syncFrameTransport(); },
+    loop: () => { state.frameLoop = !state.frameLoop; syncFrameTransport(); },
+  });
+  syncFrameTransport();                       // 初始图标与开关状态对齐（→/∞）
+  U.frameFolder.add(state, 'frameFps', 1, 60, 1).name('播放速度(帧/秒)')
+    .onChange(() => { if (U.frameTimer) { stopPlay(); togglePlay(); } });   // 改速度 → 立刻按新速度重开
+  U.frameFolder.close();
 
   // ---------------------------------------------------------------- 等值面
   U.isoRoot = gui.addFolder('等值面 Isosurfaces');
   U.isoRoot.add({ a: () => addIso() }, 'a').name('＋ 添加等值面');
-  U.isoRoot.add({ a: () => addMODual() }, 'a').name('＋ MO 双相位(+/-)');
-  U.isoRoot.add({ a: () => addESP() }, 'a').name('＋ ESP 表面(ρ=0.001)');
 
   // ---------------------------------------------------------------- 视图
   const fv = gui.addFolder('视图 View');
@@ -136,6 +428,54 @@ export function buildGUI() {
   U.envFolder.add(state, 'proj', PROJ_MODES).name('投影方式').onChange(setProjection);
   addFineTuneInline(U.envFolder.add(state, 'fov', 10, 90, 1).name('视场角 FOV°').onChange(() => { updateFrustum(); frameCamera(); }), 1);
 
+  // ---------------------------------------------------------------- 倒空间 / 布里渊区 / k-path（v1.13.0）
+  // ⚠ 倒空间 (2π/Å) 与实空间 (Å) 量纲不同：场景里画的 BZ 是**示意缩放**，
+  //   只有形状/夹角/线段比例准确；真实 k 值看导出文件。这个限制写在面板标题与各控件 tooltip 里。
+  const fbz = U.periodicSymFolder.addFolder('倒空间 Brillouin / k-path');
+  U.bzFolder = fbz;
+  fbz.domElement.title = '第一布里渊区 = 倒格子的 Wigner–Seitz 原胞；k-path 按 Setyawan 2010 标准约定规划。\n'
+    + '⚠ 图中 BZ 已按晶胞尺寸做示意缩放并摆到分子旁边，绝对尺寸只是排版（量纲不同）；实际 k 值以导出文件为准。';
+  const rebBZ = () => hooks.refreshBZUI();
+  const showCtrl = fbz.add(state, 'showBZ').name('显示第一布里渊区').onChange(v => {
+    rebBZ();
+    if (v) status('已显示第一布里渊区（示意缩放，摆在晶胞旁边）；若当前视野看不到，请点「⤢ 重新取景」把两者一起纳入画面。');
+  });
+  showCtrl.domElement.title = '只增删显示对象，**不会自动重新取景**（避免视角跳一下）。\n'
+    + 'BZ 与 k-path 基于原胞倒格矢；常规胞（F/I 心）会自动转成原胞。';
+  const latticeCtrl = fbz.add(state, 'kLattice', LATTICE_OPTIONS).name('格型 / 路径约定').onChange(rebBZ);
+  latticeCtrl.domElement.title = '自动：按 7 晶系几何判定 + 文件空间群符号里的格心字母（P/I/F/C/R）选 6 种标准格之一；\n'
+    + '判不出来的（tI / oI / oF / oC / mP / mC / hR / aP）回落「几何推荐」，并明确提示用 SeeK-path 生成标准路径。\n'
+    + '也可手动指定，覆盖自动判定（例如文件没写格心但其实是 fcc）。';
+  fbz.add(state, 'bzShowPath').name('显示 k-path').onChange(rebBZ);
+  fbz.add(state, 'bzLabels').name('高对称点标签').onChange(rebBZ);
+  fbz.add(state, 'bzScale', 0.2, 3.0, 0.05).name('示意缩放').onChange(rebBZ).listen();
+  fbz.add(state, 'bzOffset', 0, 4.0, 0.05).name('并排偏移(×晶胞)').onChange(rebBZ).listen();
+  fbz.add(state, 'bzOpacity', 0.02, 0.80, 0.01).name('面不透明度').onChange(rebBZ).listen();
+  fbz.addColor(state, 'bzColor').name('面 / 棱颜色').onChange(rebBZ);
+  fbz.addColor(state, 'bzPathColor').name('k-path 颜色').onChange(rebBZ);
+  fbz.add(state, 'kPoints', 2, 100, 1).name('每段取样点数').listen()
+    .domElement.title = '只影响导出的 VASP KPOINTS：Line-mode 里每条线段的插值点数。';
+
+  U.bzInfoCtrl = fbz.add(BZ, 'info').name('布里渊区').disable().listen();
+  U.bzPathCtrl = fbz.add(BZ, 'path').name('k-path').disable().listen();
+  U.bzWarnCtrl = fbz.add(BZ, 'warn').name('提示').disable().listen();
+
+  fbz.add({ a: () => frameCamera() }, 'a').name('⤢ 重新取景(含布里渊区)')
+    .domElement.title = 'frameCamera() 会把场景里所有可见对象（含并排摆放的 BZ）一起纳入包围球重新取景。';
+  fbz.add({ a: () => exportKPath('vasp') }, 'a').name('⬇ 导出 VASP KPOINTS')
+    .domElement.title = 'Line-mode / reciprocal。分数坐标已反算回**当前晶胞**（POSCAR 那个胞）的倒格矢基，可直接配套使用。';
+  fbz.add({ a: () => exportKPath('txt') }, 'a').name('⬇ 导出 k 点清单')
+    .domElement.title = '可读清单：两套分数坐标（原胞 / 当前晶胞）、倒空间笛卡尔坐标、路径与全部提示。';
+  fbz.add({ a: () => exportKPath('json') }, 'a').name('⬇ 导出 JSON(含BZ网格)')
+    .domElement.title = '机器可读：倒格矢、BZ 顶点/面/棱、全部高分点与线段，便于后续接 SeeK-path 或绘图脚本。';
+  fbz.add({ a: () => {
+    const t = BZ.path;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(t).then(() => status(`已复制路径：${t}`), () => status(`路径：${t}`));
+    } else status(`路径：${t}`);
+  } }, 'a').name('⧉ 复制路径字符串');
+  fbz.close();
+
   // ---------------------------------------------------------------- 出图
   const fe = gui.addFolder('出图 Export');
   fe.add(state, 'res', [800, 1200, 1600, 2000, 3000, 4000]).name('分辨率');
@@ -159,8 +499,447 @@ export function buildGUI() {
   buildFeaturePanels(gui);
 
   U.molFolder.open(); U.isoRoot.open(); fe.open(); U.envFolder.open();
+  applyPanelLayout();          // 最终重排：晶胞与盒子 / 对称性 两个分区
   refreshEnvUI();
   return gui;
+}
+
+// ---------------------------------------------------------------- 面板布局（最终重排）
+/**
+ * 把构建阶段分散创建的控件按用户约定的分区/顺序归位。
+ * 只搬 DOM，不改任何回调与状态；控件仍然挂在原来的 controller 列表里。
+ */
+function applyPanelLayout() {
+  if (!U.periodicSymFolder || !U.cellFolder || !U.symFolder) return;
+  const cellKids = U.cellFolder.$children;
+  const intoCell = (el) => { if (el) cellKids.appendChild(el); };   // appendChild 会把已在本容器的元素搬到末尾，正好用来排序
+
+  // 「晶胞与盒子」：启用周期性 → 晶格参数/基矢 → 周期性镜像 → 折叠方式 → 盒子三件套
+  intoCell(U.cellEnableCtrl && U.cellEnableCtrl.domElement);
+  intoCell(U.cellModeCtrl && U.cellModeCtrl.domElement);
+  for (const ctrl of U.cellParamCtrls) intoCell(ctrl && ctrl.domElement);
+  intoCell(U.cellMatBox);
+  for (const ctrl of U.cellVecCtrls) intoCell(ctrl && ctrl.domElement);
+  intoCell(U.cellRestoreCtrl && U.cellRestoreCtrl.domElement);
+  for (const el of U.periodicRows) intoCell(el);
+  for (const ctrl of U.cellCtrls) intoCell(ctrl && ctrl.domElement);
+
+  // 「对称性」：VESTA 式只读信息 + 判定按钮/容差 + 摆正；倒空间不再挂在这里。
+  const symKids = U.symFolder.$children;
+  const intoSym = (el) => { if (el && el.parentNode !== symKids) symKids.appendChild(el); };
+  for (const el of [U.symInfoBox,
+    U.symSystemCtrl && U.symSystemCtrl.domElement,
+    U.symPointCtrl && U.symPointCtrl.domElement,
+    U.symSpaceCtrl && U.symSpaceCtrl.domElement,
+    U.symLockCtrl && U.symLockCtrl.domElement,
+    U.symResetCtrl && U.symResetCtrl.domElement,
+    U.crystalDetermineCtrl && U.crystalDetermineCtrl.domElement,
+    U.crystalSymprecPresetCtrl && U.crystalSymprecPresetCtrl.domElement,
+    U.crystalSymprecCtrl && U.crystalSymprecCtrl.domElement,
+    U.cellOrientCtrl && U.cellOrientCtrl.domElement]) intoSym(el);
+
+  // 三个子面板按「晶胞与盒子 → 对称性 → 倒空间」的顺序收进总面板。
+  const rootKids = U.periodicSymFolder.$children;
+  for (const f of [U.cellFolder, U.symFolder, U.bzFolder]) {
+    if (f && f.domElement && f.domElement.parentNode !== rootKids) rootKids.appendChild(f.domElement);
+  }
+  U.periodicSymFolder.title('周期性与对称性 Periodicity & Symmetry');
+  U.periodicSymFolder.open();
+  U.cellFolder.title('晶胞与盒子 Cell & Box');
+  U.cellFolder.open();
+  U.symFolder.title('对称性 Symmetry');
+  U.symFolder.open();
+  if (U.bzFolder) U.bzFolder.title('倒空间 Brillouin / k-path');
+  refreshCellUI();   // 搬完 DOM 再按当前 cellMode 收起另一种输入形式，避免两种形式同时露出来
+}
+
+// ---------------------------------------------------------------- 晶胞参数（v1.11.0）
+/** 原子坐标的轴对齐包围盒（手动新建晶胞时用来给一个能罩住分子的初始盒子） */
+function atomBox(atoms) {
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const a of (atoms || [])) {
+    for (let k = 0; k < 3; k++) {
+      const v = a.xyz[k];
+      if (!isFinite(v)) continue;
+      if (v < lo[k]) lo[k] = v;
+      if (v > hi[k]) hi[k] = v;
+    }
+  }
+  if (!isFinite(lo[0])) return null;
+  return { lo, size: [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]] };
+}
+
+/**
+ * 把面板当前这一侧的输入写回 cube（另一侧由 setCubeCell → hooks.refreshCellUI 自动回填）。
+ * @param {'params'|'vectors'} mode 用户正在操作的是哪一种形式
+ */
+function applyCellEdit(mode) {
+  const c = store.cubes[state.molCube];
+  if (!c) return;
+  if (!CE.enabled) { refreshCellUI(); return; }
+  let C = null;
+  if (mode === 'vectors') {
+    C = CELL_VEC_KEYS.map(ks => ks.map(k => Number(CE[k]) || 0));
+  } else {
+    // 保持当前取向：否则动一下 c 的长度，斜着的晶胞会整个转回"规范取向"，与不动的原子错位
+    const cur = (c.hasCell !== false) ? cellVectors(c) : null;
+    C = vectorsFromParamsKeep(cur, CE.a, CE.b, CE.c, CE.alpha, CE.beta, CE.gamma);
+  }
+  if (!C) { status('⚠ 这组晶胞参数无解（α/β/γ 的组合不构成合法晶胞），已忽略本次输入'); refreshCellUI(); return; }
+  setCubeCell(C, c);        // 内部会重建 + hooks.refreshCellUI()
+}
+
+/**
+ * 从当前「分子来源」读晶胞 → 回填面板两种形式 → 按当前输入形式显示对应行。
+ * 切子窗口 / 换分子来源 / 载入或删除文件 / 晶胞被改动后都要跑一次。
+ */
+export function refreshCellUI() {
+  if (!U.cellFolder) return;
+  const c = store.cubes[state.molCube];
+  const has = !!c;
+  const C = (c && c.hasCell !== false) ? cellVectors(c) : null;
+  const p = C ? paramsFromVectors(C) : null;
+  const live = !!(p && cellVolume(C) > 1e-6);
+
+  CE.enabled = live;
+  CE.a = p ? p.a : 0; CE.b = p ? p.b : 0; CE.c = p ? p.c : 0;
+  CE.alpha = p ? p.alpha : 90; CE.beta = p ? p.beta : 90; CE.gamma = p ? p.gamma : 90;
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) CE[CELL_VEC_KEYS[i][j]] = C ? C[i][j] : 0;
+
+  const row = (ctrl, show) => { if (ctrl && ctrl.domElement) ctrl.domElement.style.display = show ? '' : 'none'; };
+  // ⚠ row() 收的是 **controller**（取 ctrl.domElement）；folder 的 domElement 本身就是 DOM 节点，
+  //   传进去会取到 undefined → 隐藏静默失效（v1.11.0 遗留，v1.13.0 修正）。
+  if (U.cellFolder.domElement) U.cellFolder.domElement.style.display = has ? '' : 'none';
+  row(U.cellEnableCtrl, has);
+  row(U.cellModeCtrl, has);
+  for (const ctrl of U.cellParamCtrls) row(ctrl, live && state.cellMode === 'params');
+  // 矩阵 9 个数值格的 domElement 都指向同一个 box → 这里 9 次赋的是同一个 display，值一致；
+  // 显式再写一次是为了让「整块显隐」这件事在代码里看得见（也方便以后改成按格控制）。
+  if (U.cellMatBox) U.cellMatBox.style.display = (live && state.cellMode === 'vectors') ? '' : 'none';
+  for (const ctrl of U.cellVecCtrls) row(ctrl, live && state.cellMode === 'vectors');
+  // 「恢复文件原值」只在晶胞被改过时出现（没改过就没有"原值"可退回）
+  row(U.cellRestoreCtrl, !!(c && c.cellBackup));
+
+  for (const ctrl of [U.cellEnableCtrl, U.cellModeCtrl, U.cellRestoreCtrl,
+    ...U.cellParamCtrls, ...U.cellVecCtrls]) {
+    if (ctrl) ctrl.updateDisplay();
+  }
+  hooks.refreshCrystalUI();       // 晶系判定信息 + 两个动作的可用性随之刷新
+  // 放在 refreshCellUI 末尾（而不是 refreshCrystalUI 里）：后者在无晶胞时会提前 return，
+  // 那样无晶胞文件就永远不会把「倒空间」面板收起来。
+  hooks.refreshBZUI();
+}
+
+/**
+ * 下拉框变更：把“晶系 / 点群 / 空间群”作为一个自洽三元组交给 app 层。
+ * 改上级字段时清空下级字段，避免旧的 SG 编号反过来覆盖新晶系。
+ */
+function applySymSelection(kind) {
+  if (SYMUI.syncing) return;
+  if (kind === 'system') {
+    SYMUI.pointGroup = 'auto';
+    SYMUI.spaceGroupNumber = 0;
+    if (SYMUI.system === 'auto') { clearSymmetryOverride(); SYMUI.locked = false; }
+    else setSymmetryOverride({ system: SYMUI.system, locked: SYMUI.locked });
+  } else if (kind === 'point') {
+    SYMUI.spaceGroupNumber = 0;
+    if (SYMUI.pointGroup === 'auto') {
+      if (SYMUI.system === 'auto') { clearSymmetryOverride(); SYMUI.locked = false; }
+      else setSymmetryOverride({ system: SYMUI.system, locked: SYMUI.locked });
+    } else {
+      setSymmetryOverride({ pointGroup: SYMUI.pointGroup, locked: SYMUI.locked });
+    }
+  } else if (kind === 'space') {
+    if (!SYMUI.spaceGroupNumber) {
+      if (SYMUI.system === 'auto' && SYMUI.pointGroup === 'auto') {
+        clearSymmetryOverride(); SYMUI.locked = false;
+      } else {
+        setSymmetryOverride({
+          system: SYMUI.system === 'auto' ? undefined : SYMUI.system,
+          pointGroup: SYMUI.pointGroup === 'auto' ? undefined : SYMUI.pointGroup,
+          locked: SYMUI.locked,
+        });
+      }
+    } else {
+      setSymmetryOverride({ spaceGroupNumber: SYMUI.spaceGroupNumber, locked: SYMUI.locked });
+    }
+  }
+  refreshCrystalUI();
+}
+
+/**
+ * 对称性只读状态与按钮可用性（moyo/spglib）。
+ * 手动覆盖优先；判定是显式动作；锁定既保护分类也约束晶胞编辑。
+ */
+function refreshCrystalUI() {
+  if (!U.symFolder) return;
+  const c = store.cubes[state.molCube];
+  const C = (c && c.hasCell !== false) ? cellVectors(c) : null;
+  const live = !!(C && cellVolume(C) > 1e-6);
+  const row = (ctrl, show) => { if (ctrl && ctrl.domElement) ctrl.domElement.style.display = show ? '' : 'none'; };
+  for (const ctrl of [U.crystalDetermineCtrl, U.crystalSymprecPresetCtrl, U.crystalSymprecCtrl,
+    U.symSystemCtrl, U.symPointCtrl, U.symSpaceCtrl, U.symLockCtrl, U.cellOrientCtrl]) row(ctrl, live);
+  if (U.symInfoBox) U.symInfoBox.style.display = live ? '' : 'none';
+  if (!live) {
+    if (U.symInfoBox) U.symInfoBox.innerHTML = '<div class="symEmpty">（无晶胞）</div>';
+    row(U.symResetCtrl, false);
+    return;
+  }
+
+  const sym = currentSymmetry();
+  const eff = currentEffectiveSymmetry(c);
+  const r = sym.result;
+  const manual = !!(sym.manual);
+  const sgText = (eff && eff.hm) || 'P 1';
+  const number = eff ? eff.spaceGroupNumber : null;
+  const sysKey = eff ? eff.system : 'triclinic';
+  const sys = CRYSTAL_SYSTEMS[sysKey] || { zh: sysKey || '—', en: sysKey || '—' };
+  const cent = (eff && /^[a-z]([A-Z])$/.test(eff.bravais || '') ? eff.bravais[1] : (sgText || '')[0]) || '—';
+  const centZh = { P: '简单', I: '体心', F: '面心', C: '底心', A: 'A 底心', B: 'B 底心', R: '菱方' }[cent] || '';
+  const srcText = { file: '基于文件', moyo: '基于结构判定', none: '未判定' }[sym.source] || '未判定';
+  const esc = (x) => String(x == null ? '' : x).replace(/[&<>\"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[ch]));
+  const line = (lvl, k, v) => (v === '' || v == null)
+    ? '' : `<div class="symRow lvl${lvl}"><span class="symKey">${esc(k)}</span><span class="symVal">${esc(v)}</span></div>`;
+
+  // VESTA 的信息层级：晶系 → 点阵类型 → 空间群名称/编号/设置 → 对称操作/Wyckoff。
+  // 手动覆盖时，操作/Wyckoff/格系仍是原判定的，不再冒充手动选择的结果。
+  const rows = [
+    line(1, '晶系', `${sys.zh}  ${sys.en}`),
+    line(2, '点阵类型', cent === '—' ? '—' : `${cent}${centZh ? `（${centZh}）` : ''}`),
+    line(2, '空间群', sgText || '—'),
+    line(3, '空间群编号', number == null ? '—' : number),
+    line(3, '设置编号', !manual && r && r.settingNumber ? r.settingNumber : '—'),
+    line(3, '对称操作', !manual && r ? r.operations : '—'),
+    line(3, 'Wyckoff', !manual && r && r.wyckoffs && r.wyckoffs.length ? r.wyckoffs.join(', ') : '—'),
+    line(2, '点群', eff && eff.pointGroup ? eff.pointGroup : '—'),
+    line(2, '格系 / 晶族', !manual && r ? `${r.latticeSystem || '—'} / ${r.crystalFamily || '—'}` : '—'),
+  ].join('');
+  // 来源只区分“文件声明 / 结构判定”；手动覆盖单独一行说明，symprec 不展示。
+  const notes = [`来源：${srcText}`];
+  if (sym.manual) {
+    notes.push(`手动覆盖：${sys.zh} · 点群 ${sym.manual.pointGroup} · No.${sym.manual.spaceGroupNumber} ${sym.manual.hm}`
+      + `${sym.manual.locked ? '（已锁定）' : '（未锁定）'}`);
+  }
+  if (!sym.manual && r && sym.source === 'moyo' && sym.fileSpaceGroup && sym.fileSpaceGroup.itNumber
+    && Number(sym.fileSpaceGroup.itNumber) !== r.number) {
+    notes.push(`⚠ 文件声明 No.${sym.fileSpaceGroup.itNumber} 与判定 No.${r.number} 不一致，请核对判定结果。`);
+  }
+  if (U.symInfoBox) {
+    U.symInfoBox.innerHTML = rows + notes.map(t => `<div class="symNote${t.startsWith('⚠') ? ' warn' : ''}">${esc(t)}</div>`).join('');
+  }
+  row(U.symResetCtrl, manual);
+
+  // 回填下拉框（syncing 防止 setValue 触发 onChange 递归）
+  if (U.symSystemCtrl) {
+    SYMUI.syncing = true;
+    SYMUI.system = sysKey || 'auto';
+    SYMUI.pointGroup = (eff && eff.pointGroup) || 'auto';
+    SYMUI.spaceGroupNumber = number || 0;
+    SYMUI.locked = !!(sym.manual && sym.manual.locked);
+    for (const ctrl of [U.symSystemCtrl, U.symPointCtrl, U.symSpaceCtrl, U.symLockCtrl]) ctrl.updateDisplay();
+    SYMUI.syncing = false;
+  }
+  // 只在切换分子时回填该分子上次用的 symprec；同一分子内保留用户正在输入的值。
+  if (CT.symCube !== c) { CT.symCube = c; CT.symprec = Number(sym.symprec) || 0.05; }
+  CT.symprecPreset = Object.keys(SYMPREC_PRESETS).find(k => SYMPREC_PRESETS[k] === CT.symprec) || '自定义';
+  U.crystalSymprecCtrl.updateDisplay(); U.crystalSymprecPresetCtrl.updateDisplay();
+}
+
+// ---------------------------------------------------------------- 晶胞参数（v1.11.0）
+/** 原子坐标的轴对齐包围盒（手动新建晶胞时用来给一个能罩住分子的初始盒子） */
+function refreshBZUI() {
+  if (!U.bzFolder) return null;
+  const c = store.cubes[state.molCube];
+  const plan = c ? currentKPath() : null;
+  // 同样注意：这里是 folder 的 DOM 节点，不是 controller（别用 row()，见 refreshCellUI 里的说明）
+  if (U.bzFolder.domElement) U.bzFolder.domElement.style.display = plan ? '' : 'none';
+  const upd = () => { for (const x of [U.bzInfoCtrl, U.bzPathCtrl, U.bzWarnCtrl]) if (x) x.updateDisplay(); };
+
+  if (!plan) {
+    BZ.info = '（无有效晶胞）'; BZ.path = '—'; BZ.warn = '载入带晶胞的结构后可用';
+    upd();
+    if (lastBZKey) { lastBZKey = ''; disposeBZ(); }
+    return null;
+  }
+
+  const bi = plan.bzInfo;
+  BZ.info = `${plan.latticeLabel} · ${bi.faces} 面 / ${bi.vertices} 顶点 / ${bi.edges} 棱`
+    + ` · V=${bi.volume.toFixed(3)} (2π/Å)³`;
+  BZ.path = plan.pathString.length > 46 ? plan.pathString.slice(0, 44) + '…' : plan.pathString;
+  BZ.warn = plan.warnings.length ? `⚠ ${plan.warnings.length} 条：${plan.warnings[0]}` : '标准路径 · 无提示';
+  upd();
+  U.bzInfoCtrl.domElement.title =
+    `${plan.latticeLabel}（${plan.mode === 'standard' ? 'Setyawan 2010 标准路径' : '几何推荐，非标准'}）\n`
+    + `来源：${plan.source}\n原胞：${plan.primitive.note}\n`
+    + `BZ 体积 ${bi.volume.toFixed(6)}，理论 ${bi.theoretical.toFixed(6)} (2π/Å)³，`
+    + `相对误差 ${(bi.volumeError * 100).toExponential(2)}%\n`
+    + `⚠ 图中 BZ 已按示意缩放（形状/夹角准确，绝对尺寸只是排版）；真实 k 值见导出文件。`;
+  U.bzPathCtrl.domElement.title = `完整路径（「|」为断点）：\n${plan.pathString}\n\n共 ${plan.segments.length} 条连续线段；`
+    + `分数坐标有「原胞」与「当前晶胞」两套，VASP KPOINTS 用后者。`;
+  U.bzWarnCtrl.domElement.title = plan.warnings.length
+    ? plan.warnings.map((w, i) => `${i + 1}. ${w}`).join('\n\n')
+    : '该路径符合 Setyawan 2010 标准约定，无额外提示。\n\n'
+      + '能力边界：点群/空间群需原子坐标 + 对称操作枚举，本版不做；标准路径只覆盖 cP/cF/cI/tP/oP/hP 六种格型。';
+
+  const C = (c.hasCell !== false) ? cellVectors(c) : null;
+  const key = JSON.stringify([
+    session.active && session.active.id, c.name, c.origin, C,
+    state.showBZ, state.kLattice, state.bzShowPath, state.bzLabels,
+    state.bzScale, state.bzOffset, state.bzOpacity, state.bzColor, state.bzPathColor,
+  ]);
+  if (key !== lastBZKey) { lastBZKey = key; buildBZ(plan); }
+  return plan;
+}
+
+// ---------------------------------------------------------------- 多帧（轨迹）
+/**
+ * 让「帧」控件右侧的**数字输入框**变成「输入中不生效、回车才提交」。
+ *
+ * lil-gui 的 NumberController 在 `$input` 的 `input` 事件里直接 `setValue()`：
+ * 一边打字一边滑块就跟着走，而 `gotoFrame()` 又因为「值已经等于 state.frameIndex」
+ * 提前返回、不重建分子 —— 表现就是「滑块动了、画面没跳」。
+ * 这里在**祖先节点的捕获阶段**截住 `$input` 的 input/change/keydown/wheel，
+ * 不让 lil-gui 看到；只有 Enter 才调用 `gotoFrame(..., {force:true})` 正式提交。
+ * 滑块本身（lil-gui 的 `$slider` 指针事件）不受影响，仍是拖动即生效。
+ *
+ * ⚠ 必须在 controller 建好后立刻调用；`U.frameIdxCtrl.updateDisplay()` 仍保持原样可用。
+ */
+function installDeferredFrameInput(ctrl) {
+  const inp = ctrl && ctrl.$input;
+  if (!inp || !ctrl.domElement) return;
+  inp.classList.add('frameIdxInput');
+  let pending = false;
+
+  const fromInput = e => e.target === inp;
+  const block = e => { if (fromInput(e)) e.stopPropagation(); };
+
+  ctrl.domElement.addEventListener('input', e => {
+    if (!fromInput(e)) return;                  // 滑块的 input 事件（若有）照常放行
+    e.stopPropagation();
+    pending = true;
+    inp.classList.add('dirty');
+  }, true);
+  ctrl.domElement.addEventListener('change', block, true);
+  ctrl.domElement.addEventListener('wheel', block, true);
+  ctrl.domElement.addEventListener('keydown', e => {
+    if (!fromInput(e)) return;
+    e.stopPropagation();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const v = parseFloat(inp.value);
+      pending = false;
+      inp.classList.remove('dirty');
+      inp.blur();                               // 先让 lil-gui 结束 _inputFocused，updateDisplay 才会回写输入框
+      if (!Number.isNaN(v)) gotoFrame(v, { force: true });
+      else ctrl.updateDisplay();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      pending = false;
+      inp.classList.remove('dirty');
+      inp.blur();
+      ctrl.updateDisplay();
+    }
+  }, true);
+  // 移开焦点 = 撤销（只撤销尚未提交的输入；Enter 里先清了 pending 就不会再覆盖）
+  inp.addEventListener('blur', () => {
+    if (!pending) return;
+    pending = false;
+    inp.classList.remove('dirty');
+    ctrl.updateDisplay();
+  }, true);
+}
+
+/** 同步「⇄ 倒放」「⟳ 循环」两个切换按钮的图标 / 标题 / 高亮（开 = 蓝色或琥珀色） */
+function syncFrameTransport() {
+  const b = U.frameTransport && U.frameTransport.buttons;
+  if (!b) return;
+  b.reverse.classList.toggle('active', !!state.frameReverse);
+  b.loop.classList.toggle('active', !!state.frameLoop);
+  // 图标本身也随状态变：正放 → / 倒放 ←；循环 ∞ / 单次 1×
+  // 只靠背景高亮不够直观（深色主题下不仔细看不出按钮已经切换过）。
+  b.reverse.textContent = state.frameReverse ? '←' : '→';
+  b.loop.textContent = state.frameLoop ? '∞' : '1×';
+  b.reverse.title = state.frameReverse ? '倒放中（点一次恢复正放 →）' : '正放中（点一次改为倒放 ←）';
+  b.loop.title = state.frameLoop ? '循环播放中 ∞（点一次改为单次 1×）' : '单次播放中 1×（到边界自动停止，点一次改为循环 ∞）';
+}
+
+/**
+ * 播放 / 停止：每个分子一个定时器（`U.frameTimers`）。
+ *
+ * 切「分子来源」不会停止其它分子的播放 —— 它们各自按自己的帧号 / 方向 / 速度继续走；
+ * 播放按钮的 ▶/⏸ 只反映**当前分子**的状态。
+ * 步进规则在 geom/frames.js::stepFrame，这里只负责节奏。
+ */
+function syncPlayBtn() {
+  if (U.framePlayCtrl) U.framePlayCtrl.name(U.frameTimer ? '⏸ 停止' : '▶ 播放');
+}
+
+function togglePlay(cube) {
+  const c = cube || store.cubes[state.molCube];
+  const pane = session.active;
+  if (!c || !pane) return;
+  if (U.frameTimers.get(c)) { stopPlay(c); return; }
+  const n = frameCount(c);
+  if (n <= 1) { status('当前文件只有 1 帧，没有轨迹可播放'); return; }
+  const disp = pane.molDisp.get(c);
+  const fps = Math.min(60, Math.max(1, (disp && disp.frameFps) || 8));
+  const timer = setInterval(() => {
+    const d = pane.molDisp.get(c);
+    if (!d) { stopPlay(c); return; }
+    const s = stepFrame(c, d.frameIndex, d.frameReverse ? -1 : 1, !!d.frameLoop);
+    gotoFrameForCube(c, s.index, { wrap: !!d.frameLoop });
+    if (s.done) {
+      stopPlay(c);
+      if (c === store.cubes[state.molCube]) status(`单次播放结束：停在第 ${s.index} 帧`);
+    }
+  }, 1000 / fps);
+  U.frameTimers.set(c, timer);
+  if (c === store.cubes[state.molCube]) syncPlayBtn();
+}
+
+/** 停止指定分子的播放（不传 = 当前分子）；切子窗口 / 单帧文件时也要停 */
+function stopPlay(cube) {
+  const c = cube || store.cubes[state.molCube];
+  if (!c) return;
+  const timer = U.frameTimers.get(c);
+  if (timer) clearInterval(timer);
+  U.frameTimers.delete(c);
+  if (c === store.cubes[state.molCube]) syncPlayBtn();
+}
+
+/** 停止所有定时器（清空 / 关闭窗口时用） */
+function stopAllPlay() {
+  for (const t of U.frameTimers.values()) clearInterval(t);
+  U.frameTimers.clear();
+  syncPlayBtn();
+}
+
+/**
+ * 刷新「多帧」面板：单帧文件整组隐藏；多帧文件按实际帧数重设滑块范围。
+ * 帧序数从 0 起 → 范围是 0..N-1，文案写成「帧 i / N-1」，与状态栏一致。
+ */
+export function refreshFrameUI() {
+  if (!U.frameFolder) return;
+  const c = store.cubes[state.molCube];
+  const n = frameCount(c);
+  const multi = n > 1;
+
+  U.frameFolder.domElement.style.display = multi ? '' : 'none';
+  if (!multi) { stopPlay(); return; }
+
+  const fi = clampFrame(c, state.frameIndex);
+  state.frameIndex = fi;                 // 越界（比如从 20 帧文件切到 5 帧文件）→ 夹回合法值
+  if (U.frameIdxCtrl) {
+    U.frameIdxCtrl.min(0).max(n - 1).step(1);
+    const lab = frameLabel(c, fi);
+    U.frameIdxCtrl.name(`帧 ${fi} / ${n - 1}`);
+    U.frameIdxCtrl.domElement.title = `共 ${n} 帧，**帧序数从 0 起**（0 .. ${n - 1}）。`
+      + (lab ? `\n本帧注释：${lab}` : '');
+    U.frameIdxCtrl.updateDisplay();
+  }
+  for (const ctrl of U.frameFolder.controllers) ctrl.updateDisplay();
+  syncFrameTransport();
+  syncPlayBtn();                         // ▶/⏸ 反映当前分子自己的播放状态
 }
 
 // ---------------------------------------------------------------- 单条等值面的控件
@@ -269,11 +1048,12 @@ export function refreshMolPeriodicUI() {
   const c = store.cubes[state.molCube];
   const hasCell = !!c && c.hasCell !== false;
   if (U.molPeriodicFolder) {
-    const el = U.molPeriodicFolder.domElement;     // lil-gui 文件夹的根 DOM（含标题行与内容区）
-    if (el) {
-      el.style.display = hasCell ? '' : 'none';
-      el.title = hasCell ? '按晶胞向量复制原子（含跨边界成键）' : '当前文件不含晶胞信息，无法周期性显示';
-    }
+    const el = U.molPeriodicFolder.domElement;     // 已合并为「晶胞与盒子」面板，不能整组隐藏
+    if (el) el.title = hasCell ? '周期性显示 / 折叠与晶胞参数（当前文件有晶胞）' : '当前文件不含晶胞信息，可在本面板启用晶胞';
+  }
+  // 周期性显示相关行：只在有晶胞时显示；「启用晶胞」等其它行保持可见
+  for (const el of U.periodicRows) {
+    if (el && el.style) el.style.display = hasCell ? '' : 'none';
   }
   // 盒子三件套（在「视图 View」里）与文件夹同命运：无晶胞时一并隐藏（画不出盒子）
   for (const ctrl of U.cellCtrls) {
@@ -281,7 +1061,14 @@ export function refreshMolPeriodicUI() {
     if (ctrl.domElement) ctrl.domElement.style.display = hasCell ? '' : 'none';
     ctrl.updateDisplay();
   }
+  // 折叠只对带晶胞的文件有意义 → 与「周期性显示」同命运；切窗口时 .listen() 会回填本窗的值
+  for (const ctrl of [U.wrapCtrl, U.wrapResetCtrl]) {
+    if (!ctrl) continue;
+    if (ctrl.domElement) ctrl.domElement.style.display = hasCell ? '' : 'none';
+    ctrl.updateDisplay();
+  }
   if (!hasCell) disposeCellBox();     // 切到无晶胞文件 → 清掉残留盒子
+  refreshCellUI();                    // 晶胞参数面板随之回填（该文件是否自带晶胞 / 具体数值）
   return hasCell;
 }
 
@@ -307,6 +1094,12 @@ export function refreshMolCubeDropdown() {
 export function refreshMolUI() {
   if (!U.molFolder) return;
   for (const c of U.molFolder.controllers) c.updateDisplay();
+  // 「全单键」档下芳香键画法没有意义（所有键都被压成单实线）→ 灰掉，避免用户以为开关失灵
+  if (U.aromCtrl) {
+    const off = (state.bondOrderMode === 'off');
+    if (off) U.aromCtrl.disable(); else U.aromCtrl.enable();
+    U.aromCtrl.updateDisplay();
+  }
 }
 
 /** 某条等值面的 lo/hi 输入框显示值刷新 */
@@ -354,6 +1147,10 @@ export function refreshExportUI() {
 hooks.refreshMolCubeDropdown = refreshMolCubeDropdown;
 hooks.refreshMolUI = refreshMolUI;
 hooks.refreshMolPeriodicUI = refreshMolPeriodicUI;
+hooks.refreshCellUI = refreshCellUI;
+hooks.refreshCrystalUI = refreshCrystalUI;
+hooks.refreshBZUI = refreshBZUI;
+hooks.refreshFrameUI = refreshFrameUI;
 hooks.refreshEnvUI = refreshEnvUI;
 hooks.refreshExportUI = refreshExportUI;
 hooks.refreshIsoCtrlUI = refreshIsoCtrlUI;
@@ -362,3 +1159,4 @@ hooks.destroyIsoGUI = destroyIsoGUI;
 hooks.makeIsoFolder = makeIsoFolder;
 hooks.refreshRangeUI = refreshRangeUI;
 hooks.rebuildFeaturePanels = () => buildFeaturePanels(U.gui, { rebuild: true });
+hooks.stopFramePlay = stopPlay;
