@@ -35,6 +35,7 @@ import { LATTICE_OPTIONS } from '../geom/kpath.js';
 import { SPACE_GROUPS, POINT_GROUPS, SYSTEM_ORDER } from '../geom/space_groups.js';
 import { WRAP_MODES } from '../geom/wrap.js';
 import { exportPNG } from '../app/export_png.js';
+import { exportAnimationWebM, exportAnimationGIF, exportAnimationFrames } from '../app/animation_export.js';
 import { frameCamera, setProjection, setViewPreset, updateFrustum } from '../view/camera.js';
 import { buildBZ, disposeBZ } from '../view/reciprocal_view.js';
 import { applyBackground, applyLights, applyEnvIntensity, fitUV } from '../view/environment.js';
@@ -62,6 +63,7 @@ export const U = {
   symInfoBox: null,
   crystalDetermineCtrl: null, crystalSymprecPresetCtrl: null, crystalSymprecCtrl: null,
   symSystemCtrl: null, symPointCtrl: null, symSpaceCtrl: null, symLockCtrl: null, symResetCtrl: null,
+  animFolder: null,
   // 「多帧」面板（v1.11.0）
   frameFolder: null, frameIdxCtrl: null, framePlayCtrl: null,
   frameTimers: new Map(),  // Map<cube, timer>：每个分子各自的播放定时器
@@ -494,6 +496,22 @@ export function buildGUI() {
   qCtrl.domElement.title = '仅 JPEG 有效（0.1–1.0，越大越清晰、文件越大）';
   U.exportFmtCtrl = fmtCtrl; U.exportQualityCtrl = qCtrl;
   fe.add({ go: () => exportPNG() }, 'go').name('▶ 渲染导出');
+
+  // 多帧动画：WebM 原生录制 / 内置 GIF 编码 / PNG 帧序列 ZIP（喂 ffmpeg）
+  const fa = fe.addFolder('多帧动画 Animation');
+  U.animFolder = fa;
+  const afps = fa.add(state, 'animFps', 1, 60, 1).name('GIF/序列 fps');
+  afps.domElement.title = 'GIF 与 PNG 帧序列的播放帧率；WebM 用下面的独立帧率。';
+  const wf = fa.add(state, 'animWebmFps', 1, 60, 1).name('WebM fps');
+  wf.domElement.title = 'MediaRecorder 录制帧率；24 fps 适合大多数轨迹预览。';
+  const ar = fa.add(state, 'animRes', [320, 480, 640, 800, 1200]).name('动画尺寸');
+  ar.domElement.title = 'GIF 边长与 PNG 帧序列边长（正方形）；WebM 用当前窗口分辨率。';
+  const st = fa.add(state, 'animStride', 1, 20, 1).name('抽帧步长');
+  st.domElement.title = '1 = 每帧都导出；帧数很多时可设 2/3 抽样，最多导出 600 帧。';
+  fa.add({ go: () => exportAnimationWebM() }, 'go').name('▶ 录制 WebM');
+  fa.add({ go: () => exportAnimationGIF() }, 'go').name('▶ 导出 GIF（循环）');
+  fa.add({ go: () => exportAnimationFrames() }, 'go').name('▶ 导出 PNG 帧序列 ZIP');
+  fa.domElement.title = '多帧动画导出：WebM 浏览器原生；GIF 256 色；PNG 序列可交给 ffmpeg 合成 MP4。';
 
   // ---------------------------------------------------------------- 扩展功能（features/ 注册的面板）
   buildFeaturePanels(gui);

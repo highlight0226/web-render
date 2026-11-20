@@ -41,6 +41,11 @@ export const state = {
   exportMode: 'active',
   exportFmt: 'png',      // png | jpeg | bmp | tif
   exportQuality: 0.92,  // jpeg 质量（0..1）
+  // 多帧动画导出（WebM / GIF / PNG 帧序列）
+  animFps: 12,           // GIF / PNG 序列的采样帧率
+  animWebmFps: 24,       // WebM 录制帧率
+  animRes: 480,          // GIF 边长 / PNG 帧序列边长（正方形）
+  animStride: 1,         // 抽帧步长（1 = 每帧都导出）
 
   // ---- 环境：背景（纯色 / 渐变 / 图片）、灯光、投影 ----
   bgMode: 'solid', bg2: '#dfe6f2', bgDir: 'v', bgFit: 'cover', bgImage: '',

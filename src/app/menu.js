@@ -13,6 +13,7 @@ import { frameCamera, setViewPreset, setProjection } from '../view/camera.js';
 import { applyBackground } from '../view/environment.js';
 import { addIso, removeIso, rebuildIso, refreshIsoMat } from '../view/isosurface.js';
 import { exportPNG } from './export_png.js';
+import { exportAnimationWebM, exportAnimationGIF, exportAnimationFrames } from './animation_export.js';
 import { clearAll, openCurrentInNewPane, closePane } from './actions.js';
 import { setShowMol } from './actions.js';
 import { setSplit } from '../view/panes.js';
@@ -134,6 +135,9 @@ export function showMenu(ev) {
   // ---- 导出 ----
   head('导出');
   add('▶ Render PNG', () => exportPNG());
+  add('▶ 录制 WebM（多帧）', () => exportAnimationWebM());
+  add('▶ 导出 GIF（多帧）', () => exportAnimationGIF());
+  add('▶ 导出 PNG 帧序列 ZIP（多帧）', () => exportAnimationFrames());
   // 导出结构：由 io/writers.js 注册表驱动，新增格式会自动出现在这里
   const ctx = structureContext();
   const ws = ctx ? listWriters(ctx) : [];

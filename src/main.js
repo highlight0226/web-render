@@ -24,6 +24,7 @@ import { loadFiles, clearAll, adoptCubes, importFiles, importAsFrames, closePane
   setSymmetryOverride, setSymmetryLock, clearSymmetryOverride,
   orientCurrentCellToStandard, currentKPath, exportKPath } from './app/actions.js';
 import { exportPNG } from './app/export_png.js';
+import { exportAnimationWebM, exportAnimationGIF, exportAnimationFrames, animationFrames } from './app/animation_export.js';
 import { bindKeys, bindUI, bindGizmoNav } from './app/bindings.js';
 import { showMenu } from './app/menu.js';
 import { S, initScene, startAnimation } from './view/scene.js';
@@ -222,6 +223,9 @@ window.__viewer = {
   // 多帧 / 轨迹（v1.11.0）：帧序数从 0 起，按子窗口存（分屏可停在不同帧）
   frames: { count: frameCount, atoms: frameAtoms, label: frameLabel, clamp: clampFrame,
     has: hasFrames, goto: gotoFrame, gotoCube: gotoFrameForCube, current: currentFrameCount, step: stepFrame, append: appendFrames },
+  // 多帧动画导出（v1.16.0）：WebM / GIF / PNG 帧序列 ZIP
+  animation: { frames: animationFrames, webm: exportAnimationWebM,
+    gif: exportAnimationGIF, framesZip: exportAnimationFrames },
   // 子窗口（同一页面内的多视口；不是浏览器窗口）
   panes: {
     list: () => session.panes, active: () => session.active,

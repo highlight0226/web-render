@@ -7,8 +7,9 @@
 
 ![技术栈](https://img.shields.io/badge/three.js-0.169-blue) ![WebGL2](https://img.shields.io/badge/WebGL2-required-green) ![no build](https://img.shields.io/badge/build-none-lightgrey) ![离线](https://img.shields.io/badge/offline-ready-brightgreen)
 
-> **当前版本 `v1.15.0`（2026-11-19）** —— 新增：VESTA 式对称性分级显示、晶系/点群/空间群手动覆盖与锁定、
-> 「周期性与对称性」三面板重组、GROMACS `.gro` 坐标与 `.top/.itp` 拓扑键、右键菜单/手势抑制。
+> **当前版本 `v1.16.0`（2026-11-19）** —— 新增：多帧动画导出（WebM / GIF / PNG 帧序列 ZIP）；
+> 前版：VESTA 式对称性分级显示、晶系/点群/空间群手动覆盖与锁定、「周期性与对称性」三面板重组、
+> GROMACS `.gro` 坐标与 `.top/.itp` 拓扑键、右键菜单/手势抑制。
 > 前几版：周期性三模式折叠、大体系实例化渲染、第一布里渊区与 k-path、MS `.xsd`/`.xtd` 读取、
 > 晶胞参数两形式联动、键型多样化、多帧轨迹。
 > `.trj` 私有轨迹**已决定不做**；版本常量在 `src/app/version.js`（唯一来源），运行时可用 `__viewer.version` 查询。
@@ -84,6 +85,9 @@ cube 的负格点数表示 Å、PDB 的 altLoc 过滤…… 逐条写在 `src/io
     （联动只走这个显式开关，不再绑定快捷键，避免与未来功能按键冲突。）
   - 分屏后每块都按自己的宽高比**等比取景**（窄格子会自动缩小视锥），画面不会被拉伸
 - **出图**：单窗口模式只出当前子窗口；分屏模式可三选一 —— 当前子窗口 / 逐个子窗口渲染导出 / 拼成一张图（见下方「出什么」）
+- **多帧动画导出**：`出图 Export → 多帧动画` 可录 WebM（浏览器原生）、导循环 GIF（内置 256 色编码）、
+  或把逐帧 PNG 打成 ZIP 交给 ffmpeg。支持帧率、尺寸（GIF/PNG）与抽帧步长（上限 600 帧）。
+  MP4 推荐从 ZIP 合成：`ffmpeg -framerate 12 -i frame_%04d.png -c:v libx264 -pix_fmt yuv420p anim.mp4`。
 - 元素表：**118 种元素**（H–Og），每种带符号/序数/相对原子质量/范德华半径/共价半径/价电子数与构型/电负性/族周期区/分类
 - 原子配色：两套可选 —— **VMD Name**（碳=青，默认，历史出图不变）与 **CPK / Jmol**（碳=灰，与 PyMOL/Chimera 一致）
 - 成键：默认 `0.35 Å < d < 1.15 × (共价半径和)` 且排除碱/碱土金属（Na⁺…O 不画成棍）；面板可调「成键比例」
@@ -157,7 +161,7 @@ cube 的负格点数表示 Å、PDB 的 altLoc 过滤…… 逐条写在 `src/io
     「几何推荐」（Γ→各 BZ 面心）并明确提示用 SeeK-path / AFLOW 生成文献可比路径。
   - 文件没写格心时按 P 格处理，面板会提醒；fcc/bcc 常规胞会自动转成原胞，导出的 VASP KPOINTS
     又把分数坐标反算回当前（POSCAR）晶胞的倒格矢基。
-- 等值面：一条面 = 来源 cube + 等值面值 + 着色方式 + 材质 + 周期镜像。MO 双相位、ESP（按密度面 + ESP 数据着色）都是一键预设
+- 等值面：一条面 = 来源 cube + 等值面值 + 着色方式 + 材质 + 周期镜像。载入文件**不会自动建面**；在「等值面」面板用 `＋ 添加等值面` 自己建立并设定来源、值与着色
 - 数据着色：色标（BWR / RWB / 冷暖 / 彩虹 / 灰阶 / 蓝红）、值域可自动取 p25–p75 或手调
 - 视图：正交/透视双相机、四个视角预设、留白可调、背景纯色/渐变/图片
   - **Z 轴朝上**（晶体学惯例，c 轴向上）：默认视角下 Z 向上、Y 向右、X 朝屏幕外，与 VESTA / OVITO / Blender 一致
@@ -209,7 +213,7 @@ web-render/
 │  │  ├─ bus.js            事件总线（数据变化 → 界面刷新）
 │  │  ├─ hooks.js          UI 刷新钩子（app → ui 的单向通知，避免循环依赖）
 │  │  ├─ status.js         状态栏 / 错误层 / 等候遮罩
-│  │  ├─ actions.js        载入、智能建面、删除、清空、批量重建
+│  │  ├─ actions.js        载入、结构/场景重建、删除、清空、批量重建
 │  │  ├─ export_png.js     PNG 出图（含透明背景）
 │  │  ├─ menu.js           右键菜单
 │  │  ├─ bindings.js       文件输入 / 拖放 / 快捷键
@@ -260,14 +264,15 @@ web-render/
 │  ├─ compute/             ★ 计算输入生成 / 输出解析注册表（含 Gaussian 参考实现）
 │  └─ chat/index.js        ★ 对话适配层 + 场景摘要
 ├─ tools/
-│  ├─ regress.mjs          端到端冒烟回归（无头 Edge + CDP，49 项）
+│  ├─ regress.mjs          端到端冒烟回归（无头 Edge + CDP，50 项）
 │  ├─ regress_features.mjs 晶胞参数 / 键型 / 键级来源 / 芳香环 / 多帧 / 导入方式定向回归（102 项，含 32 项新增，夹具自合成）
 │  ├─ regress_ms_crystal.mjs  MS 格式 + moyo 对称性判定回归（51 项）
 │  ├─ regress_bz_kpath.mjs 布里渊区 / k-path 定向回归（45 项）
 │  ├─ regress_wrap_perf.mjs ★ 真实 System_27.xtd 折叠 / 性能回归（33 项，--shots 出三张对照图）
+│  ├─ regress_animation.mjs 多帧动画导出回归（WebM / GIF / PNG 序列，6 项）
 │  ├─ make_bond_fixtures.mjs ★ 生成 atest 键级/芳香环验证文件集
 │  ├─ geom_fixtures.mjs    ★ 上述夹具的理想化几何（与 selftest 共用同一份）
-│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，670 项）
+│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，673 项）
 │  ├─ tif_test.mjs         TIFF 产物校验（tiffinfo + 像素回读）
 │  ├─ gui_layout_test.html 微调按钮布局回归
 │  └─ periodic_test.html   周期镜像行控件回归
@@ -288,14 +293,14 @@ web-render/
 **单元自检（纯 Node，不需要浏览器，几秒钟）**
 
 ```bash
-node tools/selftest.mjs      # 670 项：元素表 / 成键 / 键级来源 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
+node tools/selftest.mjs      # 673 项：元素表 / 成键 / 键级来源 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
 node tools/tif_test.mjs      # TIFF 产物校验（tiffinfo 解析 + 像素回读）
 ```
 
-无头回归共 **280 项**：`regress.mjs` 49 + `regress_features.mjs` 102 +
-`regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 45 + `regress_wrap_perf.mjs` 33
+无头回归共 **287 项**：`regress.mjs` 50 + `regress_features.mjs` 102 +
+`regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 45 + `regress_wrap_perf.mjs` 33 + `regress_animation.mjs` 6
 （都连同一个 CDP 端口，顺次运行；大部分夹具由脚本现场合成，`regress_wrap_perf.mjs` 需要 `atest/System_27.xtd`）。
-加上 `selftest.mjs` 的 670 项，全套共 **950 项**，全部通过。
+加上 `selftest.mjs` 的 673 项，全套共 **960 项**，全部通过。
 ⚠ 跑无头回归前确认静态服务器存活、脚本会 `Page.bringToFront`：服务器挂掉 / 后台标签 rAF 被节流
 都会把「载入」测成几十秒的假慢。
 
@@ -320,7 +325,7 @@ node tools/regress_wrap_perf.mjs --shots   # 真实 6.3 MB xtd：折叠三模式
 
 **调试钩子**（控制台可用，无副作用）
 ```js
-__viewer.version               // "v1.15.0"（唯一来源：src/app/version.js）
+__viewer.version               // "v1.16.0"（唯一来源：src/app/version.js）
 __viewer.appInfo               // { name, version, versionString, line, tagline, releaseDate, isRelease }
 __viewer.state                 // 全部可调参数（含 atomWrap / atomLod）
 __viewer.store                 // cubes / isos

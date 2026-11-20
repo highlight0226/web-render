@@ -24,8 +24,7 @@ import { readGromacsTop, attachGromacsTopology } from '../io/gromacs_top.js';
 import { loadBgImage } from '../view/environment.js';
 import { buildMolecule, disposeMolecule, setMoleculeVisible } from '../view/molecule.js';
 import { disposeCellBox } from '../view/cell_box.js';
-import { newIso, rebuildIsoNow, disposeIso, refreshIsoMat, applyIsoPeriodic, isoNeedsWrap } from '../view/isosurface.js';
-import { percentile } from '../geom/iso_builder.js';
+import { rebuildIsoNow, disposeIso, refreshIsoMat, applyIsoPeriodic, isoNeedsWrap } from '../view/isosurface.js';
 import { cellVectors, cellVolume, axesFromCell, paramsFromVectors } from '../geom/cell.js';
 import { classifyCell, snapCellToSystem, standardVectors, reprojectAtoms, orientationDelta,
   declaredSystemKey, systemFromITNumber, CRYSTAL_SYSTEMS } from '../geom/crystal.js';
@@ -51,8 +50,7 @@ import { createPane, setActive, dropPane, renamePane, paneIsEmpty, EMPTY_NAME } 
  *   · `newPane=false`（「导入分子」、`?load=`、「＋ 载入新格点数据」传这个）→ 强制并入当前子窗口。
  *
  * @param {FileList|File[]} fileList
- * @param {{auto?:boolean, reframe?:boolean, newPane?:boolean}} [opts]
- *   auto=true（默认）按文件名智能建立等值面；false 只加入候选。
+ * @param {{reframe?:boolean, newPane?:boolean}} [opts]
  *   reframe=true（默认）重建后重新取景；false 保留当前视角（如仅补一个着色 cube）。
  *   newPane=false 强制并入当前子窗口（合并语义）；不传则按上面的「载入」语义（每文件新窗口）。
  */
@@ -146,7 +144,7 @@ export async function importAsFrames(fileList, opts = {}) {
     if (!store.cubes.length || !store.cubes[state.molCube]) {
       // 空窗口没有可承接帧的「当前结构」→ 第一个文件先正常载入当第 0 帧
       if (!session.active) createPane({ name: added[0].name });
-      await adoptCubes([added[0]], { auto: opts.auto, reframe: opts.reframe });
+      await adoptCubes([added[0]], { reframe: opts.reframe });
       status(`当前还没有结构，已先把「${added[0].name}」载入为基础结构；其余文件才作为新帧追加。`);
       pending = added.slice(1);
     }
@@ -284,10 +282,9 @@ function attachTopologies(cubes, topos) {
 /**
  * 把解析好的 cube 记录**收进当前子窗口**：入 store → 选分子来源 → 建等值面 → 重建 → 取景。
  * @param {object[]} cubes
- * @param {{auto?:boolean, reframe?:boolean}} [opts]
+ * @param {{reframe?:boolean}} [opts]
  */
 export async function adoptCubes(cubes, opts = {}) {
-  const auto = opts.auto !== false;
   const reframe = opts.reframe !== false;
   const pane = session.active;
   if (!pane) return;
@@ -324,7 +321,6 @@ export async function adoptCubes(cubes, opts = {}) {
     const curCube = store.cubes[state.molCube];
     if (wasEmpty && curCube && curCube.hasCell !== false) state.showCell = true;
 
-    if (auto) autoSetup(added);
     await rebuildAll(reframe);
     // 解析提示必须**放在 rebuildAll 之后**再打一遍：buildMolecule 会把状态栏刷成
     // 「分子：… 170 原子，185 键」，先打的警告会被整条覆盖，用户等于看不到。
@@ -339,59 +335,6 @@ export async function adoptCubes(cubes, opts = {}) {
     hooks.refreshTabs();
   } finally {
     hideBusy();
-  }
-}
-
-/**
- * 按文件名智能建立等值面（只作用于**当前子窗口**的数据）：
- *   HOMO/LUMO               → 双相位
- *   *_density(+_totesp)     → ESP 表面（有配对 totesp 就按数据着色）
- *   CHGCAR / LOCPOT         → 经验等密度面
- *   其它                    → |max|×5%
- */
-export function autoSetup(added) {
-  const stem = (name) => name.replace(/\.(cub|cube)$/i, '').replace(/_density$/, '').replace(/_totesp$/, '');
-  for (const c of added) {
-    if (c.hasGrid === false) continue;      // 纯分子文件没有体数据，不能建等值面
-    const up = c.name.toUpperCase();
-    const ci = store.cubes.indexOf(c);
-    if (up.includes('_TOTESP')) continue;   // ESP 数据源，只用来给密度面着色
-    if (up.includes('_DENSITY')) {
-      // 有配对的 totesp 才按数据着色，否则先给固定色，等 totesp 载入后再切过去
-      const st = stem(c.name);
-      const ti = store.cubes.findIndex(x => x.name.toUpperCase().includes('_TOTESP') && stem(x.name) === st);
-      const e = ti >= 0
-        ? newIso({ cubeIdx: ci, iso: 0.001, colorMode: 'data', colorCubeIdx: ti })
-        : newIso({ cubeIdx: ci, iso: 0.001, colorMode: 'fixed', color: '#8fd0ff' });
-      store.isos.push(e);
-    } else if (up.includes('HOMO') || up.includes('LUMO')) {
-      const v = up.includes('LUMO') ? 0.014 : 0.035;
-      store.isos.push(newIso({ cubeIdx: ci, iso: v, color: '#ff80bf' }));
-      store.isos.push(newIso({ cubeIdx: ci, iso: -v, color: '#0000ff' }));
-    } else if (c.kind === 'chgcar') {
-      // VASP CHGCAR/电荷类：裸密度在核区有极大 PAW 增强峰，absmax 不可用；用经验等密度面（e/Å³）。
-      // LOCPOT 是静电势(eV)，量级不同，改用分位数给一个适中默认面。
-      if (up.includes('LOCPOT')) {
-        const q = percentile(c.vol, 0.9);
-        store.isos.push(newIso({ cubeIdx: ci, iso: Math.max(0.01, q * 0.05), color: '#80b0ff' }));
-      } else {
-        store.isos.push(newIso({ cubeIdx: ci, iso: 0.05, color: '#80b0ff' }));
-      }
-    } else {
-      store.isos.push(newIso({ cubeIdx: ci, iso: Math.max(0.001, c.stats.absmax * 0.05), color: '#80b0ff' }));
-    }
-  }
-  // totesp 后到时，把之前没配对上的 ESP 等值面切到「按数据着色」
-  for (const e of store.isos) {
-    const src = store.cubes[e.cubeIdx];
-    if (!src || !src.name.toUpperCase().includes('_DENSITY')) continue;
-    const st = stem(src.name);
-    const ti = store.cubes.findIndex(x => x.name.toUpperCase().includes('_TOTESP') && stem(x.name) === st);
-    if (ti < 0) continue;
-    if (e.colorMode !== 'data' || e.colorCubeIdx === e.cubeIdx || e.colorCubeIdx === undefined) {
-      e.colorMode = 'data';
-      e.colorCubeIdx = ti;
-    }
   }
 }
 
@@ -1154,7 +1097,7 @@ export function loadExtraCube(onReady) {
     const before = store.cubes.length;
     // 仅加文件，不重置当前视角；也**绝不**开新子窗口 —— 这里就是给当前等值面补数据源，
     // 拆到另一个子窗口等于把它废了。
-    await loadFiles(inp.files, { auto: false, reframe: false, newPane: false });
+    await loadFiles(inp.files, { reframe: false, newPane: false });
     if (store.cubes.length > before) {
       // 这里是给「等值面数值来源 / 着色」补数据 —— 必须是含格点的文件
       const ng = [];

@@ -128,6 +128,10 @@ check('版本自证：__viewer.version / appInfo 一致（唯一来源 src/app/v
   verSelf.ok === true && verSelf.same === true && verSelf.line === 'v1' && verSelf.rel === true,
   verInfo);
 
+// 1c) 载入体数据不自动建面：用户必须自己点「＋ 添加等值面」
+check('载入 cube 后不自动建立等值面', (await ev('__viewer.store.isos.length')) === 0,
+  await ev('__viewer.store.isos.length'));
+
 // 2) 添加等值面（走 UI 按钮，和用户一样）
 const clicked = await ev(`(() => {
   const b = [...document.querySelectorAll('.lil-gui .controller.function button')].find(x => x.textContent.includes('添加等值面'));

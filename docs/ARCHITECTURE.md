@@ -9,7 +9,7 @@
 
 - 纯前端、**无构建步骤**：原生 ES Modules + importmap，`src/` 直接跑，`lib/` 是 vendored 第三方。
 - 浏览器内完成解析 + marching cubes，所以等值面值可以实时拖动。
-- 本版（**v1.15.0**）只做「看 + 出图」。**编辑分子**（v2）、**与计算软件对接**（v3）、**对话**（v4）属于后续大版本，
+- 本版（**v1.16.0**）只做「看 + 出图」。**编辑分子**（v2）、**与计算软件对接**（v3）、**对话**（v4）属于后续大版本，
   接口已经预留（见 `docs/ROADMAP.md`）。版本常量在 `src/app/version.js`。
 
 ---
@@ -747,6 +747,20 @@ io/ 解析器 → cube.bonds[{i,j,order,type}] + cube.bondOrderSource
    `bondStrands(a,b,order,type,sep,perp)` 的第 6 参若给了会**重新正交化**（截断键换了方向，
    旧 perp 未必还垂直）。`buildBondPerps()` 返回的 Map key 是 `` `${i},${j}` ``，与主结构、
    叠加结构、线式三处传的是同一份，别在别处重新算一遍。
+
+### 5.19 多帧动画导出（v1.16.0，改导出前必读）
+
+`app/animation_export.js` 只做「按帧取画面 → 编码」，不改 `frames` / `gotoFrame` / 分子数据模型：
+
+1. **WebM**：`canvas.captureStream(fps)` + `MediaRecorder`。必须让浏览器在每帧 `gotoFrame()` 后真正画一帧
+   （`nextPaint()` 等两个 rAF），否则录到的全是旧画面。浏览器只保证 WebM（VP9/VP8），不保证 MP4。
+2. **GIF**：`io/gif_encoder.js` 内置 GIF89a（中位切分 256 色全局调色板 + LZW）。GIF 的码宽调整发生在
+   **输出一个 code 之后**，提前一位会让解码器失步；改 LZW 前先看 `regress_animation.mjs`。
+3. **PNG 帧序列**：`io/zip_writer.js` 只做 store 打包（PNG 已压缩）；CRC32/日期/ZIP32 头都自己写，
+   无第三方依赖。MP4 交给外部 ffmpeg 更可靠。
+4. **用户现场**：保存句柄必须在任何 `await`/耗时渲染前拿到；测试走 `sink` 回调跳过 picker。
+   三种导出都会临时改 `state.res/exportFmt/exportMode/pngAlpha`，**finally 恢复**；当前帧号也恢复。
+5. 抽帧由 `state.animStride` 控制，单次上限 600 帧，避免误点导出 1001 帧卡死。
 
 ---
 

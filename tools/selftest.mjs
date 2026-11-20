@@ -30,6 +30,8 @@ import { readXYZ, readMOL2, readMDL, readPDB, readCIF } from '../src/io/mol_read
 import { readXSD, readXTD, sniffXSD, sniffXTD, parseXML, registerMSFormats } from '../src/io/ms_reader.js';
 import { readGRO, sniffGRO } from '../src/io/mol_reader.js';
 import { readGromacsTop, attachGromacsTopology } from '../src/io/gromacs_top.js';
+import { encodeGIF } from '../src/io/gif_encoder.js';
+import { createZip, ZIP_CRC32_FOR_TEST } from '../src/io/zip_writer.js';
 import { classifyCell, snapCellToSystem, standardVectors, reprojectAtoms, orientationDelta, orientBasis, CRYSTAL_SYSTEMS, systemFromITNumber } from '../src/geom/crystal.js';
 import { frameCount, frameAtoms, frameLabel, clampFrame, hasFrames, stepFrame, appendFrames }
   from '../src/geom/frames.js';
@@ -1854,6 +1856,29 @@ sec('BF 芳香环判定：联苯 / 并苯（萘·蒽·并四苯）/ 杂环 / 对
     eq('价态约束关闭：环识别不受影响（环判定与价态无关）',
       [off.stats.ringCount, off.stats.aromaticRings], [1, 6]);
   }
+}
+
+// ---------------------------------------------------------------- 动画导出编码器
+sec('动画导出编码器（GIF / ZIP）');
+{
+  const w = 4, h = 4;
+  const frames = [];
+  for (let f = 0; f < 3; f++) {
+    const a = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      a[i * 4] = f * 60; a[i * 4 + 1] = 100; a[i * 4 + 2] = 180; a[i * 4 + 3] = 255;
+    }
+    frames.push(a);
+  }
+  const gif = encodeGIF(frames, { width: w, height: h, fps: 10 });
+  const magic = String.fromCharCode(...gif.slice(0, 6));
+  ok('GIF89a 头 / 尾与循环扩展', magic === 'GIF89a' && gif[gif.length - 1] === 0x3b
+    && gif.includes(0x21) && gif.includes(0xff), `${magic}/${gif.length}`);
+  eq('CRC32 标准向量', ZIP_CRC32_FOR_TEST(new TextEncoder().encode('123456789')) >>> 0, 0xcbf43926);
+  const blob = await createZip([{ name: 'frame_0000.png', blob: new Blob([new Uint8Array([1, 2, 3])]) }]);
+  const head = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+  ok('ZIP store 本地头与 MIME', head[0] === 0x50 && head[1] === 0x4b && blob.type === 'application/zip',
+    JSON.stringify([Array.from(head), blob.type]));
 }
 
 // ---------------------------------------------------------------- 汇总

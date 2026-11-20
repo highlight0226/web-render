@@ -7,6 +7,20 @@
 
 ---
 
+## [1.16.0] — 2026-11-19
+
+- **多帧动画导出**：`app/animation_export.js` 提供三种产物：
+  - **WebM**：`canvas.captureStream()` + `MediaRecorder` 原生录制，独立 WebM 帧率；
+  - **GIF**：内置 `io/gif_encoder.js`（中位切分 256 色 + GIF89a LZW），循环播放；
+  - **PNG 帧序列 ZIP**：`io/zip_writer.js` store 打包，交给 ffmpeg 合成 MP4 / 高质量 GIF。
+- 动画帧率、尺寸、抽帧步长独立配置；单次最多 600 帧；导出结束后恢复原帧号与出图设置。
+- 出图面板新增「多帧动画 Animation」子面板，右键菜单同步三个入口。
+- **移除自动建面**：载入 `HOMO/LUMO` / `*_density` / CHGCAR 等文件不再按文件名自动建立等值面；
+  所有等值面都由用户在面板里手动添加，避免不需要的面占用显存与视野。
+- 验证：`selftest.mjs` 673 / `regress_animation.mjs` 6 /
+  `regress_ms_crystal.mjs` 51 / `regress_bz_kpath.mjs` 45 /
+  `regress_features.mjs` 102 / `regress.mjs` 50 / `regress_wrap_perf.mjs` 33，合计 **960 项全过**。
+
 ## [1.15.0] — 2026-11-19
 
 > 本版整合：多帧/导入/插入、VESTA 式对称性分级显示、晶系/点群/空间群手动覆盖与锁定、
@@ -52,7 +66,7 @@
 - **新增 GROMACS `.top/.itp` 拓扑键**：解析 `[ moleculetype ]` / `[ atoms ]` / `[ bonds ]` /
   `[ constraints ]` / `[ settles ]` / `[ molecules ]`，按全局原子编号展开后挂到原子数相同的
   `.gro/.pdb` 结构；`[ bonds ]` 一律单键。与坐标文件一起「载入」即可配对，单独载入则尝试匹配当前分子。
-- 移除等值面面板和右键菜单里的「MO 双相位」「ESP 表面」示例按钮（智能建面仍保留）。
+- 移除等值面面板和右键菜单里的「MO 双相位」「ESP 表面」示例按钮（v1.16 进一步移除载入时的智能建面）。
 - **右键手势抑制**：全局阻止 `contextmenu`、右键 `mousedown` 默认动作与 `auxclick`，
   避免浏览器右键菜单/鼠标手势叠加；画布右键仍弹应用自己的菜单。
 - 验证：`selftest.mjs` 670 / `regress_ms_crystal.mjs` 51 / `regress_bz_kpath.mjs` 45 /
