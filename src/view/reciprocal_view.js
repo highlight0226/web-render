@@ -1,48 +1,113 @@
-// reciprocal_view.js -- 第一布里渊区 + k-path 的三维示意绘制（view 层，per-pane）
+// reciprocal_view.js -- 第一布里渊区 + k-path 的绘制（v1.21.0：倒空间浮动小窗）
 //
-// ⚠ 量纲：倒空间坐标是 2π/Å，实空间原子坐标是 Å —— **两者不能直接画在一个坐标系里**。
-//   这里做的是「示意图」：把 BZ 的所有倒空间坐标统一乘一个标量 s，使 BZ 外接球半径
-//   变成 0.55 ×（晶胞平均边长）× bzScale（Å），再整体平移到晶胞旁边（bzOffset）。
-//   因此**形状、夹角、线段比例是准确的，绝对尺寸只是排版**，实际 k 值一律以导出的
-//   分数坐标 / JSON 为准（geom/kpath.js）。这个换算在 UI 与文档里都必须写明。
+// ⚠ 量纲：倒空间是 2π/Å、实空间是 Å，不能画在同一坐标系。v1.21.0 起 BZ 不再按 Å
+//   平移到晶胞旁边，而是**归一到半径 1、以原点为中心**，画在独立的浮动小窗
+//   （session.overlay，独立相机/控制器）里；形状与夹角准确，真实 k 值一律看导出的
+//   分数坐标 / JSON（geom/kpath.js）。
 //
-// 与 cell_box.js 同样的 per-pane 约定：每个子窗口一份 `p.bz`，对象挂在 pane.group 下，
-// 切窗口不动别人的 group，只刷新 GUI（hooks.refreshBZUI）。
-//
-// 只增删显示对象，不调用 frameCamera()（铁律：会重置用户视角）。BZ 默认摆在晶胞旁边，
-// 若当前取景看不到，请点面板里的「⤢ 取景到倒空间」显式动作。
+// per-pane 约定：BZ 对象（p.bz）归**倒空间小窗**所有（bzState() 默认返回 session.overlay.bz）；
+// 原胞小盒（p.primitiveCell）仍归各自子窗口。切窗不动别人的 group，只刷新 GUI。
+// 高分点绘制前经 geom/fold_bz.js 折回第一 BZ（只改绘制，不改 plan/导出）。
+// 只增删显示对象，绝不调用 frameCamera()（会重置用户视角）。
 
 import * as THREE from 'three';
 import { state } from '../app/state.js';
 import { store } from '../app/store.js';
 import { session } from '../app/session.js';
-import { cellVectors } from '../geom/cell.js';
+import { cellVectors, cellVolume } from '../geom/cell.js';
 import { SPHERE_GEO, CYL_GEO, UP_CYL } from './primitives.js';
+import { makeFolder } from '../geom/fold_bz.js';
 
-/** 每个子窗口自己的 BZ 显示对象（v1.13.0；不能做模块级单例） */
+/** 倒空间浮动窗（由 view/panes.js 的 ensureOverlayPane 在 boot 时创建；这里只读） */
+function ensureOverlay() {
+  return session.overlay || null;
+}
+
+/** BZ 显示对象归**倒空间浮动窗**所有（v1.21.0）；pane 参数仅作兼容，忽略 */
 export function bzState(pane) {
-  const p = pane || session.active;
+  const p = session.overlay || pane || session.active;
   if (!p) return { group: null, mats: [], geos: [], textures: [] };
   if (!p.bz) p.bz = { group: null, mats: [], geos: [], textures: [] };
   return p.bz;
+}
+
+/** 每个子窗口自己的“原胞小盒”对象（与 BZ 分开，showBZ=false 也能显示） */
+export function primitiveCellState(pane) {
+  const p = pane || session.active;
+  if (!p) return { group: null, mats: [], textures: [], geos: [] };
+  if (!p.primitiveCell) p.primitiveCell = { group: null, mats: [], textures: [], geos: [] };
+  return p.primitiveCell;
+}
+
+/** 只释放原胞小盒，不影响 BZ */
+export function disposePrimitiveCell(pane) {
+  const p = pane || session.active;
+  if (!p) return;
+  const st = primitiveCellState(p);
+  if (st.group) { p.group.remove(st.group); st.group = null; }
+  for (const m of st.mats) m.dispose();
+  for (const t of st.textures) t.dispose();
+  for (const g of st.geos) g.dispose();
+  st.mats = []; st.textures = []; st.geos = [];
 }
 
 /** 释放 BZ 对象（共享的 SPHERE_GEO / CYL_GEO 不碰） */
 export function disposeBZ(pane) {
   const p = pane || session.active;
   if (!p) return;
-  const st = bzState(p);
+  const st = bzState(session.overlay || p);  // v1.21.0：BZ 归倒空间浮动窗所有
   if (st.group) {
-    p.group.remove(st.group);          // 自建几何/材质/纹理统一由下面的 st.geos/mats/textures 释放
+    st.group.parent && st.group.parent.remove(st.group);
     st.group = null;
   }
   for (const g of st.geos) g.dispose();
   for (const m of st.mats) m.dispose();
   for (const t of st.textures) t.dispose();
   st.geos = []; st.mats = []; st.textures = [];
+  st.faceMat = st.wireMat = st.pathMat = st.pointMat = null;
 }
 
-/** 文字标签 Sprite（canvas 纹理，零依赖；返回 {sprite, texture, material} 由调用方登记释放） */
+/** 只更新 BZ 材质（颜色/透明度），不重建几何与 canvas 标签纹理 —— GUI 拖动颜色时的轻量路径 */
+export function updateBZMaterial() {
+  const st = bzState(session.overlay);
+  if (!st.group) return;
+  if (st.faceMat) {
+    st.faceMat.color.set(state.bzColor);
+    st.faceMat.opacity = Math.max(0.02, Math.min(0.85, state.bzOpacity));
+  }
+  if (st.wireMat) st.wireMat.color.set(state.bzColor);
+  if (st.pathMat) st.pathMat.color.set(state.bzPathColor);
+  if (st.pointMat) st.pointMat.color.set(state.bzPathColor);
+}
+
+/**
+ * 倒空间小窗的坐标轴：从原点出发的 a*、b*、c* 三条彩色轴 + 端点标签。
+ * 轴长随归一 BZ 半径；Z-up 约定（c* 朝上）。
+ */
+function addAxes(parent, st, R, planar = false) {
+  const L = R * 1.12;
+  // 二维 BZ 锁俯视：c* 垂直于屏幕只会投影成一个点，只画面内的 a*、b*
+  const axes = [
+    { d: [1, 0, 0], c: 0xe4572e, t: 'a*' },
+    { d: [0, 1, 0], c: 0x2d9b57, t: 'b*' },
+    ...(planar ? [] : [{ d: [0, 0, 1], c: 0x2f6fd0, t: 'c*' }]),
+  ];
+  for (const a of axes) {
+    const mat = new THREE.MeshBasicMaterial({ color: a.c, depthTest: false });
+    st.mats.push(mat);
+    const rod = new THREE.Mesh(CYL_GEO, mat);
+    rod.position.set(a.d[0] * L / 2, a.d[1] * L / 2, a.d[2] * L / 2);
+    rod.scale.set(R * 0.012, L, R * 0.012);
+    rod.quaternion.setFromUnitVectors(UP_CYL, new THREE.Vector3(...a.d));
+    rod.renderOrder = 18;
+    parent.add(rod);
+    const lab = makeLabel(a.t, st, R * 0.11);
+    lab.position.set(a.d[0] * L * 1.12, a.d[1] * L * 1.12, a.d[2] * L * 1.12);
+    parent.add(lab);
+  }
+}
+
+/** 文字标签 Sprite（canvas 纹理，零依赖；texture/material 已登记到 st，由 disposeBZ 统一释放） */
 function makeLabel(text, st, scale) {
   const cv = document.createElement('canvas');
   cv.width = 192; cv.height = 96;
@@ -108,22 +173,20 @@ export function buildBZ(plan, opts = {}) {
   const c = store.cubes[state.molCube];
   if (!pane || !state.showBZ || !plan || !plan.bz || !c || c.hasCell === false) return null;
 
-  const C = cellVectors(c);
-  const avg = C.reduce((s, v) => s + Math.hypot(v[0], v[1], v[2]), 0) / 3;
-  if (!(avg > 1e-6)) return null;
-  const o = c.origin || [0, 0, 0];
-  const center = [
-    o[0] + (C[0][0] + C[1][0] + C[2][0]) / 2 + state.bzOffset * avg,
-    o[1] + (C[0][1] + C[1][1] + C[2][1]) / 2,
-    o[2] + (C[0][2] + C[1][2] + C[2][2]) / 2,
-  ];
-  const targetR = 0.55 * avg * Math.max(0.05, state.bzScale);
+  // v1.21.0：BZ 画在**独立的倒空间浮动子窗口**里，以原点为中心、归一半径 1；
+  // 不再按 Å 平移到实空间晶胞旁边（那套示意缩放只适用于与主画面同坐标系的旧实现）。
+  const ov = ensureOverlay();
+  if (!ov) return null;
+  const targetR = 1;                       // 与 camera.js 的 overlay 半高 1.35 配套
+  const center = [0, 0, 0];
   const s = targetR / Math.max(1e-12, plan.bz.radius);
-  const w = k => [
-    center[0] + s * k[0], center[1] + s * k[1], center[2] + s * k[2],
-  ];
+  const w = k => [s * k[0], s * k[1], s * k[2]];
+  // 折叠器一次建好：预计算半空间与倒格矢平移表 + memo（上百个点/端点共用），
+  // 不再每点重建 planes/闭包/枚举（旧版主要性能浪费）。
+  const folder = makeFolder(plan);
+  const fold = folder.fold;
 
-  const st = bzState(pane);
+  const st = bzState(ov);
   const g = new THREE.Group();
   g.name = 'first-brillouin-zone';
 
@@ -139,21 +202,25 @@ export function buildBZ(plan, opts = {}) {
   // ---- 棱（细圆柱，出图不会退化成 1px）----
   const wireMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(state.bzColor) });
   st.mats.push(wireMat);
+  st.faceMat = faceMat; st.wireMat = wireMat;   // 轻量材质更新用（不重建几何/纹理）
   const wireR = targetR * 0.008;
   for (const [i, j] of plan.bz.edges) addRod(g, w(plan.bz.vertices[i]), w(plan.bz.vertices[j]), wireR, wireMat, st);
 
   // ---- k-path 线段（段间断开；每段独立画）----
   const pathMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(state.bzPathColor) });
   st.mats.push(pathMat);
+  st.pathMat = pathMat;
   const pathR = targetR * 0.016;
   if (state.bzShowPath) for (const seg of plan.segments) {
-    addRod(g, w(seg.cart[0]), w(seg.cart[1]), pathR, pathMat, st);
+    // 端点各自折回 BZ（凸集 → 线段也都在 BZ 内），只影响绘制，不影响导出的分数坐标
+    addRod(g, w(fold(seg.cart[0])), w(fold(seg.cart[1])), pathR, pathMat, st);
   }
 
   // ---- Γ 点 + 高对称点 + 文字标签 ----
   const gammaMat = new THREE.MeshBasicMaterial({ color: 0xffd54a });
   const pointMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(state.bzPathColor) });
   st.mats.push(gammaMat, pointMat);
+  st.pointMat = pointMat;
   const ball = (k, r, mat) => {
     const m = new THREE.Mesh(SPHERE_GEO, mat);
     const v = w(k); m.position.set(v[0], v[1], v[2]); m.scale.setScalar(r);
@@ -162,14 +229,15 @@ export function buildBZ(plan, opts = {}) {
   ball([0, 0, 0], targetR * 0.045, gammaMat);
   const seen = new Set();
   for (const p of plan.points) {
-    if (p.key === 'G') continue;
-    const key = p.cart.map(x => x.toFixed(5)).join(',');
-    if (seen.has(key)) continue;
+    if (p.key === 'G' || p.key === 'Gamma') continue;
+    const kk = fold(p.cart);                  // 绘制用：折回 BZ 的等价点
+    const key = kk.map(x => x.toFixed(5)).join(',');
+    if (seen.has(key)) continue;              // 折叠后重合的点只画一次（如 ±k 等价）
     seen.add(key);
-    ball(p.cart, targetR * 0.030, pointMat);
+    ball(kk, targetR * 0.030, pointMat);
     if (state.bzLabels) {
       const lab = makeLabel(p.label, st, targetR * 0.16);
-      const v = w(p.cart);
+      const v = w(kk);
       lab.position.set(v[0] + targetR * 0.06, v[1] + targetR * 0.06, v[2] + targetR * 0.06);
       g.add(lab);
     }
@@ -181,11 +249,92 @@ export function buildBZ(plan, opts = {}) {
     // Z-up 提示：倒格子 b1×b2 方向用一个小球标出 Γ 在原点即可，不额外画倒格子轴
   }
 
+  // 折叠失败的点是真异常（旧实现静默留在 BZ 外）：控制台明确报出，便于定位。
+  if (folder.failed() > 0) console.warn(`[BZ] ${folder.failed()} 个高分点无法用倒格矢折回第一 BZ（仅在绘制层，导出不受影响）`);
   st.group = g;
-  pane.group.add(g);
+  ov.group.add(g);
+  // 二维平面内转角存在 overlay 上（group 重建不丢），面板拖拽只改这一个数
+  if (plan.dim === '2d' && ov.planarSpin) g.rotation.z = ov.planarSpin;
+  // 坐标轴：k 空间的 a*、b*、c*（倒格矢方向），随 BZ 一起显示；2D 俯视只画面内的 a*/b*
+  addAxes(g, st, targetR, plan.dim === '2d');
   return {
     faces: plan.bz.faces.length, edges: plan.bz.edges.length,
     points: plan.points.length, segments: state.bzShowPath ? plan.segments.length : 0,
     center, radius: targetR,
   };
+}
+
+
+/** 取一组从原点出发、落在当前惯用胞内的原胞基矢（只用于小盒示意） */
+function displayPrimitiveVectors(C, plan) {
+  const vc = cellVolume(C);
+  const vp = plan && plan.primitive && plan.primitive.C ? cellVolume(plan.primitive.C) : vc;
+  // 真实 I/C/F 原胞从惯用胞原点出发必然越出盒子；这里按体积比做等效示意：
+  // 同原点、同轴、边长 = 体积比^(1/3)，保证小盒完全落在原盒内。
+  const ratio = vc > 1e-9 ? Math.max(0.02, Math.min(1, vp / vc)) : 1;
+  const s = ratio > 0.99 ? 0.92 : Math.cbrt(ratio);   // P 胞轻微内缩，避免和原子盒完全重合
+  return C.map(v => v.map(x => x * s));
+}
+
+/**
+ * 在真实晶胞盒里画原胞盒：与原盒共用原点，小盒从原点向内展开。
+ * I/C/F 常规胞取同原点的合法原胞基矢；P 胞与原子盒重合，轻微内缩以免完全盖住。
+ */
+export function buildPrimitiveCell(plan, opts = {}) {
+  const pane = opts.pane || session.active;
+  disposePrimitiveCell(pane);
+  const c = store.cubes[state.molCube];
+  // 二维模式也画：2D plan 的 primitive.C 就是层胞三维向量（含 c），按三维小盒画即可。
+  if (!pane || !state.showPrimitiveCell || !plan || !c || c.hasCell === false) return null;
+  const C = cellVectors(c);
+  const P = displayPrimitiveVectors(C, plan);
+  if (!C || !P) return null;
+  const avgCur = C.reduce((s, v) => s + Math.hypot(v[0], v[1], v[2]), 0) / 3;
+  const avgPrim = P.reduce((s, v) => s + Math.hypot(v[0], v[1], v[2]), 0) / 3;
+  if (!(avgCur > 1e-6 && avgPrim > 1e-6)) return null;
+
+  // displayPrimitiveVectors 已经按体积比缩放；这里只做归一，P 胞也已经内缩。
+  const scale = avgCur / Math.max(1e-9, avgPrim);
+  const origin = (c.origin || [0, 0, 0]).slice();
+  const V = (i, j, k) => [0, 1, 2].map(d =>
+    origin[d] + scale * (i * P[0][d] + j * P[1][d] + k * P[2][d]));
+
+  const st = primitiveCellState(pane);
+  const g = new THREE.Group();
+  g.name = 'primitive-cell-mini';
+
+  // 淡色面先画，让这个小盒在复杂分子里也一眼可见；不写深度，避免遮挡原子。
+  const corner = [[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]].map(c => V(...c));
+  const faceIdx = [[0,1,2,3],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]];
+  const pos = [], idx = [];
+  for (const f of faceIdx) {
+    const base = pos.length / 3;
+    for (const v of f) pos.push(corner[v][0], corner[v][1], corner[v][2]);
+    for (let j = 1; j + 1 < f.length; j++) idx.push(base, base + j, base + j + 1);
+  }
+  const faceGeo = new THREE.BufferGeometry();
+  faceGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  faceGeo.setIndex(idx);
+  faceGeo.computeVertexNormals();
+  const faceMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color('#ffb703'), transparent: true, opacity: 0.10,
+    side: THREE.DoubleSide, depthWrite: false,
+  });
+  const faceMesh = new THREE.Mesh(faceGeo, faceMat);
+  faceMesh.renderOrder = 3;
+  g.add(faceMesh);
+  st.geos.push(faceGeo); st.mats.push(faceMat);
+
+  const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff9f1c') });
+  st.mats.push(mat);
+  const radius = avgCur * 0.006;
+  for (let j = 0; j < 2; j++) for (let k = 0; k < 2; k++) addRod(g, V(0, j, k), V(1, j, k), radius, mat, st);
+  for (let i = 0; i < 2; i++) for (let k = 0; k < 2; k++) addRod(g, V(i, 0, k), V(i, 1, k), radius, mat, st);
+  for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) addRod(g, V(i, j, 0), V(i, j, 1), radius, mat, st);
+  const label = makeLabel('原胞', st, avgCur * 0.12);
+  label.position.set(...V(1, 1, 1));
+  g.add(label);
+  pane.group.add(g);
+  st.group = g;
+  return { scale, edges: 12 };
 }

@@ -60,6 +60,7 @@ export function addRangeRow(folder, obj, loProp, hiProp, label, onChange) {
   const lab = document.createElement('span'); lab.className = 'perLab'; lab.textContent = label;
   row.appendChild(lab);
 
+  const refs = [];      // {prop, inp}：供 row.updateDisplay() 把外部改动（切分子/切窗口）回填到输入框
   const makeNum = (prop, tip) => {
     const wrap = document.createElement('span'); wrap.className = 'perNumWrap';
     const minus = document.createElement('button'); minus.type = 'button'; minus.className = 'perBtn'; minus.textContent = '−';
@@ -72,6 +73,7 @@ export function addRangeRow(folder, obj, loProp, hiProp, label, onChange) {
     plus.addEventListener('click', () => set(1));
     inp.addEventListener('change', commit);
     inp.addEventListener('keydown', e => { if (e.key === 'Enter') { commit(); inp.blur(); } });
+    refs.push({ prop, inp });
     return wrap;
   };
 
@@ -84,6 +86,14 @@ export function addRangeRow(folder, obj, loProp, hiProp, label, onChange) {
   );
   row.append(lab, grp);
   folder.$children.appendChild(row);          // 放进文件夹的可折叠内容区
+  // 自绘行不在 folder.controllers 里，切分子/切窗口**不会**自动回填 → 必须显式调用它。
+  // 只写差异，避免打断用户正在输入的内容（仅当值真的变了才覆盖）。
+  row.updateDisplay = () => {
+    for (const { prop, inp } of refs) {
+      const v = String(obj[prop] ?? '');
+      if (inp.value !== v && document.activeElement !== inp) inp.value = v;
+    }
+  };
   return row;
 }
 

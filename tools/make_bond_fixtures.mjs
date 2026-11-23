@@ -1,17 +1,17 @@
-// make_bond_fixtures.mjs -- 生成「键级显示」验证文件集到 atest/
+// make_bond_fixtures.mjs -- 生成「键级显示」验证文件集到 atest/_tmp/
 //
 // 用法：node tools/make_bond_fixtures.mjs
 //
 // 所有分子用**真实键长**构造（苯 C–C 1.398 / C–H 1.086、乙烯 C=C 1.339、
 // 乙炔 C≡C 1.203、羰基 C=O 1.222 …），这样「多键级（基于距离）」才能按
-// GaussView 判据正确分档。生成的文件与预期结果见 atest/BOND_FIXTURES.md。
+// GaussView 判据正确分档。生成的文件与预期结果见 atest/_tmp/BOND_FIXTURES.md。
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const OUT = path.join(here, '..', 'atest');
+const OUT = path.join(here, '..', 'atest', '_tmp');
 fs.mkdirSync(OUT, { recursive: true });
 
 import { polyacene, naphthaleneKekule, biphenyl, sixRingWithN, fiveRingWithNH, cyclohexane,
@@ -282,7 +282,7 @@ const files = {
 for (const [n, t] of Object.entries(files)) fs.writeFileSync(path.join(OUT, n), t);
 
 // ---------------------------------------------------------------- 预期说明
-const doc = `# 键级显示验证文件集（atest）
+const doc = `# 键级显示验证文件集（atest/_tmp）
 
 由 \`node tools/make_bond_fixtures.mjs\` 生成，全部用**真实/理想化键长**构造。
 三档含义：「全单键」= 第 1 档；「多键级（基于文件）」= 第 2 档；「多键级（基于距离）」= 第 3 档。

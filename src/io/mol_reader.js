@@ -579,7 +579,26 @@ function collectV30Records(text) {
   return out;
 }
 
-export function sniffMDL(text) {
+export /**
+ * V2000 计数行解析。格式是**固定列** aaabbb…：原子数占 0-2、键数占 3-5。
+ * ⚠ 不能用 split(/\s+)[0]：原子数 ≥100 时（如 100 原子/101 键）这一行常写成
+ *   "100101"（中间无空格），split 会得到整个 "100101" → 误判成声明 10 万个原子而拒绝文件。
+ * 列式取不到数字时（非标准写法）才退回按空白切分。
+ * @returns {{na:number, nb:number}}
+ */
+function parseV2000Counts(cnt) {
+  const s = String(cnt || '');
+  let na = parseInt(s.slice(0, 3), 10);
+  let nb = parseInt(s.slice(3, 6), 10);
+  if (!Number.isFinite(na) || !Number.isFinite(nb)) {
+    const t = s.trim().split(/\s+/);
+    if (!Number.isFinite(na)) na = parseInt(t[0], 10);
+    if (!Number.isFinite(nb)) nb = parseInt(t[1], 10);
+  }
+  return { na: Number.isFinite(na) ? na : 0, nb: Number.isFinite(nb) ? nb : 0 };
+}
+
+function sniffMDL(text) {
   const bad = (r) => ({ ok: false, reason: r });
   if (!text) return bad('空文件');
   const lines = text.split(/\r?\n/);
@@ -593,7 +612,7 @@ export function sniffMDL(text) {
     if (!(na > 0)) return bad(`V3000 COUNTS 的原子数「${m[1]}」不合法`);
     return { ok: true, nat: na, v3000: true };
   }
-  const na = parseInt(cnt.trim().split(/\s+/)[0], 10);
+  const { na } = parseV2000Counts(cnt);
   if (!isFinite(na) || na <= 0) return bad(`计数行「${cnt.trim()}」的原子数不合法`);
   if (lines.length < 4 + na) return bad(`声明 ${na} 个原子，实际只有 ${lines.length - 4} 行`);
   return { ok: true, nat: na, v3000: false };
@@ -628,8 +647,7 @@ export function readMDL(text, name) {
   } else {
     const lines = text.split(/\r?\n/);
     const cnt = lines[3] || '';
-    const na = parseInt(cnt.trim().split(/\s+/)[0], 10);
-    const nb = parseInt(cnt.slice(3, 6), 10) || 0;      // 计数行第 4-6 列 = 键数
+    const { na, nb } = parseV2000Counts(cnt);   // 固定列取数（≥100 原子时行内无空格）
     atoms = [];
     for (let i = 0; i < na; i++) {
       const t = (lines[4 + i] || '').trim().split(/\s+/);

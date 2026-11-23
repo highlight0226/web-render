@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+<meta http-equiv="Pragma" content="no-cache" />
+<meta http-equiv="Expires" content="0" />
 <title>分子 / 晶体 Web 查看器（交互预览 + 高清出图）</title>
 <style>
   :root { --bar:#1f2430; --fg:#e8eaf0; }
@@ -152,6 +155,10 @@
   .lil-gui .symRow { display:flex; gap:6px; align-items:baseline; }
   .lil-gui .symRow.lvl2 { padding-left:10px; }
   .lil-gui .symRow.lvl3 { padding-left:22px; }
+  .lil-gui .symRow.lvl4 { padding-left:34px; }
+  /* 对称元素分类开关：缩进成「显示对称元素」的子项 */
+  .lil-gui .symElemRow { padding-left:20px; }
+  .lil-gui .symElemRow .name { color:#c8d3e4; }
   .lil-gui .symKey { flex:0 0 82px; color:#9fb0c9; }
   .lil-gui .symVal { flex:1 1 auto; color:#e8eaf0; overflow-wrap:anywhere; }
   .lil-gui .symNote { margin-top:4px; padding-left:2px; color:#8fa0ba; font-size:11px; overflow-wrap:anywhere; }
@@ -286,7 +293,9 @@
       .catch(() => { imap(false); })
       .finally(() => {
         const s = document.createElement("script");
-        s.type = "module"; s.src = "./src/main.js";   // 入口：src/main.js（只负责装配）
+        s.type = "module";
+        // 入口带时间戳：避免本地静态服务器/浏览器缓存旧版 main.js 导致“右侧面板消失、按钮失灵”。
+        s.src = "./src/main.js?v=" + Date.now();
         document.head.appendChild(s);
       });
   })();

@@ -11,7 +11,7 @@
 //               --remote-debugging-port=9282 --user-data-dir=C:/tmp/edgeTest about:blank
 //   3) node tools/regress_ms_crystal.mjs [--cdp 9282] [--base http://127.0.0.1:8000]
 //
-// 夹具（4 个 MS 文档）由本脚本现场合成到 atest/；退出码 0 = 全过，2 = 有失败。
+// 夹具（4 个 MS 文档）由本脚本现场合成到 atest/_tmp/；退出码 0 = 全过，2 = 有失败。
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,7 +22,7 @@ const argOf = (k, d) => { const i = argv.indexOf(k); return i >= 0 && argv[i + 1
 
 // ---- 现场合成 MS 夹具（属性名严格按 ASE ase/io/xsd.py 与 MS 导出文档）----
 const here = path.dirname(fileURLToPath(import.meta.url));
-const atest = path.join(here, '..', 'atest');
+const atest = path.join(here, '..', 'atest', '_tmp');
 fs.mkdirSync(atest, { recursive: true });
 
 const xsd = (vec, sys, atoms) => `<?xml version="1.0" encoding="UTF-8"?>
@@ -97,7 +97,7 @@ const check = (name, ok, detail) => {
 };
 
 async function boot(file) {
-  await send('Page.navigate', { url: `${BASE}/index.html?load=/atest/${file}` }, sessionId);
+  await send('Page.navigate', { url: `${BASE}/index.html?load=/atest/_tmp/${file}` }, sessionId);
   for (let i = 0; i < 120; i++) { if (await ev('!!window.__viewer')) break; await sleep(250); }
   for (let i = 0; i < 120; i++) { if (await ev('__viewer.store.cubes.length') > 0) break; await sleep(200); }
   return (await ev('__viewer.store.cubes.length')) > 0;
@@ -208,7 +208,7 @@ if (await boot('_ms_hex.xsd')) {
   })()`);
   const restored = await ev(`(async () => {
     const V = __viewer;
-    const txt = await (await fetch('/atest/_ms_hex.xsd')).text();
+    const txt = await (await fetch('/atest/_tmp/_ms_hex.xsd')).text();
     const f = new File([txt], 'ref.xsd');
     await V.clearAll();
     await V.loadFiles([f]);

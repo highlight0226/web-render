@@ -4,13 +4,13 @@
 > 请看 **[`overview/index.html`](../overview/index.html)**（自包含静态页，双击即可打开）。
 > 本文件是那一版的**文字展开版**（落点与验收更细）。
 
-**当前发行版：`v1.16.0`（2026-11-19）** —— 版本号唯一来源 `src/app/version.js`。
+**当前发行版：`v1.21.0`（2026-11-20）** —— 版本号唯一来源 `src/app/version.js`。
 
 本项目的演进按**四个大版本**划分，每一版都在前一版之上增加一类能力，而不是零散堆功能：
 
 | 版本 | 定位 | 一句话 | 状态 |
 |---|---|---|---|
-| **v1** | **分子 / 晶体查看与渲染器** | 载入结构/体数据 → 交互查看 → 出高清图 | ✅ **已发行（v1.16.0）** |
+| **v1** | **分子 / 晶体查看与渲染器** | 载入结构/体数据 → 交互查看 → 出高清图 | ✅ **已发行（v1.19.0）** |
 | **v2** | **编辑器** | 在浏览器里改结构：增删原子、改元素/坐标/键、撤销重做 | 计划中 |
 | **v3** | **计算化学 / 计算材料软件适配器** | 生成 Gaussian/ORCA/VASP/CP2K 输入 + 解析其输出 + 更多导出格式 | 计划中（部分已留接口） |
 | **v4** | **对话式 agent** | 用自然语言问体系、下指令（工具调用） | 计划中（接口已留） |
@@ -24,9 +24,22 @@ v3 是「与外部程序对话」的 I/O 层，依赖 v1/v2 的稳定结构；v4
 > `io/format_registry.js`、`io/writers.js`、`features/index.js`、`compute/inputs.js`、
 > `compute/outputs.js`、`chat/index.js`。全部同时挂到 `window.__viewer`。
 
+
+**k-path 文献依据（优先级从方法到实现）**：
+1. Y. Hinuma, G. Pizzi, Y. Kumagai, F. Oba, I. Tanaka, *Band structure diagram paths based on crystallography*,
+   Comput. Mater. Sci. **128** (2017) 140–184. DOI [10.1016/j.commatsci.2016.10.015](https://doi.org/10.1016/j.commatsci.2016.10.015)，
+   arXiv [1602.06402](https://arxiv.org/abs/1602.06402)。**HPKOT** 即这五位作者姓氏首字母；
+   SeeK-path 直接实现这篇论文：Table 3 给常规胞→原胞变换，Tables 69–92 给高分点坐标，并给出建议路径。
+2. W. Setyawan, S. Curtarolo, *High-throughput electronic band structure calculations: Challenges and tools*,
+   Comput. Mater. Sci. **49**(2) (2010) 299–312. DOI [10.1016/j.commatsci.2010.05.010](https://doi.org/10.1016/j.commatsci.2010.05.010)，
+   arXiv [1004.2974](https://arxiv.org/abs/1004.2974)。AFLOW/Setyawan 约定；本项目早期 cP/cF/cI/tP/oP/hP 表源于此，v1.18 已统一改为 HPKOT。
+3. A. Togo, I. Tanaka, *Spglib: a software library for crystal symmetry search*,
+   Sci. Technol. Adv. Mater. Methods **4**(1) (2024) 2384822. DOI [10.1080/27660400.2024.2384822](https://doi.org/10.1080/27660400.2024.2384822)。
+   SeeK-path 用 spglib 做对称性/Bravais 判定；本项目用兼容的 `@spglib/moyo-wasm` 判定。
+
 ---
 
-## v1 —— 分子 / 晶体查看与渲染器（✅ 已完成，v1.16.0）
+## v1 —— 分子 / 晶体查看与渲染器（✅ 已完成，v1.19.0）
 
 **目标**：把 DFT / 分子动力学的结构与体数据，在浏览器里**看明白并出成论文级图片**，全程离线、零安装。
 
@@ -70,10 +83,11 @@ v3 是「与外部程序对话」的 I/O 层，依赖 v1/v2 的稳定结构；v4
 | **A1** | Materials Studio `.xsd`（周期 / 非周期两套路径）、`.xtd` 索引读取 | ✅ 已实现（v1.12.0） |
 | **B** | moyo/spglib 结构对称性判定（空间群 + 晶系/格系/Bravais + Wyckoff）+ 文件声明交叉校验 + **参数编辑永不整体旋转** + 显式摆正到标准取向（同步重投影原子） | ✅ 已实现（2026-11-19，取代早期几何吸附方案） |
 | **C** | 第一布里渊区（倒格子 + Wigner-Seitz 半空间裁剪）示意绘制 | ✅ 已实现（v1.13.0） |
-| **D** | 能带 k-path 规划（Setyawan 2010 高分点 / 线段 + VASP KPOINTS 等导出） | ✅ 已实现（v1.13.0） |
+| **D** | 能带 k-path 规划（HPKOT 3D + 2D Bravais + VASP KPOINTS 等导出） | ✅ 已实现（v1.19.0 增加 2D 检测/切换） |
 | **A2** | `.xtd` + `.trj` 私有二进制轨迹、多文件配对载入 | ❌ **不做**（用户 2026-11-18 决定；`.xtd` 仍只读结构并提示逐帧坐标不可用） |
 
-**为什么是这个顺序**：Setyawan & Curtarolo 2010（*Comp. Mater. Sci.* 49, 299）的标准 k-path
+**为什么是这个顺序**：Setyawan & Curtarolo 2010（*Comp. Mater. Sci.* 49, 299）与
+Hinuma et al. 2017（*Comp. Mater. Sci.* 128, 140，SeeK-path 依据）的标准 k-path
 **要求输入晶胞已标准化**；Hinuma et al. 2017（SeeK-path）会主动旋转晶胞并返回标准化原胞。
 所以「晶胞标准化」必须是**显式、可控、只发生一次**的动作，绝不能混在参数编辑里隐式做 ——
 因此 B 阶段最终落地为：moyo 判定只给分类信息、不改结构；「摆正」仍是用户显式、同步旋转原子的一次性动作。
@@ -82,18 +96,21 @@ v3 是「与外部程序对话」的 I/O 层，依赖 v1/v2 的稳定结构；v4
 - `geom/brillouin.js` 倒格矢 + 半空间裁剪（体积守恒 `V(BZ)=(2π)³/V(cell)` 作不变量），
   `view/reciprocal_view.js` 画 per-pane 的面/棱/Γ/高分点/路径线段。倒空间 2π/Å 与实空间 Å
   量纲不同 → 场景里是**示意缩放**，形状准确、绝对尺寸只是排版；真实 k 值以导出为准。
-- `geom/kpath.js` 的标准路径表按 ASE（依据 Setyawan 2010）逐项核对，**覆盖 6 种格型**
-  cP/cF/cI/tP/oP/hP；F/I 常规胞自动转原胞，VASP 导出再反算回当前胞的倒格矢基。
-  其余格型**不猜不硬套**，回落「几何推荐」（Γ→各 BZ 面心）并提示用 SeeK-path / AFLOW。
+- `geom/kpath.js` 改为 SeeK-path 数据驱动：`hpkot_data.js` 收录 29 个扩展变体，
+  `hpkot.js` 按 SeeK-path `get_path()` 规则选变体，**完整覆盖 14 种 Bravais**；
+  F/I/C/R 常规胞按 Table 3 转原胞，VASP 导出再反算回当前胞的倒格矢基。
+  只有用户显式选「几何推荐」或晶胞无法判定时才用 Γ→各 BZ 面心，并明确标为非标准。
 - 新增 `hooks.refreshBZUI`（晶胞/来源/子窗口变化时统一重算重画）、`__viewer.bz` / `__viewer.kpath`，
-  验证脚本 `tools/regress_bz_kpath.mjs`（45 项）。
+  验证脚本 `tools/regress_bz_kpath.mjs`（54 项）+ selftest 全格型检查。
 
 **仍需的能力边界**：点群 / 空间群不能只靠晶胞参数判定 —— 现在通过本地 `moyo-wasm` +
 Module Worker 从原子坐标判定；文件空间群符号（MS `SpaceGroup@LongName` /
 CIF `_space_group_name_H-M_alt`）仅作只读声明与交叉校验。k-path 选表优先使用判定出的晶系与 Bravais 类，几何判定只作降级。
-另外 8 种 Bravais 格（tI、oI/oF/oC、mP/mC、hR、aP…）的高分点依赖边长比/角度分支参数
-（η/ζ/δ/φ/ψ）且要求标准设定的原胞 —— 若要文献可比的标准路径，下一步应接
-**SeeK-path 的标准化流程**（可选：把其 Bravais 变体表移植进 `geom/kpath.js`），而不是硬套 6 种表。
+**SeeK-path 的标准化流程**已移植进 `geom/hpkot.js` / `hpkot_data.js`，覆盖 14 种 Bravais 与 29 个扩展变体。
+二维材料另有 `geom/dimension.js`（c 轴真空层检测）与 `geom/kpath2d.js`（5 种 2D Bravais）；
+它提供的是 Bravais 级约定，不是 80 个 layer group 的完整路径标准。
+三斜 aP 已移植 spglib `niggli.c`，并按 HPKOT 的 M2/M3 规则选 aP2/aP3；
+磁性格子/非时间反演路径不在当前查看器范围。
 
 
 ---

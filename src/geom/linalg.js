@@ -23,7 +23,8 @@ export function inv3(m) {
   const [g, h, i] = [m[2][0], m[2][1], m[2][2]];
   const A = (e * i - f * h), B = -(d * i - f * g), C = (d * h - e * g);
   const det = a * A + b * B + c * C;
-  if (Math.abs(det) < 1e-12) return null;
+  // NaN/Infinity 也必须拒绝：否则返回 NaN 矩阵，调用方以为拿到了合法逆矩阵
+  if (!isFinite(det) || Math.abs(det) < 1e-12) return null;
   const s = 1 / det;
   return [
     [A * s, (c * h - b * i) * s, (b * f - c * e) * s],

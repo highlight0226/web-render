@@ -1,7 +1,7 @@
 // regress_bz_kpath.mjs -- v1.13.0 C/D 的端到端验证（无头 Edge + CDP）
 //
 //   · C  第一布里渊区：纯几何、面板只读信息、3D 对象、per-pane 隔离、取景
-//   · D  k-path：Setyawan 标准路径 / 格型自动判定 / 几何推荐回落 / VASP 导出文本
+//   · D  k-path：HPKOT/SeeK-path 标准路径 / 14 Bravais 自动判定 / 原胞小盒 / VASP 导出
 //
 // 用法（与 tools/regress_ms_crystal.mjs 相同的前置条件）：
 //   1) 起服务器：serve.bat（http://127.0.0.1:8000/，根目录必须是 web-render/）
@@ -11,7 +11,7 @@
 //               --remote-debugging-port=9282 --user-data-dir=C:/tmp/edgeTest about:blank
 //   3) node tools/regress_bz_kpath.mjs [--cdp 9282] [--base http://127.0.0.1:8000]
 //
-// 夹具（4 个 CIF）由本脚本现场合成到 atest/；退出码 0 = 全过，2 = 有失败。
+// 夹具（4 个 CIF）由本脚本现场合成到 atest/_tmp/；退出码 0 = 全过，2 = 有失败。
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,7 +21,7 @@ const argv = process.argv.slice(2);
 const argOf = (k, d) => { const i = argv.indexOf(k); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const atest = path.join(here, '..', 'atest');
+const atest = path.join(here, '..', 'atest', '_tmp');
 fs.mkdirSync(atest, { recursive: true });
 
 /** 最小 CIF：只带一个原子，用来让 readCIF 给出晶胞 + 空间群符号 */
@@ -48,6 +48,7 @@ const FIX = {
   '_bz_hex.cif': cif('P 6/mmm', 191, 3, 3, 5, 90, 90, 120),
   '_bz_tri.cif': cif('P 1', 1, 3.1, 3.4, 4.2, 82, 97, 108),
   '_bz_nocell.xyz': '2\nno cell\nC 0 0 0\nO 1.2 0 0\n',
+  '_bz_2d.poscar': 'graphene\n1.0\n2.46 0 0\n-1.23 2.1304 0\n0 0 20\nC\n2\nDirect\n0 0 0.5\n0.333333 0.666667 0.5\n',
 };
 for (const [n, t] of Object.entries(FIX)) fs.writeFileSync(path.join(atest, n), t);
 
@@ -88,7 +89,7 @@ const check = (name, ok, detail) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail !== undefined && detail !== '' ? '  —  ' + detail : ''}`);
 };
 async function boot(file) {
-  await send('Page.navigate', { url: `${BASE}/index.html?load=/atest/${file}` }, sessionId);
+  await send('Page.navigate', { url: `${BASE}/index.html?load=/atest/_tmp/${file}` }, sessionId);
   for (let i = 0; i < 120; i++) { if (await ev('!!window.__viewer')) break; await sleep(250); }
   for (let i = 0; i < 120; i++) { if (await ev('__viewer.store.cubes.length') > 0) break; await sleep(200); }
   return (await ev('__viewer.store.cubes.length')) > 0;
@@ -119,22 +120,27 @@ if (await boot('_bz_fcc.cif')) {
   check('fcc 的 BZ 是截角八面体（24 顶点 / 14 面 / 36 棱）',
     a.vertices === 24 && a.faces === 14 && a.edges === 36, `${a.vertices}/${a.faces}/${a.edges}`);
   check('BZ 体积守恒（valid=true，误差 <1e-6）', a.valid === true && a.err < 1e-6, String(a.err));
-  check('fcc 标准路径 10 条线段', a.seg === 10 && a.path.includes('U–X'), a.path);
+  check('fcc 标准路径 11 条线段', a.seg === 11 && a.path.includes('Γ–X–U–K'), a.path);
   check('面板只读行显示 14 面 / fcc', a.info.includes('14 面') && a.info.includes('面心立方'), a.info);
   check('有晶胞时倒空间面板可见', a.panel === '', `display="${a.panel}"`);
 
   const b = await ev(`(() => {
     const V = __viewer;
+    // v1.21.0：三维/二维都默认关，这里显式点开；BZ 归倒空间浮动窗（不在实空间 group 下）
+    V.state.showBZ = false; V.hooks.refreshBZUI();
     V.state.showBZ = true; V.hooks.refreshBZUI();
     const st = V.bz.state(), g = st && st.group;
     const kinds = { mesh: 0, sprite: 0 };
     if (g) g.traverse(o => { if (o.isSprite) kinds.sprite++; else if (o.isMesh) kinds.mesh++; });
+    const ov = V.session.overlay;
     return { name: g && g.name, n: g ? g.children.length : 0, kinds,
       parent: g && g.parent && g.parent.name, mats: st.mats.length,
-      geos: st.geos.length, tex: st.textures.length };
+      geos: st.geos.length, tex: st.textures.length,
+      hasOverlay: !!ov, overlayControls: !!(ov && ov.controls) };
   })()`);
-  check('打开开关 → 活动子窗口里生成 BZ 组', b.name === 'first-brillouin-zone' && b.n > 10, JSON.stringify([b.name, b.n]));
-  check('BZ 组挂在活动子窗口的 group 下', /^pane#\d+$/.test(b.parent || ''), String(b.parent));
+  check('打开开关 → 生成 BZ 组', b.name === 'first-brillouin-zone' && b.n > 10, JSON.stringify([b.name, b.n]));
+  check('BZ 组挂在倒空间浮动窗 group 下', b.parent === 'bz-overlay', String(b.parent));
+  check('倒空间浮动窗有自己的控制器（可独立旋转）', b.hasOverlay && b.overlayControls, JSON.stringify([b.hasOverlay, b.overlayControls]));
   check('BZ 含面/棱/线段/点的 Mesh 与文字 Sprite', b.kinds.mesh > 20 && b.kinds.sprite >= 5, JSON.stringify(b.kinds));
   check('自建几何/材质/纹理都登记待释放', b.geos >= 1 && b.mats >= 4 && b.tex >= 5, JSON.stringify([b.geos, b.mats, b.tex]));
 
@@ -144,15 +150,16 @@ if (await boot('_bz_fcc.cif')) {
     const R0 = V.S.R;
     V.frameCamera();
     const R1 = V.S.R;
+    const z0 = V.session.overlay.camera.zoom;
     V.state.bzScale = 2; V.hooks.refreshBZUI();
-    const g1 = V.bz.state().group;
+    const z1 = V.session.overlay.camera.zoom;
     V.state.bzScale = 1; V.state.showBZ = false; V.hooks.refreshBZUI();
     const after = V.bz.state();
-    return { changed: g0 !== g1, R0, R1, cleared: after.group === null,
+    return { R0, R1, z0, z1, cleared: after.group === null,
       mats: after.mats.length, geos: after.geos.length, tex: after.textures.length };
   })()`);
-  check('改示意缩放会重建 BZ 几何（带缓存去重，不同参数才重建）', c.changed === true);
-  check('重新取景把并排的 BZ 一起纳入（取景半径变大）', c.R1 > c.R0 * 1.15, `${c.R0.toFixed(2)} → ${c.R1.toFixed(2)}`);
+  check('BZ 在独立小窗里，实空间取景不受它影响', Math.abs(c.R1 - c.R0) < 1e-6, `${c.R0.toFixed(2)} → ${c.R1.toFixed(2)}`);
+  check('小窗缩放由 bzScale 控制相机 zoom', c.z1 !== c.z0, `${c.z0} → ${c.z1}`);
   check('关掉开关 → BZ 对象被清干净（无泄漏）',
     c.cleared && c.mats === 0 && c.geos === 0 && c.tex === 0, JSON.stringify(c));
 }
@@ -163,22 +170,24 @@ if (await boot('_bz_hex.cif')) {
     return { lattice: p.lattice, faces: p.bzInfo.faces, vertices: p.bzInfo.vertices,
       seg: p.segments.length, path: p.pathString, warns: p.warnings };
   })()`);
-  check('六方 hP 自动判定 → hex 标准路径', h.lattice === 'hex' && h.seg === 9, `${h.lattice}/${h.seg}`);
+  check('六方 hP 自动判定 → hex 标准路径', h.lattice === 'hex' && h.seg === 17, `${h.lattice}/${h.seg}`);
   check('六方 BZ 是六棱柱（12 顶点 / 8 面）', h.faces === 8 && h.vertices === 12, `${h.vertices}/${h.faces}`);
-  check('六方路径含 Γ–M–K–Γ 与 K–H 断点', h.path.includes('Γ–M–K–Γ') && h.path.includes('K–H'), h.path);
+  check('六方 HPKOT 路径含 Γ–M–K–Γ 与 M–H', h.path.includes('Γ–M–K–Γ') && h.path.includes('M–H'), h.path);
 }
 
 if (await boot('_bz_tri.cif')) {
+  const t0 = await ev(`(() => { const V=__viewer,p=V.kpath.current(); return {mode:p.mode,lattice:p.lattice,seg:p.segments.length,variant:p.variant}; })()`);
+  check('三斜 → HPKOT aP 标准路径', t0.mode === 'standard' && t0.lattice === 'ap' && /^aP[23]$/.test(t0.variant), JSON.stringify(t0));
   const t = await ev(`(() => {
-    const V = __viewer, p = V.kpath.current();
+    const V = __viewer; V.state.kLattice = 'geometric'; V.hooks.refreshBZUI();
+    const p = V.kpath.current();
     return { mode: p.mode, lattice: p.lattice, seg: p.segments.length,
       warn: p.warnings.join(' | '), label: V.U.bzWarnCtrl.getValue(),
       title: V.U.bzWarnCtrl.domElement.title, path: V.U.bzPathCtrl.getValue() };
   })()`);
-  check('三斜 → 回落几何推荐（非标准）', t.mode === 'geometric' && t.lattice === null, `${t.mode}/${t.lattice}`);
-  check('几何推荐由 BZ 面心生成线段', t.seg >= 3 && t.seg <= 8, String(t.seg));
-  check('面板明确提示「非 Setyawan 标准约定」', t.warn.includes('不是 Setyawan 标准约定') && t.label.includes('⚠'), t.label.slice(0, 60));
-  check('提示给出 SeeK-path / AFLOW 可操作指引', t.title.includes('SeeK-path') || t.warn.includes('SeeK-path'));
+  check('显式几何推荐由 BZ 面心生成线段', t.mode === 'geometric' && t.lattice === null && t.seg >= 3, `${t.mode}/${t.seg}`);
+  check('面板提示几何推荐不是标准约定', t.warn.includes('不是 HPKOT/SeeK-path 标准约定') && t.label.includes('⚠'), t.label.slice(0, 60));
+  check('提示给出 SeeK-path 可操作指引', t.title.includes('SeeK-path') || t.warn.includes('SeeK-path'));
 }
 
 if (await boot('_bz_nocell.xyz')) {
@@ -208,12 +217,12 @@ if (await boot('_bz_fcc.cif')) {
   check('导出用当前（常规）胞基 X=(0,1,0)', Math.abs(d.Xcell[0]) < 1e-9 && Math.abs(d.Xcell[1] - 1) < 1e-9, JSON.stringify(d.Xcell));
   check('VASP KPOINTS 是 Line-mode / reciprocal 且按段断开',
     d.vasp.includes('Line-mode') && d.vasp.includes('reciprocal') && d.vasp.includes('\n\n'));
-  check('VASP KPOINTS 每行都带高对称点标签', (d.vasp.match(/ ! /g) || []).length === 20,
+  check('VASP KPOINTS 每行都带高对称点标签', (d.vasp.match(/ ! /g) || []).length === 22,
     String((d.vasp.match(/ ! /g) || []).length));
   check('k 点清单含两套分数坐标与完整路径', d.txt.includes('frac_prim') && d.txt.includes('frac_cell') && d.txt.includes('Γ–X'));
   check('JSON 含 BZ 网格 / 6 个点 / 10 条线段',
-    d.jsBZ === 24 && d.jsPoints === 6 && d.jsSeg === 10, `${d.jsBZ}/${d.jsPoints}/${d.jsSeg}`);
-  check('GUI 下拉 = auto + 6 标准格 + geometric', d.opts === 8 && d.lattices === 6, `${d.opts}/${d.lattices}`);
+    d.jsBZ === 24 && d.jsPoints === 7 && d.jsSeg === 11, `${d.jsBZ}/${d.jsPoints}/${d.jsSeg}`);
+  check('GUI 下拉 = auto + 15 标准键 + geometric', d.opts === 17 && d.lattices === 15, `${d.opts}/${d.lattices}`);
 
   const m = await ev(`(() => {
     const V = __viewer;
@@ -228,7 +237,7 @@ if (await boot('_bz_fcc.cif')) {
       auto: r.lattice, panel: V.U.bzInfoCtrl.getValue() };
   })()`);
   check('手动切「几何推荐」→ 路径改为 BZ 面心径向线段', m.gMode === 'geometric' && m.gSeg > 0, `${m.gMode}/${m.gSeg}`);
-  check('手动切「简单立方」→ 6 条线段 + 冲突提示', m.cLattice === 'cub' && m.cSeg === 6 && m.cWarn, JSON.stringify([m.cLattice, m.cSeg, m.cWarn]));
+  check('手动切「简单立方」→ 11 条线段 + 冲突提示', m.cLattice === 'cub' && m.cSeg === 11 && m.cWarn, JSON.stringify([m.cLattice, m.cSeg, m.cWarn]));
   check('切回「自动」→ 面板重新显示 fcc 的 14 面', m.auto === 'fcc' && m.panel.includes('14 面'), m.panel);
 
   const e = await ev(`(() => {
@@ -238,18 +247,19 @@ if (await boot('_bz_fcc.cif')) {
     V.cell.set([[4,0,0],[0,4,0],[0,0,6]], c);
     const conflict = V.kpath.current();
     // 去掉过时的空间群声明（用户手动改了晶胞，原声明已不再适用）→ 自动判为 tP
-    c.spaceGroup = null; V.hooks.refreshBZUI();
+    c.spaceGroup = null; c.declaredSystem = null; V.hooks.refreshBZUI();
     const p = V.kpath.current();
     return { before, after: V.U.bzInfoCtrl.getValue(), lattice: p.lattice, faces: p.bzInfo.faces,
       conflictMode: conflict.mode, conflictWarn: conflict.warnings.join(' '),
       group: !!V.bz.state().group, showBZ: V.state.showBZ };
   })()`);
   check('改晶胞但保留 F 声明 → 不硬套 fcc，明确回落几何推荐',
-    e.conflictMode === 'geometric' && e.conflictWarn.includes('体心四方'), e.conflictMode);
+    e.conflictMode === 'geometric' && e.conflictWarn.includes('四方格心 F'), e.conflictMode);
   check('更新元数据后 → BZ 与路径自动重算（cP → tP，14 面 → 6 面）',
     e.lattice === 'tet' && e.faces === 6, `${e.lattice}/${e.faces}`);
   check('改晶胞后面板信息随之刷新', e.before !== e.after && e.after.includes('6 面'), e.after);
-  check('改晶胞不擅自打开 BZ 显示（保持用户开关）', e.showBZ === false && e.group === false);
+  // 三维/二维统一默认关；改晶胞不应擅自打开它。
+  check('改晶胞不擅自打开 BZ（三维/二维统一默认关）', e.showBZ === false);
 }
 
 // ============ 分屏：per-pane 隔离（铁律）============
@@ -261,7 +271,7 @@ if (await boot('_bz_fcc.cif')) {
     V.state.showBZ = true; V.state.kLattice = 'fcc'; V.hooks.refreshBZUI();
     const g0 = V.bz.state(p0).group;
     const txt0 = V.U.bzInfoCtrl.getValue();
-    const t = await (await fetch('/atest/_bz_hex.cif')).text();
+    const t = await (await fetch('/atest/_tmp/_bz_hex.cif')).text();
     await V.loadFiles([new File([t], '_bz_hex.cif')]);       // 载入 = 新开子窗口
     const p1 = V.panes.active();
     V.state.showBZ = true; V.state.kLattice = 'auto'; V.hooks.refreshBZUI();
@@ -285,6 +295,159 @@ if (await boot('_bz_fcc.cif')) {
 }
 
 // ---- 汇总 ----
+// ============ HPKOT tI / mC（用户提供 VBiO4 三个结构）============
+console.log('\n=== SeeK-path/HPKOT 对照：VBiO4 四方(tI) / 正交(oP) / 单斜(mC) ===');
+const hpkot = await ev(`(async () => {
+  const V = __viewer;
+  V.state.kLattice = 'auto';
+  const cases = [
+    { n: 'VBiO4.poscar_四方.poscar', sg: 88, bravais: 'tI', needle: 'S₀' },
+    { n: 'VBiO4.poscar_正交.poscar', sg: 60, bravais: 'oP', needle: 'X–U' },
+    { n: 'VBiO4.单斜.poscar', sg: 15, bravais: 'mC', needle: 'I₂' },
+  ];
+  const out = [];
+  for (const t of cases) {
+    V.clearAll();
+    let txt = '';
+    try { txt = await (await fetch('/atest/kpath_cif/' + encodeURIComponent(t.n))).text(); }
+    catch (e) { out.push({ n: t.n, error: 'fetch: ' + e.message }); continue; }
+    await V.loadFiles([new File([txt], t.n)]);
+    await V.crystal.determine({ symprec: 0.01 });
+    const r = V.crystal.current().result || {};
+    const kp = V.kpath.current();
+    const cur = V.cell.vectors(V.store.cubes[V.state.molCube]);
+    const prim = kp && kp.primitive && kp.primitive.C;
+    out.push({ n: t.n, want: t, sg: r.number, bravais: r.bravaisClass,
+      mode: kp && kp.mode, lattice: kp && kp.lattice, path: kp && kp.pathString,
+      ratio: prim ? V.cell.volume(prim) / V.cell.volume(cur) : null });
+  }
+  // 原胞小盒：showBZ 关闭也应存在，挂在活动子窗口，13 个子对象（12 棱 + 标签）
+  V.clearAll();
+  const txt = await (await fetch('/atest/kpath_cif/' + encodeURIComponent('VBiO4.poscar_四方.poscar'))).text();
+  await V.loadFiles([new File([txt], 'tI.poscar')]);
+  await V.crystal.determine({ symprec: 0.01 });
+  V.state.showBZ = false; V.state.showPrimitiveCell = true; V.hooks.refreshBZUI();
+  const pane = V.session.active;
+  const g = pane.primitiveCell && pane.primitiveCell.group;
+  return { cases: out, primBox: { ok: !!g, name: g && g.name, children: g && g.children.length,
+    bz: !!V.bz.state().group } };
+})()`);
+if (hpkot && hpkot.__err) check('HPKOT 用例执行无异常', false, hpkot.__err);
+else {
+  for (const r of hpkot.cases) {
+    check(`${r.n}：moyo 判定 ${r.want.sg} / ${r.want.bravais}`,
+      r.sg === r.want.sg && r.bravais === r.want.bravais, JSON.stringify([r.sg, r.bravais, r.error]));
+    check(`${r.n}：自动走标准 HPKOT 路径且含 ${r.want.needle}`,
+      r.mode === 'standard' && r.path && r.path.includes(r.want.needle),
+      JSON.stringify([r.mode, r.lattice, r.path]));
+    if (r.want.bravais !== 'oP') {
+      check(`${r.n}：原胞体积约为常规胞一半`, r.ratio > 0.48 && r.ratio < 0.52, String(r.ratio));
+    }
+  }
+  check('原胞小盒独立于 BZ 开关显示', hpkot.primBox.ok && hpkot.primBox.name === 'primitive-cell-mini'
+    && hpkot.primBox.children === 14 && hpkot.primBox.bz === false, JSON.stringify(hpkot.primBox));
+}
+
+// ============ 2D：检测 + 用户选择维度 ============
+console.log('\n=== 2D：真空层检测与二维/三维切换 ===');
+if (await boot('_bz_2d.poscar')) {
+  const d = await ev(`(() => {
+    const V = __viewer;
+    V.state.bzDimMode = "2d"; V.hooks.refreshBZUI();
+    const p = V.kpath.current();
+    V.state.showBZ = true; V.hooks.refreshBZUI();
+    const g = V.bz.state().group;
+    const k2dVisible = !!(V.U.bzModeCtrl && V.U.bzModeCtrl.domElement && V.U.bzModeCtrl.domElement.style.display !== 'none');
+    V.state.bzDimMode = "3d"; V.hooks.refreshBZUI();
+    const p3 = V.kpath.current();
+    return { dim: p && p.dim, lattice: p && p.lattice, path: p && p.pathString,
+      k2dVisible, bz: !!g, bzFaces: p && p.bzInfo.faces,
+      dim3: p3 && p3.dim, path3: p3 && p3.pathString };
+  })()`);
+  check('二维检测：graphene 自动走 2D HEX2D', d.dim === '2d' && d.lattice === '2d-hex' && d.path === 'Γ–M–K–Γ', JSON.stringify(d));
+  check('二维检测：显示二维/三维切换开关', d.k2dVisible === true, String(d.k2dVisible));
+  check('二维 BZ 生成平面多边形', d.bz && d.bzFaces === 1, `${d.bz}/${d.bzFaces}`);
+  check('用户切回三维：同一结构走 HPKOT hP', d.dim3 === '3d' && /A–L/.test(d.path3 || ''), JSON.stringify([d.dim3, d.path3]));
+}
+
+// ============ 全部 3D CIF：高对称点不得越出 BZ ============
+console.log('\n=== 全部 3D CIF：高对称点必须在 BZ 内 ===');
+const sweep = await ev(`(async () => {
+  const V = __viewer;
+  V.state.bzDimMode = "3d";
+  const list = await (await fetch('/atest/kpath_cif/')).text();
+  const files = [...list.matchAll(/href="([^"]+\.cif)"/g)].map(m => m[1]).sort();
+  const bad = [], errors = [], rows = [];
+  for (const fn of files) {
+    try {
+      V.clearAll();
+      document.getElementById('err').style.display = 'none';   // 清掉上一轮判定失败的弹层
+      const txt = await (await fetch('/atest/kpath_cif/' + fn)).text();
+      await V.loadFiles([new File([txt], fn)]);
+      // 按用户真实顺序：先打开 BZ 显示（用文件声明的 meta 建一次），再点「判定空间群」，
+      // 判定后 3D 必须按新规划自动重建（v1.19.1 曾因 refreshBZUI 去重 key 缺规划项而不刷新）。
+      V.state.showBZ = true; V.hooks.refreshBZUI();
+      const symOk = await V.crystal.determine({ symprec: 0.01 });
+      const p = V.kpath.current();
+      if (!p) { errors.push([fn, 'no plan']); continue; }
+      let outside = 0, maxR = 0, worst = '';
+      for (const q of p.points) {
+        const r = Math.hypot(...q.cart) / p.bz.radius;
+        if (r > maxR) { maxR = r; worst = q.key; }
+        for (const G of p.bz.planes) {
+          const d = q.cart[0]*G[0] + q.cart[1]*G[1] + q.cart[2]*G[2]
+            - (G[0]*G[0] + G[1]*G[1] + G[2]*G[2]) / 2;
+          if (d > 1e-6) { outside++; break; }
+        }
+      }
+      const c = V.store.cubes[V.state.molCube];
+      const r = V.crystal.current().result || {};
+      // 判定后的 3D 组（determine 内部已 refreshBZUI；这里故意不再手动刷新，验证自动重建）
+      const st = V.bz.state(), g = st && st.group;
+      let meshes = 0, sprites = 0;
+      if (g) g.traverse(o => { if (o.isSprite) sprites++; else if (o.isMesh) meshes++; });
+      const uniq = new Set(p.points.filter(q => q.key !== 'G' && q.key !== 'Gamma')
+        .map(q => q.cart.map(x => x.toFixed(5)).join(','))).size;
+      const sym = c.symState || {};
+      // 对称性信息区（.symTree）与错误弹层（#err）：成功→「基于结构判定」；失败→「判定失败」+ 弹层可见
+      const tree = document.querySelector('.symTree');
+      const infoSrc = !!(tree && tree.textContent.includes('来源：基于结构判定'));
+      const infoErr = !!(tree && tree.textContent.includes('最近一次判定失败'));
+      const popup = document.getElementById('err').style.display;
+      rows.push({ fn, variant: p.variant, lattice: p.lattice, sg: r.number, bravais: r.bravaisClass,
+        nat: c.atoms.length, pts: p.points.length, seg: p.segments.length,
+        outside, maxR: +maxR.toFixed(3), worst, valid: p.bz.valid,
+        disp: !!g, meshes, sprites, wantSprites: uniq + 1,
+        symOk: !!symOk, src: sym.source, err: sym.lastError || null,
+        infoSrc, infoErr, popup });
+      if (outside || !p.bz.valid || maxR > 1 + 1e-6
+        || !g || sprites < uniq + 1 || meshes < p.bz.edges.length + p.segments.length
+        || (!!symOk && (sym.source !== 'moyo' || !infoSrc))
+        || (!symOk && (!sym.lastError || !infoErr || popup !== 'grid'))) {
+        bad.push({ fn, variant: p.variant, outside, maxR, worst, valid: p.bz.valid,
+          disp: !!g, meshes, sprites, wantSprites: uniq + 1,
+          symOk: !!symOk, src: sym.source, err: sym.lastError || null,
+          infoSrc, infoErr, popup });
+      }
+    } catch (e) { errors.push([fn, e.message]); }
+  }
+  return { n: files.length, bad, errors, rows };
+})()`);
+if (sweep && sweep.rows) {
+  console.log('  文件 | 变体 | SG | 点/段 | 越界 | r/R | BZ(mesh/sprite) | 判定→来源(信息区/弹层)');
+  for (const r of sweep.rows) {
+    console.log(`  ${r.fn} | ${r.variant} | ${r.sg ?? '-'} | ${r.pts}/${r.seg} | ${r.outside} | ${r.maxR} | ${r.disp ? r.meshes + '/' + r.sprites : '×'} | ${r.symOk ? `moyo→${r.src}(${r.infoSrc ? '✓' : '✗'})` : `失败→弹层${r.popup === 'grid' ? '✓' : '✗'}/信息区${r.infoErr ? '✓' : '✗'}`}`);
+  }
+}
+check('全部 3D CIF 的高对称点均在 BZ 内',
+  sweep && sweep.n > 0 && sweep.bad.length === 0 && sweep.errors.length === 0,
+  JSON.stringify({ n: sweep && sweep.n, bad: sweep && sweep.bad.slice(0, 4), errors: sweep && sweep.errors.slice(0, 4) }));
+// 文件名里的变体是夹具的“承诺”，实测变体漂了（换文件、判定规则改动）必须当场发现，
+// 否则 README 的覆盖表会静默失真 —— 上一轮就是因此把 cF1/oI2/oI3 等标错。
+const drift = ((sweep && sweep.rows) || []).filter(r => !String(r.fn).startsWith(r.variant + '_'));
+check('每个 CIF 文件名与本文件实测变体一致（夹具不漂移）', sweep && sweep.rows && drift.length === 0,
+  JSON.stringify(drift.map(m => [m.fn, m.variant])));
+
 const failed = results.filter(([, ok]) => !ok);
 console.log(`\n${'─'.repeat(60)}\n${results.length - failed.length}/${results.length} passed`);
 if (failed.length) console.log('失败项：' + failed.map(([n]) => n).join('、'));

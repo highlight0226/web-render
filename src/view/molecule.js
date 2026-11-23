@@ -16,7 +16,7 @@
 //    「分子来源」只决定哪一份设置被 GUI 编辑。同坐标结构跳过，避免重影。
 
 import * as THREE from 'three';
-import { state, ATOM_LOOKS, MODE_NAMES, BOND_STYLE_NAMES, BOND_ORDER_MODE_NAMES, PERIODIC_CAP_MOL, molDispFor } from '../app/state.js';
+import { state, ATOM_LOOKS, MODE_NAMES, BOND_ORDER_MODE_NAMES, PERIODIC_CAP_MOL, molDispFor } from '../app/state.js';
 import { colorOf, ballRadius, vdwOfZ, hillFormula, formulaWeight } from '../io/periodic_table.js';
 import { store } from '../app/store.js';
 import { session } from '../app/session.js';
@@ -33,6 +33,7 @@ import {
 } from '../geom/bonds.js';
 import { applyBondOrderMode } from '../geom/bond_order.js';
 import { buildCellBox, disposeCellBox } from './cell_box.js';
+import { buildSymmetry } from './symmetry_view.js';
 
 /**
  * 某个子窗口的分子层状态（molGroup 球棍 / lineGroup 线式 / atomMats 元素材质）。
@@ -280,7 +281,7 @@ function addAtomsTo(col, atoms, bonds, mode, opts, disp) {
     for (const raw of bonds) {
       if (raw.i >= atoms.length || raw.j >= atoms.length) continue;
       const ai = atoms[raw.i], aj = atoms[raw.j];
-      const bd = applyBondStyle(raw, disp.bondStyle);
+      const bd = applyBondStyle(raw);
       const perp = perps ? perps.get(`${raw.i},${raw.j}`) : undefined;
       const sides = sidesMap ? sidesMap.get(`${raw.i},${raw.j}`) : undefined;
       if (truncate) {
@@ -329,7 +330,7 @@ function addLines(atoms, bonds, opts, disp) {
   const perps = opts && opts.perps;
   for (const raw of bonds) {
     if (raw.i >= atoms.length || raw.j >= atoms.length) continue;
-    const bd = applyBondStyle(raw, disp.bondStyle);
+    const bd = applyBondStyle(raw);
     const ai = atoms[raw.i], aj = atoms[raw.j];
     const ci = colorOf(ai.Z, disp.atomColor), cj = colorOf(aj.Z, disp.atomColor);
     if (truncate) {
@@ -459,8 +460,7 @@ function renderOneMolecule(c, disp, pane, st, opts) {
     + `／${bo.stats.from}：${multi} 根多重键${resonant ? ` + ${resonant} 根共振键` : ''}${aromTag}`
     + `${bo.stats.capped ? `，${bo.stats.capped} 根因价态上限降为单键` : ''}`
     + `${(bo.stats.valenceUnder || bo.stats.valenceOver) ? `，${bo.stats.valenceUnder} 个原子价态不足 / ${bo.stats.valenceOver} 个超价` : ''}`
-    + '）'
-    + (disp.bondStyle !== 'auto' ? `（键型已强制为「${BOND_STYLE_NAMES[disp.bondStyle] || disp.bondStyle}」）` : '');
+    + '）';
   const ftag = nFrames > 1 ? `，第 ${fi} / ${nFrames - 1} 帧` : '';
   const flab = frameLabel(c, fi);
   const text = `分子：${c.name}${ftag}${flab ? `（${flab}）` : ''}，${atoms.length} 原子（${ptag}），${bonds.length} 键${btag}，`
@@ -477,6 +477,25 @@ function renderOneMolecule(c, disp, pane, st, opts) {
  * 「分子来源」下拉只决定**哪一份设置被 GUI 编辑**、状态栏显示谁。
  * 原子集完全相同的结构（_density.cube 与 _totesp.cube）仍跳过绘制，避免 z-fighting。
  */
+/**
+ * 把「活动分子的兼容入口」重指到第 i 个分子**已建好的视图**，不重建几何。
+ * 切分子下拉时 lil-gui 会先写 `state.molCube`（→ pane.molCube），所以 selectMolecule 里
+ * `pane.molCube === i` 恒真、拿不到"变化前"的值；此时 st.molGroup 仍指向旧分子，
+ * 任何走兼容入口的代码（对称元素、显示开关）都会作用在旧分子上。
+ * @returns {boolean} 视图存在并重指成功；false 表示需要全量 buildMolecule
+ */
+export function retargetActiveMolecule(pane, i) {
+  const st = pane && pane.mol;
+  if (!st || !st.views) return false;
+  const cube = store.cubes[i];
+  const v = st.views.get(cube);
+  if (!v) return false;
+  st.molGroup = v.group;
+  st.lineGroup = v.lineGroup;
+  if (v.stats) { st.rawBonds = v.stats.rawBonds; st.bonds = v.stats.bonds; }
+  return true;
+}
+
 export function buildMolecule() {
   const pane = session.active;
   disposeMolecule();
@@ -511,6 +530,7 @@ export function buildMolecule() {
     : '';
   if (activeText) status(activeText + extra);
   buildCellBox();       // 每个分子按自己的 showCell/颜色/粗细画盒
+  buildSymmetry();      // 点群对称元素（开关关 / 未判定时直接清空）
 }
 
 /** 显示/隐藏**当前分子**（球棍与线两套对象一起切）；其它分子按它们自己的 showMol 各自保持 */

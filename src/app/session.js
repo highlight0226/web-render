@@ -14,6 +14,12 @@
 export const session = {
   panes: [],
   active: null,
+  /**
+   * 倒空间专用**浮动子窗口**（v1.21.0）：不属于 panes 列表（不参与分屏排布/标签/联动），
+   * 渲染时叠加在活动子窗口左上角。结构由 view/panes.js 创建，字段与 pane 同构
+   * （camera/controls/group/bz/primitiveCell…），但 cubes 恒为空——它只画 k 空间。
+   */
+  overlay: null,
 };
 
 /** 当前活动子窗口（没有子窗口时为 null） */
@@ -63,6 +69,27 @@ export function rectsOf(W, H, mode) {
     // 行号从上往下数：第 0 行贴顶 → y = H - (r+1)*ch
     return { pane: p, x: c * cw, y: H - (r + 1) * ch, w: cw, h: ch };
   });
+}
+
+/**
+ * 倒空间浮动小窗在**某个子窗口矩形内**的位置（左上角，约 1/3 宽，近方形）。
+ * 坐标与 rectsOf 一致（原点左下）。
+ * @param {{x:number,y:number,w:number,h:number}} rect 宿主子窗口矩形
+ * @returns {{x:number,y:number,w:number,h:number}}
+ */
+export function overlayRect(rect) {
+  const w = Math.round(Math.max(120, Math.min(rect.w * 0.36, rect.h * 0.5)));
+  const h = Math.round(w * 0.86);
+  return { x: rect.x + 12, y: rect.y + rect.h - h - 12, w, h };
+}
+
+/** 画布坐标（clientX/clientY）→ 是否落在倒空间浮动小窗里 */
+export function overlayHit(rect, canvasRect, clientX, clientY) {
+  const o = overlayRect(rect);
+  const px = clientX - canvasRect.left;
+  const py = clientY - canvasRect.top;
+  const top = canvasRect.height - (o.y + o.h);
+  return px >= o.x && px <= o.x + o.w && py >= top && py <= top + o.h;
 }
 
 /** 画布坐标（clientX/clientY）→ 落在哪个矩形里；不在任何矩形内返回 null */

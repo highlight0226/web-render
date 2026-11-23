@@ -94,13 +94,11 @@ export function detectBonds(atoms, opts) {
 export const BOND_TYPES = ['solid', 'dashed', 'mixed', 'aromatic'];
 
 /**
- * 界面「键型」下拉的覆盖规则（枚举本体 BOND_STYLES 在 app/state.js，与 MODES 等放一起）。
- *   auto    → 完全按文件（或距离判据）给的键级与键型
- *   single/double/triple → 键级改成 1/2/3，键型一律实线
- *   dashed  → 键级保留（双键虚线 = 两条虚线），键型改虚线
- *   mixed   → 键型改「一实一虚」（单键会变成一实一虚两股）
+ * 键级/键型的**规范化**：order 钳到 1..3、type 缺省为 solid。
+ * （v1.21.17 起界面不再提供「键型」强制下拉 —— 键型一律按文件/距离判据来，本函数只做规范化。
+ *  保留 style 参数的分支是为了不破坏既有调用与将来可能的导出选项。）
  * @param {{i:number,j:number,order?:number,type?:string}} bd
- * @param {string} style BOND_STYLES 的代码
+ * @param {string} [style] 不传 = auto（只规范化）
  */
 export function applyBondStyle(bd, style) {
   let order = Math.max(1, Math.min(3, Math.round(bd.order || 1)));

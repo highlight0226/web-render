@@ -57,16 +57,24 @@ export function fracToK(B, f) {
   return add(add(mul(B[0], f[0]), mul(B[1], f[1])), mul(B[2], f[2]));
 }
 
-/** 倒空间笛卡尔坐标 → 分数坐标（相对 B_i） */
-export function kToFrac(B, k) {
-  const M = axisMatrix(B);          // 列 = B_i
-  const I = inv3(M);
-  if (!I) return null;
-  return [
+/**
+ * kToFrac 的快版：同一组倒格矢 B 要对多个 k 点反算时，先把 B⁻¹ 求一次。
+ * 路径规划里每个高分点都要 kToFrac(B, cart)，原实现每点一次 inv3(axisMatrix(B))。
+ * @returns {(k:number[]) => number[]|null}
+ */
+export function makeKToFrac(B) {
+  const I = inv3(axisMatrix(B));
+  if (!I) return () => null;
+  return (k) => [
     I[0][0] * k[0] + I[0][1] * k[1] + I[0][2] * k[2],
     I[1][0] * k[0] + I[1][1] * k[1] + I[1][2] * k[2],
     I[2][0] * k[0] + I[2][1] * k[1] + I[2][2] * k[2],
   ];
+}
+
+/** 倒空间笛卡尔坐标 → 分数坐标（相对 B_i）；多点调用请用 makeKToFrac 复用逆矩阵 */
+export function kToFrac(B, k) {
+  return makeKToFrac(B)(k);
 }
 
 /** 初始立方体：足够大，保证一定包含整个第一布里渊区（R = 2·max|B_i|） */
@@ -284,13 +292,14 @@ export function geometricHighPoints(bz, opts = {}) {
   const q = 1e-6 * Math.max(1, bz.radius);
   const seen = new Map();
   const out = [];
+  const toFrac = makeKToFrac(bz.B);   // B 固定：逆矩阵只求一次，不在循环里重复
   for (const k of raw) {
     if (len(k) < q) continue;
     const s = canonicalSign(k);
     const key = s.map(x => Math.round(x / q)).join(',');
     if (seen.has(key)) continue;
     seen.set(key, 1);
-    const f = kToFrac(bz.B, s);
+    const f = toFrac(s);
     if (!f) continue;
     out.push({ label: `P${out.length + 1}`, frac: f, cart: s });
   }

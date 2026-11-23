@@ -12,7 +12,7 @@
 //               --remote-debugging-port=9282 --user-data-dir=C:/tmp/edgeTest about:blank
 //   3) node tools/regress_features.mjs [--cdp 9282] [--base http://127.0.0.1:8000]
 //
-// 测试夹具由本脚本**现场合成**到 atest/，不需要额外准备。
+// 测试夹具由本脚本**现场合成**到 atest/_tmp/，不需要额外准备。
 // （_syn.cube 若缺失也会按 regress.mjs 的同参数补一份，两个脚本可独立运行。）
 // 退出码 0 = 全过，2 = 有失败。
 
@@ -25,7 +25,7 @@ const argOf = (k, d) => { const i = argv.indexOf(k); return i >= 0 && argv[i + 1
 
 // ---- 现场合成夹具 ----
 const here = path.dirname(fileURLToPath(import.meta.url));
-const atest = path.join(here, '..', 'atest');
+const atest = path.join(here, '..', 'atest', '_tmp');
 fs.mkdirSync(atest, { recursive: true });
 // 苯环 12 原子（6 C + 6 H，C–C 1.398 Å）——键级相关断言全用它，脚本自带不依赖 atest 里的人工夹具
 const BENZ_C = [[1.3980,0,0],[0.6990,1.2107,0],[-0.6990,1.2107,0],[-1.3980,0,0],[-0.6990,-1.2107,0],[0.6990,-1.2107,0]];
@@ -43,6 +43,13 @@ const FIX = {
                 '3 H1  -1.234 0.928 0.000 H   1 UNL1 0.000',
                 '4 H2  -1.234 -0.928 0.000 H   1 UNL1 0.000',
                 '@<TRIPOS>BOND', '1 1 2 2', '2 1 3 1', '3 1 4 1'].join('\n'),
+  // 第二个分子（带晶胞）——「盒按分子独立」用例自带，不再依赖 regress_bz_kpath 的产物
+  '_mini_cell.cif': ["data_mini", "_symmetry_space_group_name_H-M 'P 1'", '_symmetry_Int_Tables_number 1',
+                     '_cell_length_a 3.0', '_cell_length_b 3.0', '_cell_length_c 3.0',
+                     '_cell_angle_alpha 90', '_cell_angle_beta 90', '_cell_angle_gamma 90',
+                     'loop_', '_atom_site_label', '_atom_site_type_symbol',
+                     '_atom_site_fract_x', '_atom_site_fract_y', '_atom_site_fract_z',
+                     'C1 C 0.0 0.0 0.0'].join('\n'),
   '_nobox.xyz': ['3', 'no cell here', 'C 0.000 0.000 0.000', 'O 1.200 0.000 0.000', 'C 2.400 0.000 0.000'].join('\n'),
   // MDL V2000，苯环交替 3 根双键（Kekulé 式）→ 文件键级档应得 6 根多重键
   '_benzene.mol': ['benzene (Kekule)', '  viewer-fixture', '', ' 12 12  0  0  0  0            999 V2000',
@@ -63,6 +70,13 @@ const FIX = {
                    'END'].join('\n'),
 };
 for (const [n, t] of Object.entries(FIX)) fs.writeFileSync(path.join(atest, n), t);
+
+/* 键级夹具集（bond_*）由 tools/make_bond_fixtures.mjs 生成：缺了就现场跑一次，
+   否则那 14 条断言会被静默跳过（踩过一次：atest 清空后 features 只剩 88 项）。 */
+if (!fs.existsSync(path.join(atest, 'bond_benzene_noinfo.xyz'))) {
+  const { execFileSync } = await import('node:child_process');
+  execFileSync(process.execPath, [path.join(here, 'make_bond_fixtures.mjs')], { stdio: 'inherit' });
+}
 
 // 功能一用到的 _syn.cube 由 regress.mjs 生成；单独跑本脚本时补一份（同参数）
 const synCube = path.join(atest, '_syn.cube');
@@ -119,7 +133,7 @@ async function boot(url) {
 
 // ============ 功能三：多帧 ============
 console.log('\n=== 功能三：多帧（帧序数从 0 起） ===');
-if (await boot(`${BASE}/index.html?load=/atest/_traj.xyz`)) {
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/_traj.xyz`)) {
   const f = await ev(`(() => {
     const c = __viewer.store.cubes[__viewer.state.molCube];
     return { frames: __viewer.frames.count(c), labels: c.frames ? c.frames.map(x=>x.label) : [],
@@ -339,7 +353,7 @@ if (await boot(`${BASE}/index.html?load=/atest/_traj.xyz`)) {
   check('下拉项分别路由到 load / import / insert 三条路径',
     routed.seen === 'file,import,insert' && routed.shown === false, JSON.stringify(routed));
 
-  await boot(`${BASE}/index.html?load=/atest/_nobox.xyz`);
+  await boot(`${BASE}/index.html?load=/atest/_tmp/_nobox.xyz`);
   const single = await ev(`JSON.stringify({disp: __viewer.U.frameFolder.domElement.style.display, n: __viewer.frames.current()})`);
   check('单帧文件 → 面板隐藏、帧数 1', single === '{"disp":"none","n":1}', single);
 
@@ -379,7 +393,7 @@ if (await boot(`${BASE}/index.html?load=/atest/_traj.xyz`)) {
 
 // ============ 功能二：键型多样化 ============
 console.log('\n=== 功能二：键型多样化 ===');
-if (await boot(`${BASE}/index.html?load=/atest/_dbl.mol2`)) {
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/_dbl.mol2`)) {
   const b = await ev(`(() => {
     const c = __viewer.store.cubes[__viewer.state.molCube];
     return c.bonds.map(x => [x.i, x.j, x.order, x.type]);
@@ -410,7 +424,7 @@ if (await boot(`${BASE}/index.html?load=/atest/_dbl.mol2`)) {
 
 // ============ 功能一：晶胞参数 ============
 console.log('\n=== 功能一：晶胞参数（两形式联动 + 手动指定） ===');
-if (await boot(`${BASE}/index.html?load=/atest/_syn.cube`)) {
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/_syn.cube`)) {
   const c0 = await ev(`(() => {
     const c = __viewer.store.cubes[__viewer.state.molCube];
     const p = __viewer.cell.params(__viewer.cell.vectors(c));
@@ -531,7 +545,7 @@ if (await boot(`${BASE}/index.html?load=/atest/_syn.cube`)) {
   check('矩阵改动仍与参数侧联动（a 同步为 14.25）',
     Math.abs(mat.paramShown - 14.25) < 1e-3 && mat.matShown === true, JSON.stringify(mat));
 
-  await boot(`${BASE}/index.html?load=/atest/_nobox.xyz`);
+  await boot(`${BASE}/index.html?load=/atest/_tmp/_nobox.xyz`);
   const man = await ev(`(() => {
     const before = __viewer.store.cubes[__viewer.state.molCube].hasCell !== false;
     const okSet = __viewer.cell.set([[10,0,0],[0,10,0],[0,0,10]]);
@@ -558,7 +572,7 @@ if (await boot(`${BASE}/index.html?load=/atest/_syn.cube`)) {
 
 // ============ 功能二补充：三档键级来源 / 芳香键 / 多键粗细 / 价态体检 ============
 console.log('\n=== 功能二补充：多键开关（v1.14.0） ===');
-if (await boot(`${BASE}/index.html?load=/atest/_benzene.mol`)) {
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/_benzene.mol`)) {
   const gui = await ev(`(() => {
     const V = __viewer;
     let ctrl = null;
@@ -672,7 +686,7 @@ if (await boot(`${BASE}/index.html?load=/atest/_benzene.mol`)) {
 }
 
 // 「基于文件」在完全无键信息的文件上**不再推断**（2026-11-13 用户要求）→ 全单键
-if (await boot(`${BASE}/index.html?load=/atest/bond_benzene_noinfo.xyz`)) {
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/bond_benzene_noinfo.xyz`)) {
   const none = await ev(`(() => {
     const V = __viewer, c = V.store.cubes[V.state.molCube];
     const rods = () => { let n = 0; V.session.active.mol.molGroup.traverse(o => {
@@ -705,7 +719,7 @@ for (const [file, want] of [
   ['bond_pyrrole.xyz', { rings: 1, ringBonds: 5, kekule: 2 }],
   ['bond_cyclohexane.xyz', { rings: 0, ringBonds: 0, kekule: 0 }],
 ]) {
-  if (!(await boot(`${BASE}/index.html?load=/atest/${file}`))) continue;
+  if (!(await boot(`${BASE}/index.html?load=/atest/_tmp/${file}`))) continue;
   const r = await ev(`(() => {
     const V = __viewer, c = V.store.cubes[V.state.molCube];
     const st = V.session.active.mol;
@@ -727,7 +741,7 @@ for (const [file, want] of [
 }
 
 // 芳香键的「内圈虚线」：共用边必须两侧都给方向（否则有一侧会画到环外）
-if (await boot(`${BASE}/index.html?load=/atest/bond_naphthalene.xyz`)) {
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/bond_naphthalene.xyz`)) {
   const sd = await ev(`(() => {
     const V = __viewer;
     V.state.bondOrderMode = 'distance'; V.buildMolecule();
@@ -756,7 +770,7 @@ if (await boot(`${BASE}/index.html?load=/atest/bond_naphthalene.xyz`)) {
 }
 
 // 价态约束键级：开关到底改变什么（中心碳连 3 根 1.35 Å 短键）
-if (await boot(`${BASE}/index.html?load=/atest/bond_overvalence.xyz`)) {
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/bond_overvalence.xyz`)) {
   const cap = await ev(`(() => {
     const V = __viewer, c = V.store.cubes[V.state.molCube];
     V.state.bondOrderMode = 'distance'; V.buildMolecule();
@@ -783,7 +797,7 @@ if (await boot(`${BASE}/index.html?load=/atest/bond_overvalence.xyz`)) {
 }
 
 // 标准 PDB（无键级）→ 文件档**沿用文件连接、只按距离判键级**（不重推连接），否则这一档在 PDB 上等于「全单键」
-if (await boot(`${BASE}/index.html?load=/atest/_benzene.pdb`)) {
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/_benzene.pdb`)) {
   const info = await ev(`(() => {
     const V = __viewer, c = V.store.cubes[V.state.molCube];
     return { multi: c.bonds.filter(b => b.order > 1).length, src: c.bondOrderSource,
@@ -807,7 +821,7 @@ if (await boot(`${BASE}/index.html?load=/atest/_benzene.pdb`)) {
 }
 
 // 自由基：连接按纯距离判，价态只用于键级裁剪 → 少 1 价时报「价态不足」，不硬凑双键
-if (await boot(`${BASE}/index.html?load=/atest/bond_methyl_radical.xyz`)) {
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/bond_methyl_radical.xyz`)) {
   const rad = await ev(`(() => {
     const V = __viewer, c = V.store.cubes[V.state.molCube];
     const r = V.bondOrder.perceive(c.atoms, { singleScale: V.bondOrder.GV.single });
@@ -818,11 +832,11 @@ if (await boot(`${BASE}/index.html?load=/atest/bond_methyl_radical.xyz`)) {
 }
 
 // v1.15.0：同一子窗口里两个分子各自持有 showCell / 盒颜色 / 周期设置
-if (await boot(`${BASE}/index.html?load=/atest/_syn.cube`)) {
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/_syn.cube`)) {
   const cellTest = await ev(`(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms));
     __viewer.state.showCell = false; __viewer.buildMolecule();   // 让新插入的分子继承「不开盒」
-    const text = await (await fetch('/atest/_bz_sc.cif')).text();
+    const text = await (await fetch('/atest/_tmp/_mini_cell.cif')).text();
     const dt = new DataTransfer();
     dt.items.add(new File([text], 'mini.cif'));
     const el = document.getElementById('insert');
@@ -845,7 +859,7 @@ if (await boot(`${BASE}/index.html?load=/atest/_syn.cube`)) {
 }
 
 // v1.15.0：两个分子的多帧播放各自独立，切分子不打断对方的播放
-if (await boot(`${BASE}/index.html?load=/atest/_traj.xyz`)) {
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/_traj.xyz`)) {
   const play = await ev(`(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms));
     const V = __viewer, p = V.session.active;

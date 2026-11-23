@@ -7,6 +7,510 @@
 
 ---
 
+## [1.21.17] — 2026-11-23
+
+全代码审核（io/geom/view/app/ui 四路并行 + 人工验证每条结论），修复 16 项 + 移除 1 个冗余控件。
+
+### 会崩或静默产生错误数据（严重）
+- **BMP 导出**（`io/image_codec.js`）：行填充写成 `(w*3)%4`，正确是 `(4-w*3%4)%4`。
+  w=1/2 时写越界抛 RangeError，w=3 时每行少 2 字节 → 图像斜切。
+  顺手抽出 `encodeBMPBytes(data,w,h)` 纯函数（不依赖 Blob，可在 Node 单测）。
+- **MDL V2000 计数行**（`io/mol_reader.js`）：用 `split(/\s+/)[0]` 取原子数，
+  而原子数 ≥100 时这一行常写成 `100101`（中间无空格）→ 被读成"声明 10 万个原子"并拒绝文件。
+  改为固定列 `slice(0,3)/slice(3,6)`（非标准写法才回退 split），100/101/250 原子实测通过。
+- **点群误判**（`geom/point_group.js`）：阶数枚举没有几何约束，
+  弯曲 0.12 Å 的 CO2 被判成 **C16v**、单边弯 0.3 Å 判 **D16h**（三原子分子不可能有 16 重轴）。
+  根因：22.5° 旋转的弧位移 0.047 Å < tol，被当成合法操作。
+  新增 `maxShellCount()`：**n 重轴要求某个垂直壳层至少有 n 个原子**（2 个原子撑不起 C3+），
+  枚举上限按壳层收紧。修后弯曲 CO2 → C2v（物理正确），苯 D6h / SF6 Oh / C60 Ih 不受影响。
+
+### 功能/状态错误
+- **切子窗口后两个视图同时响应拖动**（`view/panes.js`）：`setOverlayFocused(false)` 在
+  `session.active = pane` 之前调用，它按 `p === session.active` 逐个设 enabled，
+  把刚禁用的旧窗又启用了。调整顺序。
+- **切「分子来源」后视图不更新**（`app/actions.js`）：lil-gui 先写 `state.molCube` 再调 onChange，
+  所以 `pane.molCube === i` 恒真、走早退分支，`st.molGroup` 仍指向旧分子
+  （对称元素/显示开关作用在旧分子上）。新增 `retargetActiveMolecule()` 轻量重指（避免大体系全量重建）。
+- **关闭子窗口不停播放定时器**（`app/actions.js`）：timer 继续引用已销毁的 cube。
+  新增 `hooks.stopAllPlay`，closePane 先停。
+- **跨窗口播放改错窗口**（`app/actions.js` + `view/panes.js`）：`gotoFrameForCube` 用
+  `session.active` 的 molDisp，切窗口后会改新窗口的帧或静默失效。加两道防线：
+  切窗口停旧窗播放（`hooks.stopPanePlay`）+ 分子不在活动窗口时直接返回。
+- **对称性锁定时关周期性**（`ui/gui.js`）：`clearCubeCell` 返回 false（拒绝）被忽略 →
+  勾选框已取消、晶胞却还在。现在回滚勾选并刷新面板。
+- **同名文件下拉互相覆盖**（`app/store.js`）：`o[c.name] = i` 后者覆盖前者，第一个永远选不到。
+  重名加序号后缀（value 仍是索引）。`gridOptions` 同样修。
+
+### 资源泄漏（GPU / 内存）
+- **等值面材质从不释放**（`view/isosurface.js`）：只 dispose geometry，
+  每次改阈值/数值来源都新建 `MeshPhysicalMaterial` 而不回收 → GPU 内存持续增长。
+  抽 `dropMesh()` 统一释放 geometry + material（主网格与周期镜像共享材质，只释放一次）。
+
+### 界面显示不同步
+- **BZ 面板控件切窗不回填**（`ui/gui.js`）：原胞盒/格型/显示 k-path/标签/缩放是子窗口级设置，
+  切窗后显示旧值。存入 `U.bzXxxCtrl` 并在 `refreshBZUI` 统一 `updateDisplay`。
+- **周期性镜像输入框不回填**（`ui/widgets.js`）：`addRangeRow` 返回纯 DOM（无 `updateDisplay`），
+  切分子后仍显示上个分子的镜像范围。给它挂 `updateDisplay()` 并在 `refreshMolPeriodicUI` 调用。
+
+### 结构与工具
+- **`inv3` 重复实现**：`geom/linalg.js` 与 `io/symmetry.js` 各一份，且前者缺 `isFinite`
+  （NaN 矩阵会返回 NaN 而非 null）。合并到 linalg 并补检查（io 层已普遍依赖 geom）。
+- **特征表缓存**：`characterTable()` 对程序生成的无限族结果做缓存，避免 GUI 每次 refresh 重算。
+- **`check_refs.mjs` 误报**：用 strip 后的 `lines[li]` 索引查未 strip 的 `rawLines[li]`，索引错位；
+  且方法定义 `foo() {},` 的 tail 从 `(` 之后开始（形如 `) {},`）没被排除。两处都修。
+- **移除「键型」下拉**（v1.11.0 遗留）：键型一律按文件/距离判据，`applyBondStyle`
+  保留为规范化函数（order 钳 1..3、type 默认 solid）。
+
+### 验证
+纯 Node 回归全过：check_syntax 90 / check_refs 0 / selftest 698 / verify_geometry 13 /
+verify_bz_bounds / verify_bz_fold 1089 点 / verify_point_group 78 / verify_group_theory 51 /
+verify_pointgroup_files 12。
+`regress*.mjs`（浏览器 DevTools 类）需 Chrome 实例，当前环境无浏览器未运行。
+
+## [1.21.16] — 2026-11-23
+
+- **新增真实结构点群回归** `tools/verify_pointgroup_files.mjs` + `atest/pointgroup/`：12 个结构
+  文件覆盖 `D∞h / C2v / C3v / D3h / D3d / D5d / D6h / Td / Oh / Ih`（含 D3d/D5d/Ih 等非晶体学群），
+  全部 12/12 通过。来源：RCSB 理想配体几何（苯/水/氨/CO₂，`ligands/download/{CCD}_ideal.sdf`）
+  + 按标准几何构造（甲烷/SF₆/BF₃/PCl₅/立方烷/乙烷/二茂铁）+ `c60.pdb` 转换。
+  目录内含 README 记录每个文件的来源、键长与期望点群。
+  （PubChem PUG REST 在本机 TLS 握手失败 exit 35，故改用 RCSB；RCSB 的 `CH4`/`SF6`/`BFR`/`CUB`
+  实际指向别的配体，这几个分子改用构造几何。）
+- C60 判定保持 ~130 ms（已从 423 ms 提速 3.3×）。本轮试过的两个方向**均无效**并已回滚：
+  ① `candidateOrders` 用「sin 比值查表」替代 `asin` —— 实测 23 次内层比较比一次 `asin` 更贵（240 ms）；
+  ② 抽样 n/12 个同元素原子 —— C60 的 C5 轴只有特定几只原子能反推出正确阶，抽样会漏（判成 Th/96 操作）。
+- 验证：check_syntax 90 + check_refs 0 + selftest 698 + verify_geometry 13 + verify_bz_bounds
+  + verify_bz_fold + verify_point_group 78 + verify_group_theory 51 + verify_pointgroup_files 12 全过。
+
+## [1.21.15] — 2026-11-23
+
+- **分类开关改按「对称元素」而非「操作」**：开关名字只保留元素类名（`C2` / `σ` / `S3`…），
+  不再显示操作数；每根轴 / 每个面一个开关，与画面实际画出的元素一一对应。
+  新增 `summarizeElements(els)`（纯函数）：按元素类汇总，每根轴只计一次。
+  苯：24 个操作 ↔ **19 个元素**（`1×C6 1×S6 1×C3 1×S3 7×C2 1×i 7×σ`）；
+  C60：120 个操作 ↔ **63 个元素**（`6×S10 10×S6 6×C5 10×C3 15×C2 1×i 15×σ`）。
+- **信息区新增两行**：「对称元素数」+「元素组成」，与「显示对称元素」下的开关逐项对应
+  （紧跟在「对称操作数 / 操作构成」之后）。
+- `verify_point_group.mjs` 70 → **78 项**（元素汇总：总数/组成/按阶排序/开关集合==元素集合）。
+- 验证：check_syntax 89 + check_refs 0 + selftest 698 + verify_geometry 13 + verify_bz_bounds
+  + verify_bz_fold + verify_point_group 78 + verify_group_theory 51 全过。
+
+## [1.21.14] — 2026-11-23
+
+- **根本上修「不受控制的对称元素」**（如苯出现无法开关的 S3）：
+  根因是**两套分类逻辑**——`summarizeOperations`（GUI 开关来源）按「操作阶」分类，
+  而 `symmetryElements`（实际绘制）按「转角反推」分类。S3 的操作阶是 6，于是被并进 S6：
+  开关显示「S6（4）」，画面上却是 S3×1 + S6×1，S3 无人可控。
+  解决：抽出**唯一**分类入口 `classifyOperation(M)`，两处共用（proper 用「最小 m 使 Mᵐ=I」、
+  improper 用「转角反推 360k/n=θ」、反演按 trace=−3 与镜面区分）。苯现在有独立的 S3（2）/S6（2）。
+- **新增不变量回归**：5 个分子（苯/C60/H2O/CH4/SF6）的每个元素 label 必须存在于开关集合中，
+  锁住这类"两处分家"的回归。
+- **C60 镜面看不清**：15 个半透明方片叠成一团淡蓝。改为每个镜面加**不透明边框**
+  （EdgesGeometry，只画外框 4 边）+ 填充不透明度按镜面数递减（>8 个用 0.10、>4 用 0.16、否则 0.24）。
+- 开关提示改为说明「N 个对称操作」，并注明每根轴/每个面只画一个（元素数可少于操作数）。
+- `verify_point_group.mjs` 64 → **70 项**。
+- 验证：check_syntax 90 + check_refs 0 + selftest 698 + verify_geometry 13 + verify_bz_bounds
+  + verify_bz_fold + verify_point_group 70 + verify_group_theory 51 全过。
+
+## [1.21.13] — 2026-11-23
+
+- **修对称元素分类错误**（三个独立 bug）：
+  ① 反轴 order **硬编码为 2** → 所有 S6/S10 被标成 S2（C60 曾出现 16 个"S2 轴"）。
+     改为由 improper 操作旋转部分转角解 `360k/n = θ` 的最小整数 n（S10³ 的 108° 正确得 n=10，
+     直接 `round(360/108)=3` 会错标成 S3）。
+  ② proper 旋转用 `round(360/转 角)` 求阶 → **C5²（144°）算出 `round(2.5)=3`**，5 条 C5 轴被误标成
+     C3（C60 曾显示 19 个 C2、15 个 C3）。改用「最小 m 使 Mᵐ=I」求阶。
+  ③ 轴去重按坐标取整到 1e-3 → 同一轴的两个操作浮点噪声分家。改为按**方向夹角**去重（1e-2 ≈ 0.6°）。
+  修后 C60 元素精确为 i×1 / C2×15 / C3×10 / C5×6 / σ×15 / S6×10 / S10×6。
+- **分类开关不再列 E**：恒等操作没有可视化元素，`rebuildSymElemCtrls` 跳过 `type==='E'`。
+- **C60 再提速**（423 → 约 140 ms）：
+  - 新增 `candidateOrders()`：由「参考原子到同元素原子的弦长」反推该轴**可能**的旋转阶，
+    不再盲试 n=2..maxN（无效轴的候选列表通常为空，直接跳过）。只对 ≥40 原子且球形体系启用。
+  - 判定按钮先刷「点群判定中…」再计算（`setTimeout 16ms`），避免点击后短暂无响应。
+  - 状态栏去掉无意义的「几何类型」字段。
+- `verify_point_group.mjs` 55 → **64 项**（C60 元素分类计数 7 类 + 无 S2 + 无 E）。
+- 验证：check_syntax 89 + check_refs 0 + selftest 698 + verify_geometry 13 + verify_bz_bounds
+  + verify_bz_fold + verify_point_group 64 + verify_group_theory 51 全过。
+
+## [1.21.12] — 2026-11-23
+
+- **对称元素分类开关改按「操作构成」动态生成**：不再是固定的轴/镜面/反演/反轴 4 类，
+  而是判定后按 `summarizeOperations()` 的每类逐项生成（C60 → `E / C2 / C3 / C5 / i / σ / S6 / S10` 共 8 项，
+  名字带数量如「C5（24）」）；状态存 `cube.pointGroupState.elemShow`（按分子保存），默认全显示。
+  `filterSymmetryElements()` 改为按操作标签 map 过滤；`symmetryElements()` 的元素新增 `label` 字段。
+- **点群判定提速**（C60 从 423 ms → ~170 ms；普通分子 1.5–5 ms）：
+  ① 候选轴去重改哈希、`grid` 改数值 key（省字符串拼接）；
+  ② **弦长必要条件预筛**：旋转/镜面保持距离，`2r·sin(θ/2)` / `2|p·n|` 必须出现在原子对距离表中
+     （O(log n) 二分），只对「≥40 原子且球形」体系启用（小体系与畸变团簇会被误杀）；
+  ③ **三原子和按几何自适应**：只有球形（cubic/icosahedral）体系才需要——C60 的五边形偏移轴
+     （h=±1.55，不在过球心平面）、SF6 的 C3 轴（3 个 F 之和）才需要；其它点群用 ~950 个轻量轴即可。
+     非球形体系因此快一个量级。
+- `verify_point_group.mjs` 55 项全部通过（含 C60 Ih/120、畸变 CH4 Td、30 原子团簇无假操作）。
+- 验证：check_syntax 89 + check_refs 0 + selftest 698 + verify_geometry 13 + verify_bz_bounds
+  + verify_bz_fold + verify_point_group 55 + verify_group_theory 51 全过。
+
+## [1.21.11] — 2026-11-23
+
+面板排版与信息细化：
+- **「启用周期性」稳定占首位**：改 `insertBefore(firstChild)` 逆序插入，确保它在「周期性与对称性」
+  下第一个（appendChild 只移到末尾，若 `$children` 有其它节点就排不到第一）。
+- **「对称性」信息区置顶**：`intoSym` 改为无条件 `appendChild`（原来 `parentNode !== symKids`
+  会跳过已在本容器的元素，导致位置由 add 顺序决定、信息区不一定在开头）。
+- **对称元素分项开关加缩进**：新增 `.symElemRow` 样式（`padding-left:20px`），视觉上作为
+  「显示对称元素」的子项。
+- **「对称操作」→「对称操作数」并列出构成**：新增 `summarizeOperations()`，按操作阶统计
+  各类数量，如 C60 → `1×E 15×C2 20×C3 24×C5 1×i 15×σ 20×S6 24×S10`。
+  阶数用「最小 m 使 Mᵐ=I」求——用转角 `round(360/deg)` 会把 C5²(144°) 算成 C2、S10³(108°)
+  算成 S3；反演 i 的阶也是 2，必须按 trace=−3 与镜面区分。
+- **删除「几何类型」显示**：`classifyGeometry` 的 1e-3 阈值下，0.02 Å 级畸变即判 asymmetric，
+  对真实优化结构大多无意义（仍保留函数用于线性判定内部使用）。
+- `verify_point_group.mjs` 46 → **55 项**（操作构成：H2O 4 个、C60 各类计数）。
+- 验证：check_syntax 89 + check_refs 0 + selftest 698 + verify_geometry 13 + verify_bz_bounds
+  + verify_bz_fold + verify_point_group 55 + verify_group_theory 51 全过。
+
+## [1.21.10] — 2026-11-23
+
+- **「启用周期性」上提到顶层**：从「晶胞与盒子」子面板移到「周期性与对称性」顶层（最前一项）；
+  未勾选时整个「晶胞与盒子」子面板 `display:none` 完全收起，不再留空行。
+  `refreshCellUI` 的显示条件改为 `has && CE.enabled`。
+- **对称元素按类型分项开关**：勾选「显示对称元素」后出现 4 个分项（轴 Cn / 镜面 σ / 反演中心 i / 反轴 Sn），
+  默认全显示；每项独立控制，`buildSymmetry` 按 `filterSymmetryElements()` 过滤（纯函数，便于测试）。
+  state 新增 `showSymAxis/showSymMirror/showSymInv/showSymRotor`（分子级，随分子保存）。
+  这些开关挂在「对称性」面板（与周期性无关），切分子时手动 `updateDisplay()` 同步。
+- `verify_point_group.mjs` 40 → **46 项**（类型过滤：默认全显示/关某类/全关为空）。
+- 验证：check_syntax 89 + check_refs 0 + selftest 698 + verify_geometry 13 + verify_bz_bounds
+  + verify_bz_fold + verify_point_group 46 + verify_group_theory 51 全过。
+
+## [1.21.9] — 2026-11-23
+
+按 libmsym 的办法重构特征表为**混合策略**：
+- **多面体群硬编码查表**：静态表 20 → **22 张**，从 libmsym（MIT）源码移植 Oh 表，
+  并用 g 表示 × Au 直积构造 Ih 表；两者均通过「Σdim²=群阶 + 行正交」自检。
+  至此 Td/Oh/Ih 等主要多面体群全部可用（T/Th/O/I 仍暂缺）。
+- **无限族程序化生成**：新增 `geom/ct_generate.js`，按 n 实时生成 Cn/Cnv/Cnh/Dn/Dnh
+  的特征表（Cn 用 exp(2πikj/n)，Cnv/Dn 按 n 奇偶分镜面类，Cnh/Dnh 用直积）。
+  每张生成表都经 `verifyGeneratedTable()` 正交自检，不通过则返回 null。
+  `characterTable('C9')` / `D7h` 等未预存的群现在也能得到表（n≤24）。
+- `characterTable()` 统一入口：静态优先，名字形如 C5v/D7h 且静态未收录 → 生成。
+- `verify_group_theory.mjs` 39 → **51 项**（Oh/Ih + 6 个程序生成群 + 混合接口）。
+- 验证：check_syntax 89 + check_refs 0 + selftest 698 + verify_geometry 13 + verify_bz_bounds
+  + verify_bz_fold + verify_point_group 40 + verify_group_theory 51 全过。
+
+## [1.21.8] — 2026-11-23
+
+- **倒空间关闭时彻底收起小窗**：`scene.renderAll` 加 `state.showBZ` 条件——关闭时不再清屏/不占
+  左上角区域（此前只隐藏 group 但仍清屏，会遮挡主画面）；`panes.inOverlay` 同样检查 showBZ，
+  避免鼠标作用在隐形小窗上；GUI 关小窗时释放 overlay 焦点，主画面拖动立即恢复。
+- **特征表扩充 17 → 20 张**：新增 C5 / D3h / D2d（C3h 构造未过正交自检，不收录）。
+- **点群判定提速 11×**：C60 从 **4.2 s → 0.4 s**（仍正确判 Ih / 120 操作）。
+  瓶颈是 9222 个候选轴 × ~76 个操作 = 70 万次验证；修法：
+  ① 轴生成去重改哈希 key（原 O(n²) 线性扫描）；
+  ② `quickOpCheck` 采样 8 个原子做预筛，完整验证从 70 万次降到 120 次；
+  ③ **轴级预筛**：试镜面 + 一个 n 重旋转，都不成立就跳过整轴（注意必须含镜面，
+     否则纯镜面轴被跳会让 H2O 从 C2v 掉成 C2）。
+- 验证：check_syntax 88 + check_refs 0 + selftest 698 + verify_geometry 13 + verify_bz_bounds
+  + verify_bz_fold + verify_point_group 40 + verify_group_theory 39 全过。
+
+## [1.21.7] — 2026-11-23
+
+- **特征表（Character table）**：新增 `geom/character_tables.js`，收录 17 种常见点群
+  （C1/Cs/Ci/C2/C3/C4/C6/C2v/C3v/C4v/C2h/D2/D3/D2h/D3d/D4h/Td）的标准特征表，
+  每张表经「Σdim²=群阶」+「行正交」双重自检；`parseChar()` 支持实数与 a+bj 复数特征标。
+  对称性面板在无晶胞且已判定时显示当前点群的特征表（含不可约表示名、各类操作数与特征标）。
+  ⚠ Oh / Ih 特征表暂未收录（手写数据未通过正交自检，不放入错误数据）。
+- **子群选择**：新增 `geom/subgroups.js::selectSubgroup()`：从当前点群的操作集按几何筛出子群操作，
+  用判定树验证；Td→T/C3v/C2v/C3、D6h→C6/C2v/Cs 均验证通过。
+  复杂降阶（如 D6h→D3h）为近似筛选并明确提示。选子群后对称元素按子群重绘。
+- GUI：对称性面板加「子群选择」下拉（选项按当前点群动态刷新）+ 特征表只读 DOM。
+- 新增 `tools/verify_group_theory.mjs`（36 项）：17 张表自洽、复数解析、行正交、子群选择。
+- 验证：check_syntax 89 + check_refs 0 + selftest 698 + verify_geometry 13 + verify_bz_bounds
+  + verify_bz_fold + verify_point_group 40 + verify_group_theory 36 全过。
+
+## [1.21.6] — 2026-11-23
+
+点群识别补齐 libmsym 的 18 种类型（消除差距）：
+- **补 K/Kh 球对称群**：单原子现在返回 Kh（此前返回 null），与 libmsym `MSYM_POINT_GROUP_TYPE_K/Kh` 对齐。
+- **取消 n 硬上限**：默认 maxN 8→16、显式上限 12→24（libmsym 无硬编码上限，由操作阶数决定）。
+- **Sn 判据改为 libmsym 逻辑**：从"反轴转角必须等于 180/n"改为"存在反轴(s != NULL) 且无 σv/σh"，
+  反轴阶数由 S_n 转角推导；补 D2d 特例（C2 主轴 + 垂直反轴 → 换反轴为主轴）。
+- 导出 `classifyPointGroupTree()` 便于用纯操作矩阵验证分类分支（无需构造真实分子几何）。
+- `verify_point_group.mjs` 37 → **40 项**：S4/S6 操作集（Sn 分支）+ 单原子 Kh。
+  S4/S6 用操作矩阵验证（真实 S4 分子几何极罕见，spglib 实测常见"候选"多为 D2d/D3d）。
+- 验证：check_syntax 85 + check_refs 0 + selftest 698 + verify_geometry 13 + verify_bz_bounds
+  + verify_bz_fold + verify_point_group 40 全过。
+
+## [1.21.5] — 2026-11-23
+
+- **弃用 32 种晶体学点群表，改判定树直接推导点群名**：用户指出晶体学表无法覆盖非晶体点群。
+  `classifyPointGroupTree()` 按操作结构走标准判定树：
+  ① 按方向归并真旋转轴 → 最高阶 n；
+  ② 轴结构判多面体群（6×C5→I/Ih，3×C4+4×C3→O/Oh，4×C3→T/Td/Th）；
+  ③ 主轴族按垂直 C2 / σv / σh / S2n 分 Dnh/Dnd/Dn、Cnv、Cnh、Sn、Cn；
+  ④ 无主轴按 i / σ 分 Ci/Cs/C1。
+  这样 Cn/Dn/Cnv/Dnh/Dnd/Sn 无限族全部自然覆盖（C5/C7/D5d/D7d/Ih），无需任何 finite 表。
+- 删掉 `PG_TABLE`（spglib 32 项）；`signature` 仍返回供调试，但不再参与判名。
+- 多面体群判据改用**轴结构**而非 `geometry.spherical`（后者受 0.02 Å 级畸变影响会把 CH4 错判 C3v）。
+- `verify_point_group.mjs` 32 → **37 项**（新增 D5h/D7h/D5d/D7d 非晶体学群；修正早先把平面环误标 C5 的测试构造）。
+- 验证：check_syntax 85 + check_refs 0 + selftest 698 + verify_geometry 13 + verify_bz_bounds
+  + verify_bz_fold + verify_point_group 37 全过。
+
+## [1.21.4] — 2026-11-23
+
+- **修 C60 错判为 Th/Tm（应为 Ih）**：根因有两层：
+  ① `signatureFromOps` 把 C5(72°/144°) 真旋转误归进 C2 桶、S10(36°/108°) 误归进 S6 桶，
+     签名虚高成 `[0,0,44,15,1,1,39,20,0,0]`；改为用 `acos((tr±1)/2)` 统一反推 proper/improper
+     转角，非晶体学高重旋转归入"其他"槽。
+  ② **Ih 不在 spglib 的 32 种晶体学点群表里**（5 重轴非晶体学），最近邻只能落到 Th；
+     新增 I/Ih 特判：检测到 ≥12 个 C5 操作且几何为球陀螺 → I，有反演/镜面 → Ih。
+  C60 实测：**Ih，120 个操作**（tol 0.02–0.1 稳定），与文献一致。
+- `verify_point_group.mjs` 27 → **32 项**（新增 C60：原子数/点群/操作数/C5 轴/反演中心）。
+- 验证：check_syntax 85 + check_refs 0 + selftest 698 + verify_geometry 13 + verify_bz_bounds
+  + verify_bz_fold + verify_point_group 32 全过。
+
+## [1.21.3-hotfix] — 2026-11-22
+
+- **修页面初始化失败**（v1.21.3 引入）：
+  ① `state.js` 加 `showSym` 时把同行的 `cellColor` / `cellRadius` 吞进行尾注释 →
+  `state.cellColor` 为 undefined，GUI 初始化晶胞颜色控件时崩；
+  ② `view/molecule.js` 调用了 `buildSymmetry()` 但**没 import** → 模块求值期 ReferenceError。
+  两处都已修复，并做了 CDP 无头浏览器验证（`__viewer` 就绪、104 按钮、状态栏 v1.21.3）。
+- **新增 `tools/check_refs.mjs`**：静态检查「调用了别的模块导出的函数但本文件没 import」。
+  `node --check` 只查语法，抓不到这类运行时 ReferenceError（v1.21.3 与更早的 `rebuildAll` 都是这类）。
+  `node tools/check_syntax.mjs && node tools/check_refs.mjs` 应作为改动后的固定两步。
+
+## [1.21.3] — 2026-11-22
+
+- **对称元素可视化**：新增「显示对称元素」开关（分子点群判定后出现），把点群的对称元素画进
+  当前子窗口：旋转轴 Cn（红橙双向杆 + 端部阶数标签）、镜面 σ（淡蓝半透明方片）、
+  反演中心 i（金黄球）、反轴 Sn（淡紫）。按当前取景半径截成示意尺寸，中心在分子质心；
+  per-pane 状态存 `pane.sym`，开关/切分子/切窗都不重建分子、不 frameCamera。
+- `geom/point_group.js` 新增 `symmetryElements(result)`：由操作矩阵的 det/trace 与特征值方向
+  提取元素；C2(180°) 的旋转矩阵对称、反对称部分为零，改用 (R+I) 的非零列求轴（否则丢 C2）。
+- `verify_point_group.mjs` 22 → **27 项**（H2O 1轴+2镜面、CH4 3×C2+4×C3+6σ、苯 C6 轴与反演中心）。
+- 验证：check_syntax 84 + selftest 698 + verify_geometry 13 + verify_bz_bounds + verify_bz_fold + verify_point_group 27 全过。
+
+## [1.21.2] — 2026-11-22
+
+以 libmsym（MIT，mcodev31/libmsym）为基准对标并修复点群实现：
+- **修假操作 bug**：30 原子团簇在 tol=0.1 时曾产生 101 个假操作（D2 应 4 个）。
+  根因是贪心原子匹配在松容差下单向误配 + 近似矩阵去重不足。
+  改为 libmsym 式「置换签名 + 操作类型(det/trace)」去重，操作数在所有容差下稳定为 4。
+- **容差分级**：默认 0.05 Å 且按原子数缩放（libmsym 多阈值 / PySCF `tol/√(1+n)` 思路）。
+- **等价集约束**：仅把**空间重合**的同元素原子（<1e-4 Å）归为一组，操作只在组内置换；
+  正常分子的对称等价原子不受约束（此前误按距离聚类拆散苯环，已修）。
+- **几何预分类**：移植 libmsym `eigenvaluesToGeometry` 的 7 类（球/线性/平面规则·不规则/
+  扁·长多面体/不对称），结果进判定与信息区显示。
+- **对称化输出**：新增 `symmetrize()`（libmsym `msymSymmetrizeElements` 思路），
+  GUI 加「↺ 按点群对称化」按钮，把畸变结构投影到最近高对称构型（实测苯畸变 0.02 Å → 校正 0.017 Å）。
+- `verify_point_group.mjs` 15 → **22 项**（新增几何分类 3、对称化 2、大团簇假操作 2）。
+- 验证：check_syntax 83 + selftest 698 + verify_geometry 13 + verify_bz_bounds + verify_bz_fold + verify_point_group 22 全过。
+
+## [1.21.1] — 2026-11-22
+
+- **非周期体系（团簇 / 分子）点群识别**：新增 `geom/point_group.js`（纯 JS，无 WASM/依赖），
+  去质心 → 枚举候选轴（惯量主轴 + 原子和/差/叉 + 三原子和）→ 生成旋转/反轴/镜面/反演操作 →
+  按元素+距离容差验证 → 统计 spglib 10 维 signature → 查表（BSD-3，32 种晶体学点群）。
+  双原子与线性分子特判 C∞v / D∞h。
+- GUI「对称性」面板：无晶胞时显示「⚙ 判定分子点群」按钮，结果按分子存 `cube.pointGroupState`，
+  显示 Schoenflies/Hermann–Mauguin 符号、操作数、等价原子组；有晶胞时仍走 moyo-wasm 空间群。
+- 新增 `tools/verify_point_group.mjs`（15 项）：H2O C2v、CH4 Td、NH3 C3v、苯 D6h、BF3 D3h、
+  SF6 Oh、CO2 D∞h、CO C∞v、轻微畸变鲁棒性、元素等价性（CH3D 降级）等全过。
+- 说明：不替换 moyo-wasm（3D 空间群继续用它）；点群与空间群互补，覆盖非周期体系。
+- 验证：check_syntax 83 + selftest 698 + verify_geometry 13 + verify_bz_bounds + verify_bz_fold + verify_point_group 15 全过。
+
+## [1.21.0-review2] — 2026-11-21
+
+倒空间代码二次审计（结构/性能/排错）：
+- **修 bug**：切投影重建 overlay 控制器后恢复二维俯视的 `camera.up=+Y`（否则视线与 up 共线、
+  `lookAt` 退化），并统一走 `setOverlayFocused` 管理焦点；`camera.js ⇄ panes.js` 用 S 注入解耦，
+  不引入循环依赖。
+- **修 bug**：overlay group 默认 `visible=false`，`renderPaneFull`（出图）显式隐藏 → BZ 不进主画面/导出图。
+- **修 bug**：`planKPath()` 几何推荐模式不再重复算 BZ/重复警告；`fracCell` 反算失败不再静默回退到
+  prim 基（会写错 KPOINTS）而是令规划无效；`geometricHighPoints()` 用 `makeKToFrac` 复用逆矩阵。
+- **修 bug**：二维 BZ 的 `firstBZ2D()` 现在直接填 `planes`（边中点 G=2M），不再依赖 fold_bz 从顶点序重建；
+  `foldIntoBZ` 改为 `makeFolder(plan)` 工厂：预计算半空间+按 |G| 排序的平移表+memo，失败数可查并告警；
+  实测折叠提速 **10.4×**（2.34ms→0.22ms/轮）。
+- **修 bug**：切窗清理旧 pane 的原胞小盒（原来只清当前窗，旧窗残留）；overlay 拖拽按 pointerId 匹配
+  （多指不串）；动画循环在无 BZ 时跳过 overlay.controls.update。
+- **性能**：GUI 颜色/透明度走 `updateBZMaterial()` 轻量更新，不再重建几何+标签纹理；
+  scene.js 复用已算的 rect，不重复 currentRects。
+- 验证：check_syntax 80 + selftest 698 + verify_geometry 13 + verify_bz_bounds + verify_bz_fold 全过。
+
+## [1.21.0-display-fold] — 2026-11-21
+
+- **彻底解决"高分点画在 BZ 外面"的显示问题**：新增 `geom/fold_bz.js::foldIntoBZ()`，
+  在**绘制时**把高分点 cart 加一个倒格矢折回第一 BZ（k-path 线段两端点同样折叠；BZ 是凸集，
+  折回后端点连线也落在 BZ 内）。plan.points[].cart / fracCell 与 KPOINTS/JSON 导出**完全不改**——
+  物理 k 点不变，只是把"同一 k 点的 BZ 内等价表示"画出来。
+- `view/reciprocal_view.js` 的球/标签/线段全部走折叠；去重 key 用折叠后坐标（±k 等价只画一次）。
+- 新增 `tools/verify_bz_fold.mjs`：2D/3D × 两个 CIF 目录共 **1089 个高分点，折叠前 34 越界 → 折叠后 0**。
+- 验证：check_syntax 80 + selftest 698 + verify_geometry 13 + verify_bz_bounds + verify_bz_fold 全过。
+
+## [1.21.0] — 2026-11-21
+
+- **倒空间独立子窗口**：BZ/k-path 不再与实空间并排画在同一 group，改到一个**浮在活动子窗口左上角的
+  独立小窗**（约 1/3 宽，`session.overlay`，不进 panes 列表 → 不参与分屏/标签/联动）。
+  小窗有自己的相机与 OrbitControls、自己的坐标轴 a*/b*/c*（Z-up），鼠标在小窗内可自由旋转/滚轮缩放，
+  移出即恢复主画面操作；BZ 归一到半径 1、以原点为中心，不再用 Å 偏移到晶胞旁边。
+- **显示默认值统一**：三维/二维都默认**不显示**倒空间（`showBZ:false`），由「显示倒空间与k-path」开关点开。
+  二维仍提示"当前结构为二维层状结构"，二维专用「按【2D / 3D】生成 BZ/k-path」两档开关保持。
+- GUI：「并排偏移」移除，「示意缩放」改为小窗相机缩放，新增「⤢ 倒空间小窗复位视角」。
+  渲染骨架 `renderAll()` 在主视口之后叠加渲染 overlay 视口；`refitAll()` 同步其投影。
+- **修二维高分点越界**（LG006/007/018/022/047，越界量 0.5–1.1）：根因是 ASE 的 2D oblique / crect
+  高分点表假设**约化胞 γ≤90°**，而 2DMatPedia 的 CIF 常给 γ>90°（如 LG007 γ=115.8°），
+  直接套表 H/C/H₁、X/A₁ 落到 BZ 外。`planKPath2D()` 现在在 γ>90° 时先做合法基变换 b→−b
+  （γ'=180°−γ），用约化胞算 BZ/高分点，`Bcell` 仍是原晶胞的倒格矢 → VASP 导出的分数坐标反算回原胞
+  （实测误差 0）。全 73 个 layer CIF 从 61/73 → **73/73 无越界**。
+- **修三维 LG007 C 点越界**（用户复核发现上一轮漏修；同属 unique-axis 约定问题）：
+  HPKOT 的 mP 表要求 β 为钝角，而层状 CIF 常把斜角放在 γ（unique axis c）。
+  `planKPath()` 在无 moyo stdBasis 时对 mP 做合法基变换：γ>90° 用 (a,b,c)→(a,c,b)，
+  γ<90° 用 (a,b,c)→(a,c,−b)，都使 β 成钝角；BZ 不变、VASP 分数坐标反算回原胞（实测误差 0）。
+  LG007 C 点 0.244 → 0，LG005（γ=73°）也降到边界。
+- 3D hR 越界是纯 Node 扫描缺 moyo `stdBasis` 的假阳性；真实浏览器路径由 `regress_bz_kpath` 覆盖。
+- **新增 `tools/verify_bz_bounds.mjs`**：2D/3D × 两个 CIF 目录全量越界断言（2D 73/73、3D kpath 28/29、
+  3D layer 60/73）；剩余 2 个 aP 极端 c 轴约化越界（LG010/011）标为已知限制，11 个微小越界为理想点 vs 畸变胞。
+- **二维 BZ 锁俯视视角**：按**实际采用的路径维度**（`plan.dim === '2d'`，不是结构是否二维）给倒空间
+  小窗加约束：相机固定正俯视、up 改为 +Y（与视线 −Z 垂直，`lookAt` 不退化），只关闭 OrbitControls 的
+  旋转（**平移与滚轮缩放保留**），**平面内转动改为左键绕小窗中心的转盘拖拽 → BZ group 的 rotation.z**
+  （转角存在 `overlay.planarSpin`，group 重建不丢；中键平移仍走 OrbitControls）。
+  切回三维路径恢复自由视角。约束写在 `scene.js::applyPlanarConstraint()`，
+  投影切换重建控制器后仍生效；二维小窗只画 a*/b* 轴（c* 俯视时只是一个点）。
+- ⚠ 第一版用 `minPolarAngle=maxPolarAngle=0.012` + `up=+Z` 模拟俯视，up 与视线几乎共线导致
+  `lookAt` 退化、拖拽方向错乱；已改为上面的 up=+Y + 拖 group 方案。
+- **修页面初始化崩溃**：`reciprocal_view.js` 的注释写成 `a*/b*/c*`，其中 `*/` 提前结束块注释，
+  浏览器按 ES 模块解析直接 `SyntaxError: Invalid regular expression` → 模块加载失败 → 文件按钮全失效。
+  改成 `a*、b*、c*` 并用新增的 `tools/check_syntax.mjs` 全量复核。
+- **新增 `tools/check_syntax.mjs`**：把 .js 复制成临时 .mjs 再 `node --check`，强制按 ES 模块解析。
+  直接 `node --check xx.js` 会按 CommonJS 解析，注释提前终止这类错误**不报**（本次就是因此漏过）。
+- 验证：selftest 698 + verify_geometry 13 + check_syntax（77 文件）全过；按用户选择未启服务/浏览器，无头回归未跑。
+
+## [1.20.0-code-review] — 2026-11-20
+
+对称性与倒空间代码集中审查（不改物理约定、不改界面行为）：
+- **性能**：`planKPath()` 标准模式不再白算一次 `firstBZ(Cbase)`（标准路径用的是原胞 `prim.C` 的 BZ，
+  `Cbase` 的 BZ 只在几何推荐模式需要）；新增 `brillouin.makeKToFrac(B)` 预求逆，
+  `planKPath`/`planKPath2D` 的所有高分点共享一次 B⁻¹（原来每点一次 `inv3`）；
+  `firstBZ2D(C,{B})` 可复用已算好的倒格矢；`refreshBZUI()` 把 `detectLayer()` 结果传给
+  `currentKPath({layer})`，一次刷新最多从 3 次全原子扫描降到 1 次。
+- **结构**：`currentKPath()` 的 opts JSDoc 补齐 `dim`/`layer` 两个已有参数；2D plan 的 `Bcell: B` 显式化。
+- **新增纯 Node 验证** `tools/verify_geometry.mjs`（13 项）：fcc 标准/几何推荐路径、BZ 体积守恒、
+  `fracCell` 反算自洽、五种 2D Bravais 分类与平面 BZ、`makeKToFrac` 一致性、真空检测、BZ 的 B 复用。
+- 验证：`selftest` 698 + `verify_geometry` 13 全过；全仓库 JS `node --check` 无语法错误。
+  无头回归（bz_kpath / 2d_cif 等）按用户选择未跑（未启静态服务器/浏览器）。
+
+## [1.20.0] — 2026-11-20
+
+- **倒空间显示按维度分流**：显示开关统一叫「显示倒空间与k-path」，**二维/三维都由它控制**
+  （三维默认开、二维默认关，均可手动切换）。三维结构不显示任何维度开关、恒按 HPKOT 生成；
+  二维层状结构载入后状态栏提示「当前结构为二维层状结构（c 轴真空 …Å）…可在倒空间面板点
+  『显示倒空间与k-path』打开」，并出现二维专用两档开关「按【2D / 3D】生成 BZ/k-path」
+  （2D=平面 Bravais，3D=HPKOT）。
+- **移除**原「维度 / 路径约定」三档下拉（`kpathDim`）与只读「维度检测」行；二维/三维的选择只通过上面的
+  二维专用两档开关（`bzDimMode`）完成。维度自动判定沿用 `geom/dimension.js`（沿 c 轴最大无原子间隙），
+  **只用于 k-path 生成与显示策略**，不再尝试层群判定。切换分子时按新分子的维度重设默认显示与开关显隐。
+- 提示文本由 `applyBZDisplayForMolecule()` 返回、在 `rebuildAll()` 之后打：否则会被 `buildMolecule`
+  的「分子：… 原子/键」状态覆盖（项目里踩过同类的坑）。
+- **二维结构也支持「显示原胞（小盒）」**：`buildPrimitiveCell()` 不再因 `plan.dim === '2d'` 直接跳过；
+  2D plan 的 `primitive.C` 就是层胞三维向量（含 c），按三维小盒方式画即可。回归断言检查
+  二维结构打开开关后生成 `primitive-cell-mini` 组。
+- **修「导入二维后要点两次才显示 BZ」**：载入时 actions 把 `state.showBZ=false`、二维模式设 `'2d'`，
+  但 lil-gui 的复选框/下拉仍显示旧值（程序改 state 不会自动同步 UI）——用户第一次点被当成"没反应"。
+  `refreshBZUI()` 现在对 `bzShowCtrl` 与 `bzModeCtrl` 都调 `updateDisplay()`（自绘行不在 controllers 里，
+  必须显式调用），载入后界面与 state 一致，点一次即显示。
+- **放弃前端 layer group 判定**：moyo-wasm 官方功能矩阵中 `Layer group → Dataset from cell / Group identification`
+  对 JS/WASM 均为 ❌（npm 最新 0.22.0 的 wasm 与本地逐字节同版）；`spglibjs` 无 layer API；本机无
+  Rust/Emscripten 工具链。曾试「操作指纹」与「精确操作集匹配」，对 73 个真实单层只有 55–62/73 命中，
+  不足以交付，代码全部回退。二维 k-path 维持 5 种 2D Bravais（ASE）约定，层群编号仅作夹具标注。
+- 验证：`selftest` 698 / `regress` 50 / `regress_features` 102 / `regress_ms_crystal` 51 /
+  `regress_bz_kpath` 60 / `regress_2d_cif` 22 / `regress_animation` 6 = **989 项全过**。
+  `regress.mjs` 的「周期性镜像（分子）」计数需排除默认显示的 BZ 组，`regress_bz_kpath` 三条断言按
+  「三维默认开 / 二维文案」更新。
+
+## [1.19.1] — 2026-11-20
+
+修 hR（菱方）结构高对称点越出第一布里渊区的两个实质 bug，并把「不得越界」变成回归断言。
+
+- **`currentKPath()` 漏传 moyo 标准常规胞**：规划器只拿到用户当前的菱方原胞（α≈57.4°），
+  于是按六方常规胞的 `sqrt(3)a vs sqrt(2)c` 规则错选 hR 变体、高分点算在错误的倒格子上
+  （`hR2_COD1000164` 的 `T` 点 `r/R=1.508`）。现在 `meta` 一并带 `stdCell`（`result.stdBasis`）与 `number`。
+- **`centeringFromMeta()` 不认识 spglib 的 `oS`**：spglib 把 A/B/C 心正交统一标成 `oS`
+  （orthorhombic side-centered），旧代码只认 `oP/oA/oB/oC` 字面量，C 心正交被当成 P 格。
+  现在按 H-M 符号首字母还原为 oA/oC，oA/oB 缺失时按 C 处理。
+- **判定来源语义修正**：判定**成功**后来源一律记为「基于结构判定」——哪怕结果与文件声明一致
+  也不再冒充「基于文件」，并在信息区加一行「判定与文件声明一致」；状态栏同步标注。
+- **判定失败可见化**：判定失败（如含重叠/无序占位的结构 moyo 报 `PrimitiveSymmetrySearchError`）
+  现在会：弹红色错误层（点一下关闭）+ 对称性信息区持久显示 `⚠ 最近一次判定失败：…` +
+  状态栏提示。此前只有一条转瞬即逝的状态栏消息，信息区仍写「来源：基于文件」，像「点了没反应」。
+  失败记录存 `symState.lastError`（按分子保存），成功判定或重新判定时清除。
+- **修复：判定后 BZ/k-path 3D 不刷新**——`refreshBZUI` 的重建去重 key 不含规划结果，
+  先开 BZ 再点「判定空间群」时晶胞向量没变、key 相同，3D 仍是用判定前 meta 建的旧几何
+  （面板文字已更新，画面却不动）。key 现在包含 `plan.variant/mode/lattice/dim`、原胞基矢与
+  `symState` 摘要，判定一变就重建。
+- **回归加严**：`regress_bz_kpath.mjs` 末尾新增全量扫描 —— 把 `atest/kpath_cif/` 的 29 个真实 CIF
+  按**用户真实顺序**（先开 BZ → 再点判定）逐个走一遍，断言：每个高对称点都满足 `k·G ≤ |G|²/2`
+  （29/29 `outside=0`，`r/R ≤ 1`）；判定后 3D 组的棱/线段/点/标签数量与判定后规划一致；
+  判定成功 → 来源「基于结构判定」且信息区一致；判定失败 → `lastError` + 弹层 + 信息区 ⚠ 全部就位；
+  并新增「文件名里的变体 == 实测变体」断言，避免夹具静默漂移。
+- **夹具校正**：按实测变体重命名 5 个 CIF（`cF1→cF2`、`mP1→aP3`、`oF2→oF1`、`oI2→oI1`、`oI3→oI1`），
+  hR 换成真正落在 hR1/hR2 的两个结构（`hR1_COD1000164` / `hR2_COD1000489`）。
+  `atest/kpath_cif/README.md` 改为实测表，并明确写出**尚未覆盖的 5 个变体**（cF1/mP1/oF2/oI2/oI3）及原因。
+- 验证：`selftest.mjs` 698 / `regress.mjs` 50 / `regress_features.mjs` 88 /
+  `regress_ms_crystal.mjs` 51 / `regress_bz_kpath.mjs` 60 / `regress_animation.mjs` 6，合计 **953 项全过**
+  （`regress_wrap_perf.mjs` 需 `atest/_tmp/System_27.xtd` 大夹具，本机缺失，跳过）。
+
+- **新增二维材料测试集 `atest/layer_cif/`**：从 **2DMatPedia**（Sci Data 6, 86 (2019)）的全库 6351 条单层里，
+  用 spglib 2.8 的 `get_layergroup(aperiodic_dir=2)` 逐条判层群，每个层群留一个代表 → **73 个 CIF，
+  覆盖 80 个 layer group 中的 73 个**（缺 19/30/49/53/73/75/76：真实材料里"只有纯旋转、没有相应镜面"的
+  对称性几乎不存在，2DMatPedia 一条都没有）。文件名 `LG###_<化学式>_<2dm 编号>.cif`，
+  统一写成 P1 + 全部原子（层群不是 3D 空间群，CIF 里无法声明，信息放在文件头注释与 `index.json`）。
+  重建工具：`tools/make_layer_fixtures.py`（缺 `db.json.gz` 时自动下载）。
+- **新增 `tools/regress_2d_cif.mjs`（15 项）**：73 个单层逐个载入 → 全部判为二维、落到 5 种 2D Bravais
+  （hex/square/rect/crect/oblique 全覆盖）、平面 BZ 单面多边形、路径非空、3D 里画出网格与标签；
+  另断言文件名 LG 与 `index.json` 一致、层群覆盖面与 README 声明一致，以及 graphene 切「按三维」仍走 HPKOT hP。
+- **`atest/` 重组**：只保留 `kpath_cif/`（29 个 COD CIF + 3 个 VBiO4 POSCAR）与 `layer_cif/` 两个夹具集；
+  各回归脚本的运行时夹具统一生成到 `atest/_tmp/`（`_bz_*`、`_benzene.*`、`bond_*`、`_syn.cube`、`_ms_*`…），
+  旧的散落夹具全部删除，`tools/make_bond_fixtures.mjs` 输出目录同步改到 `_tmp`。
+- **修复测试基础设施两处静默失效**：`regress_features.mjs` 在 `bond_*` 夹具缺失时会**静默跳过 14 条断言**
+  （只剩 88 项，长期被误当"全过"）——现在缺夹具时自动调用 `make_bond_fixtures.mjs`，恢复到 102 项；
+  `regress_ms_crystal.mjs` 的 `?load=` 路径未跟随 `_tmp` 迁移，导致 0/0（全部用例被跳过）。
+- 验证（干净 `atest` 起跑）：`selftest` 698 / `regress` 50 / `regress_features` 102 / `regress_ms_crystal` 51 /
+  `regress_bz_kpath` 60 / `regress_2d_cif` 15 / `regress_animation` 6 = **982 项全过**
+  （`regress_wrap_perf` 需 `atest/_tmp/System_27.xtd`，缺失时跳过）。
+
+## [1.19.0] — 2026-11-20
+
+- **二维层状检测**：新增 `geom/dimension.js`，沿 c 轴找最大无原子间隙；真空 ≥5 Å 且占 c 的 20% 时标记为二维候选。
+- **二维/三维切换**：倒空间面板新增「维度 / 路径约定」（自动 / 按三维 / 按二维）；检测到二维时默认二维，用户可手动切回三维。
+- **2D Bravais k-path**：新增 `geom/kpath2d.js`，按 ASE `special_paths` 实现 HEX2D/SQR/RECT/CRECT/OBL 的 2D BZ 与路径；不是 80 个 layer group 的完整标准。
+- 二维 BZ 画成面内 Wigner–Seitz 多边形；`kpathDim=2d` 时原胞小盒自动隐藏。
+- 验证：`selftest.mjs` 698 / `regress_bz_kpath.mjs` 58 / 其它无头 242，合计 **998 项全过**。
+
+## [1.18.0] — 2026-11-20
+
+- **k-path 改为 HPKOT/SeeK-path 数据驱动**：放弃原 8 种手工表，新增 `geom/hpkot_data.js`
+  （29 个扩展变体的 points/path/params）、`geom/hpkot.js`（变体选择、P 矩阵、公式求值）
+  与 `geom/niggli.js`（spglib Niggli 约化移植）。
+  覆盖全部 14 种 Bravais：cP/cF/cI/tP/tI/oP/oF/oI/oC/oA/hP/hR/mP/mC/aP。
+- **变体分支**按 SeeK-path `get_path()`：`cP1/cP2`、`cF1/cF2`、`tI1/tI2`、`oF1/2/3`、
+  `oI1/2/3`、`oC1/2`、`oA1/2`、`hP1/2`、`hR1/2`、`mC1/2/3`、`aP2/aP3`。
+- 原胞变换使用 HPKOT Table 3；moyo 标准常规胞存在时优先使用；VASP KPOINTS 仍反算回用户当前晶胞。
+- 三斜 aP 已移植 spglib `niggli.c` 的 Niggli 约化，并按 SeeK-path 的 M2/M3 规则选 aP2/aP3。
+- 验证：`selftest.mjs` 690 / `regress_bz_kpath.mjs` 54 / 其它无头 242，合计 **986 项全过**。
+
+## [1.17.0] — 2026-11-20
+
+- **k-path 接入 HPKOT tI / mC**：体心四方与底心单斜不再回落几何推荐，按 SeeK-path/HPKOT 变体规则
+  （tI1/tI2、mC1/mC2/mC3）给高分点与建议路径；moyo 给标准常规胞时优先用它算原胞，
+  VASP KPOINTS 仍按用户当前晶胞反算分数坐标。
+- **原胞小盒**：倒空间面板新增「显示原胞（小盒）」，与真实晶胞盒共用原点，按原胞/常规胞体积比做等效示意，
+  加粗琥珀色棱、淡色面与「原胞」标签；独立于 BZ 开关，per-pane 保存。
+- 原因排查：用户提供的 VBiO4 三结构判定为 tI(No.88) / oP(No.60) / mC(No.15)；
+  旧版只覆盖 cP/cF/cI/tP/oP/hP，且单斜/体心四方晶胞未按 HPKOT 标准常规胞+原胞处理，
+  所以与 SeeK-path 不同。
+- 验证：`selftest.mjs` 675 / `regress_bz_kpath.mjs` 54 / 其它无头 242，合计 **971 项全过**。
+- 移除 `atest/` 中版本化的 GROMACS 示例文件；`.gitignore` 恢复为忽略整个夹具目录。
+- `index.html` 入口脚本加时间戳并声明 no-cache，避免本地浏览器缓存旧版 `main.js` 导致右侧面板消失、按钮失灵。
+
 ## [1.16.0] — 2026-11-19
 
 - **多帧动画导出**：`app/animation_export.js` 提供三种产物：
@@ -27,8 +531,7 @@
 > 「周期性与对称性」三面板重组、GROMACS `.gro` / `.top` / `.itp`、右键菜单与手势抑制。
 > ✅ 2026-11-18 用户确认：v1.11.0 ③ 多帧、v1.14.0 周期折叠与大体系性能通过。
 > ❌ `.trj` 私有轨迹**确定不做**（A2 关闭）；`.xtd` 仍只读结构并提示逐帧坐标不可用。
-> 🧪 `atest/` 保留 GROMACS 验证文件（`GROMACS_TEST.md` 说明配对方式）；
-> 其它回归夹具由脚本现场合成，完整回归所需旧夹具备份在 `C:/tmp/atest-backup-2026-11-19/`。
+> 🧪 回归夹具由脚本现场合成；GROMACS 测试文件已在 v1.17 移除。
 
 ### 2026-11-19 对称性重做（moyo/spglib 结构判定）
 - **替换旧交互**：旧「指定晶系 / 指定空间群 / 应用指定 / 按对称锁定 / 按晶系吸附」入口被统一的

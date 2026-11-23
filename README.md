@@ -7,10 +7,14 @@
 
 ![技术栈](https://img.shields.io/badge/three.js-0.169-blue) ![WebGL2](https://img.shields.io/badge/WebGL2-required-green) ![no build](https://img.shields.io/badge/build-none-lightgrey) ![离线](https://img.shields.io/badge/offline-ready-brightgreen)
 
-> **当前版本 `v1.16.0`（2026-11-19）** —— 新增：多帧动画导出（WebM / GIF / PNG 帧序列 ZIP）；
-> 前版：VESTA 式对称性分级显示、晶系/点群/空间群手动覆盖与锁定、「周期性与对称性」三面板重组、
+> **当前版本 `v1.21.17`（2026-11-23）** —— 倒空间改为独立浮动子窗口（活动窗左上角约 1/3、独立坐标轴可旋转），
+> 三维/二维统一默认不显示；二维仍提示并保留「按【2D / 3D】生成 BZ/k-path」两档开关。
+> 前版：修复 hR 菱方结构高对称点越出第一布里渊区（漏传 moyo 标准常规胞、
+> 未识别 spglib 的 `oS` 居中格）、二维材料测试集（73/80 layer group）、层群判定前端可行性调研。
+> 更早：2D 真空层检测与二维/三维 k-path 切换、HPKOT 全 14 Bravais 标准 k-path、原胞小盒、多帧动画。
+> 前几版：VESTA 式对称性分级显示、晶系/点群/空间群手动覆盖与锁定、「周期性与对称性」三面板重组、
 > GROMACS `.gro` 坐标与 `.top/.itp` 拓扑键、右键菜单/手势抑制。
-> 前几版：周期性三模式折叠、大体系实例化渲染、第一布里渊区与 k-path、MS `.xsd`/`.xtd` 读取、
+> 更早：周期性三模式折叠、大体系实例化渲染、第一布里渊区与 k-path、MS `.xsd`/`.xtd` 读取、
 > 晶胞参数两形式联动、键型多样化、多帧轨迹。
 > `.trj` 私有轨迹**已决定不做**；版本常量在 `src/app/version.js`（唯一来源），运行时可用 `__viewer.version` 查询。
 > 版本线规划：**v1 查看与渲染器（本版）→ v2 编辑器 → v3 计算化学/材料软件适配器 → v4 对话式 agent**，见 [ROADMAP](docs/ROADMAP.md)。
@@ -53,7 +57,7 @@ serve.bat 8010       # 换端口
 | 结构 | `POSCAR` `CONTCAR`、`.xyz`、`.pdb` `CRYST1`、`.mol2`、`.mol`(V2000/V3000)、`.cif`、`.crd`、GROMACS `.gro`、Materials Studio `.xsd`/`.xtd` | 只有原子坐标 → 可看结构、不能抽等值面 |
 | 背景 | `.png` `.jpg` `.webp` `.bmp` `.gif` | 拖进来即当背景图 |
 
-> GROMACS `.gro` 支持固定列宽原子行、nm→Å、3/9 值盒向量；`.top/.itp` 可解析拓扑键并与同原子数的 `.gro` 配对载入。多帧 `.gro` 目前只读第 0 帧。验证文件见 `atest/GROMACS_TEST.md`。
+> GROMACS `.gro` 支持固定列宽原子行、nm→Å、3/9 值盒向量；`.top/.itp` 可解析拓扑键并与同原子数的 `.gro` 配对载入。多帧 `.gro` 目前只读第 0 帧。验证夹具可由回归脚本现场合成。
 
 识别策略：**扩展名优先 + 内容嗅探兜底**；大网格（任一维 > 160）自动块平均降采样，保证浏览器流畅。
 
@@ -116,7 +120,7 @@ cube 的负格点数表示 Å、PDB 的 altLoc 过滤…… 逐条写在 `src/io
     超价的那根键降回单键并在状态栏计数。它**不约束连接**（连接纯距离，同 Jmol）。
     真实体系触发很少（`System_27.xtd` 11078 根键里只有个位数），因此不需要给用户一个开关。
     纯函数入口仍可 `applyBondOrderMode(..., {valenceCap:false})` 取纯距离结果。
-    对照夹具：`atest/bond_overvalence.xyz`（开 → 中心碳 4 价；关 → 6 价）。
+    对照夹具：`atest/_tmp/bond_overvalence.xyz`（开 → 中心碳 4 价；关 → 6 价）。
   - **价态只用于键级裁剪，不用于连接判定**：连接纯看距离（同 Jmol），所以自由基/金属配位/超价不会漏键；
     键级升级受 `TYPICAL_VALENCE` 约束，自由基宁可少配也不越价。状态栏会提示「N 个原子价态不足 / 超价」。
   - ⚠ 距离推断是**可视化形式键级**，非 Wiberg/Mayer 键级；金属配位、超价、电荷转移体系会失真。
@@ -151,16 +155,55 @@ cube 的负格点数表示 Å、PDB 的 altLoc 过滤…… 逐条写在 `src/io
   来源只标“基于文件”或“基于结构判定”，不在信息区显示 symprec。
   也可手动覆盖**晶系 / 点群 / 空间群**：三者互相推导；锁定后重新判定不覆盖手动分类，
   晶胞参数与格矢按选定晶系自动约束。解锁后手动分类保留，可点「恢复判定结果」清除。
+- **非周期体系点群（v1.21.1）**：分子 / 团簇没有平移对称性（空间群不适用），
+  「对称性」面板在无晶胞时提供「⚙ 判定分子点群」：`geom/point_group.js` 纯 JS 实现
+  （枚举对称操作 → spglib 10 维 signature → 点群符号），双原子/线性分子给 C∞v / D∞h。
+  结果与空间群判定互补、按分子保存；有晶胞时仍用 moyo-wasm 判定空间群。
+  容差按原子数缩放、按 libmsym 思路用置换签名去重（避免大团簇假操作），
+  并可「↺ 按点群对称化」把畸变结构投影到最近高对称构型。
+  「显示对称元素」开关把 Cn 轴 / σ 镜面 / i 反演中心 / Sn 反轴画进场景（示意尺寸，按取景半径截断），
+  并可**按对称元素分项开关**（每根轴/每个面一个开关，默认全显示）；信息区同时给出
+  「对称操作数 / 操作构成」与「对称元素数 / 元素组成」，两者与开关逐项对应。
+  「启用周期性」在面板顶层，不勾选时整个「晶胞与盒子」子面板收起。
+  判名用判定树直接推导（不依赖 32 种晶体学表）：覆盖 libmsym 的全部 18 种点群类型 ——
+  K/Kh 球对称、Ci/Cs、Cn/Cnv/Cnh/Dn/Dnh/Dnd/Sn 无限族、T/Td/Th/O/Oh/I/Ih 多面体群；
+  非晶体学群如 C5/D5d/D7d/Ih（C60 → Ih，120 操作）均支持。n 默认上限 16（显式可到 24）。
+  对称性面板还能显示**特征表**（22 张静态表 + 无限族 Cn/Cnv/Cnh/Dn/Dnh 按 n 程序生成，均经群阶/正交自检）并做**子群选择**
+  （筛出子群操作，对称元素按子群重绘）。
 - **面板布局**：顶部「周期性与对称性 Periodicity & Symmetry」统管三个同级子面板：
   **晶胞与盒子**、**对称性**、**倒空间 Brillouin / k-path**；倒空间不再嵌在对称性下面。
 - **倒空间（v1.13.0）**：`倒空间 Brillouin / k-path` 面板可显示**第一布里渊区**（倒格子 Wigner–Seitz 原胞）、
   高对称点与 k-path 线段，缩放/偏移/透明度/配色都可调，按子窗口独立保存。
-  ⚠ 倒空间是 2π/Å、实空间是 Å —— 场景里画的是**示意缩放**（形状/夹角准确，绝对尺寸只是排版），
-  真实 k 值以导出文件为准。打开开关不重置视角；想让并排的 BZ 进入画面请点 `⤢ 重新取景(含布里渊区)`。
-  - **标准 k-path 只覆盖 6 种格型**（cP/cF/cI/tP/oP/hP，Setyawan 2010）；其余 Bravais 格回落到
-    「几何推荐」（Γ→各 BZ 面心）并明确提示用 SeeK-path / AFLOW 生成文献可比路径。
+  ⚠ 倒空间是 2π/Å、实空间是 Å —— 场景里画的 BZ 已按归一半径 1 放进**独立的浮动小窗**，
+  形状/夹角准确、绝对尺寸只是排版；真实 k 值以导出文件为准。显示开关不重置主画面视角。
+  - **倒空间浮动小窗（v1.21.0）**：点「显示倒空间与k-path」后，BZ 画在活动子窗口左上角的小窗里
+    （约 1/3 宽，独立相机/坐标轴 a*b*c*），鼠标在小窗内可旋转/平移/缩放，不影响主画面。
+    二维 BZ 锁正俯视、左键绕中心转（转盘手势）、中键平移；三维自由旋转。点「⤢ 倒空间小窗复位视角」恢复机位。
+  - **二维检测**：沿 c 轴找连续真空层；检测到层状结构后状态栏提示，并出现二维专用开关
+    「按【2D / 3D】生成 BZ/k-path」（勾选=ASE 5 种 2D Bravais：HEX2D/SQR/RECT/CRECT/OBL，
+    取消=HPKOT 三维）；三维结构不显示该开关、恒按三维。三维/二维都默认不显示倒空间。
+    二维不是 layer-group 完整标准（见下）。
+  - **标准 k-path 覆盖 HPKOT 全 14 种 Bravais**（`hpkot_data.js` 收录 SeeK-path 29 个扩展变体）；
+    若手动选「几何推荐」则只作快速预览，不宣称与 SeeK-path 一致。
+  - 全部变体按 SeeK-path/HPKOT 规则选点并用标准常规胞算原胞；「显示原胞（小盒）」可在真实晶胞内看原胞相对大小。
+  - 文献依据：HPKOT = Hinuma–Pizzi–Kumagai–Oba–Tanaka 2017（*Comp. Mater. Sci.* 128, 140，
+    [DOI](https://doi.org/10.1016/j.commatsci.2016.10.015) / [arXiv:1602.06402](https://arxiv.org/abs/1602.06402)），
+    SeeK-path 即该文的实现；早期六格型表来自 Setyawan–Curtarolo 2010（*Comp. Mater. Sci.* 49, 299，
+    [DOI](https://doi.org/10.1016/j.commatsci.2010.05.010)）。
   - 文件没写格心时按 P 格处理，面板会提醒；fcc/bcc 常规胞会自动转成原胞，导出的 VASP KPOINTS
     又把分数坐标反算回当前（POSCAR）晶胞的倒格矢基。
+  - **高分点"越出 BZ"的含义（技术定论）**：若高分点落在画出的 BZ 外，先区分两种情况——
+    ① 加一个**倒格矢**即可回到 BZ 内 → 该点物理合法（同一个 k 点的等价表示），只是被画在了
+    第一布里渊区外，因为 ASE/HPKOT 表用的是标准胞约定、而当前晶胞可能是非约化/非标准轴；
+    ② 加任何倒格矢都回不来 → 规划真错，需修约定适配。
+    **本项目 ① 类越界不影响 k-path 正确性**：导出的 VASP KPOINTS / JSON 用 `fracCell`（反算回
+    用户当前晶胞的倒格矢基，实测反算误差 0），能带计算的取样点是对的；影响的只是小窗里
+    "点画在 BZ 外面"的观感。
+    **显示已彻底解决（v1.21.0）**：`geom/fold_bz.js::foldIntoBZ()` 在**绘制时**把每个高分点加一个
+    倒格矢折回第一 BZ（线段端点同样折叠；BZ 是凸集，线段随之落在内），plan/导出完全不改。
+    `verify_bz_fold.mjs` 对 2D/3D × 两个目录共 1089 个高分点断言：折叠前 34 个越界 → 折叠后 **0 个**。
+    `verify_bz_bounds.mjs` 另检查规划层越界（mP/2D 约定适配已修，剩 2 个 aP 与 11 个微小越界均为 ① 类）。
+    spglib 判定 + 标准胞（moyo 的 stdBasis）若可用，则优先按它规划，可消除大部分约定类越界。
 - 等值面：一条面 = 来源 cube + 等值面值 + 着色方式 + 材质 + 周期镜像。载入文件**不会自动建面**；在「等值面」面板用 `＋ 添加等值面` 自己建立并设定来源、值与着色
 - 数据着色：色标（BWR / RWB / 冷暖 / 彩虹 / 灰阶 / 蓝红）、值域可自动取 p25–p75 或手调
 - 视图：正交/透视双相机、四个视角预设、留白可调、背景纯色/渐变/图片
@@ -241,7 +284,12 @@ web-render/
 │  │  ├─ bonds.js          成键判定（空间哈希）+ 键型分段 + 局部平面并列方向
 │  │  ├─ bond_order.js     ★ 键级来源三档：只信文件 / 沿用连接判键级 / 距离推断（GaussView 判据 + 价态裁剪 + 芳香环 + 最大匹配 Kekulé）
 │  │  ├─ brillouin.js      ★ 倒格子 + 第一布里渊区（Wigner–Seitz 半空间裁剪）
-│  │  ├─ kpath.js          ★ Setyawan 标准 k-path / 格型判定 / 原胞转换 / 导出文本
+│  │  ├─ kpath.js          ★ HPKOT 标准 k-path / 格型判定 / 原胞转换 / 导出文本
+│  │  ├─ kpath2d.js        ★ 2D Bravais 分类 / 2D BZ / 2D k-path
+│  │  ├─ dimension.js      ★ c 轴真空层 / 二维层状检测
+│  │  ├─ hpkot.js          ★ SeeK-path 变体选择 / P 矩阵 / 坐标公式求值
+│  │  ├─ hpkot_data.js     ★ SeeK-path 29 个扩展变体的 points/path/params 数据
+│  │  ├─ niggli.js         ★ spglib Niggli 约化移植（三斜 aP 用）
 │  │  └─ linalg.js         3×3 求逆 / 轴矩阵
 │  ├─ view/                three.js 场景
 │  │  ├─ scene.js          渲染器、场景、背景 quad、逐子窗口渲染、渲染循环
@@ -267,12 +315,19 @@ web-render/
 │  ├─ regress.mjs          端到端冒烟回归（无头 Edge + CDP，50 项）
 │  ├─ regress_features.mjs 晶胞参数 / 键型 / 键级来源 / 芳香环 / 多帧 / 导入方式定向回归（102 项，含 32 项新增，夹具自合成）
 │  ├─ regress_ms_crystal.mjs  MS 格式 + moyo 对称性判定回归（51 项）
-│  ├─ regress_bz_kpath.mjs 布里渊区 / k-path 定向回归（45 项）
+│  ├─ regress_bz_kpath.mjs 布里渊区 / k-path 回归（60 项；含 29 个真实 3D CIF 全量扫描「点不越界」）
+│  ├─ regress_2d_cif.mjs  ★ 二维材料 / 维度显示回归（22 项；73 个真实单层 + 载入策略）
+│  ├─ make_layer_fixtures.py ★ 从 2DMatPedia 整库重建 atest/layer_cif（spglib 判层群）
 │  ├─ regress_wrap_perf.mjs ★ 真实 System_27.xtd 折叠 / 性能回归（33 项，--shots 出三张对照图）
 │  ├─ regress_animation.mjs 多帧动画导出回归（WebM / GIF / PNG 序列，6 项）
-│  ├─ make_bond_fixtures.mjs ★ 生成 atest 键级/芳香环验证文件集
+│  ├─ make_bond_fixtures.mjs ★ 生成 atest/_tmp 键级/芳香环验证文件集
 │  ├─ geom_fixtures.mjs    ★ 上述夹具的理想化几何（与 selftest 共用同一份）
-│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，673 项）
+│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，698 项）
+│  ├─ verify_geometry.mjs  ★ 3D/2D k-path + BZ + 真空检测的纯 Node 功能核对（13 项，无需浏览器）
+│  ├─ check_syntax.mjs     ★ 全源码按 ES 模块语法校验（85 文件；node --check 会把 .js 当 CJS 漏错）
+│  ├─ check_refs.mjs       ★ 静态查跨模块调用是否漏 import（补语法检查抓不到的运行时错）
+│  ├─ verify_bz_bounds.mjs ★ 全部 2D/3D CIF 规划越界检查（102 个夹具；3D hR 需 stdBasis 跳过）
+│  ├─ verify_bz_fold.mjs   ★ 绘制折叠后全部高分点在 BZ 内（1089 点：34 越界 → 0）
 │  ├─ tif_test.mjs         TIFF 产物校验（tiffinfo + 像素回读）
 │  ├─ gui_layout_test.html 微调按钮布局回归
 │  └─ periodic_test.html   周期镜像行控件回归
@@ -293,14 +348,31 @@ web-render/
 **单元自检（纯 Node，不需要浏览器，几秒钟）**
 
 ```bash
-node tools/selftest.mjs      # 673 项：元素表 / 成键 / 键级来源 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
+node tools/selftest.mjs      # 698 项：元素表 / 成键 / 键级来源 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
 node tools/tif_test.mjs      # TIFF 产物校验（tiffinfo 解析 + 像素回读）
+node tools/verify_geometry.mjs  # 3D/2D k-path + BZ 不变量核对（13 项）
+node tools/check_syntax.mjs     # 按 **ES 模块** 语法校验全部 src/tools（改动后必跑）
+node tools/check_refs.mjs       # 静态查「调了别的模块的函数却没 import」（运行时 ReferenceError 防线）
+node tools/verify_bz_bounds.mjs  # 全部 CIF 的规划越界检查
+node tools/verify_bz_fold.mjs    # 绘制折叠后 1089 个高分点全部在 BZ 内
+node tools/verify_point_group.mjs # 分子/团簇点群识别（78 项，18 类型全覆盖）
+node tools/verify_group_theory.mjs # 特征表自洽 + 程序生成 + 子群选择（51 项）
+node tools/verify_pointgroup_files.mjs # 真实结构文件点群回归（atest/pointgroup，12 项）
 ```
 
-无头回归共 **287 项**：`regress.mjs` 50 + `regress_features.mjs` 102 +
-`regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 45 + `regress_wrap_perf.mjs` 33 + `regress_animation.mjs` 6
-（都连同一个 CDP 端口，顺次运行；大部分夹具由脚本现场合成，`regress_wrap_perf.mjs` 需要 `atest/System_27.xtd`）。
-加上 `selftest.mjs` 的 673 项，全套共 **960 项**，全部通过。
+无头回归共 **284 项**：`regress.mjs` 50 + `regress_features.mjs` 102 +
+`regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 60 + `regress_2d_cif.mjs` 22 + `regress_animation.mjs` 6
+（都连同一个 CDP 端口，顺次运行；夹具全部由脚本现场合成到 `atest/_tmp/`，
+`regress_wrap_perf.mjs` 另有 33 项，需要 6.3 MB 的 `atest/_tmp/System_27.xtd`，缺失时跳过）。
+加上 `selftest.mjs` 的 698 项，全套共 **989 项**（含 wrap_perf 则 1022 项），全部通过。
+
+**夹具目录 `atest/`**（`.gitignore` 忽略整目录；只有两个"资产"需要保留，其余都是运行时产物）：
+
+| 路径 | 内容 |
+|---|---|
+| `atest/kpath_cif/` | 三维 k-path 夹具：29 个 COD CIF（覆盖 24/29 个 HPKOT 扩展变体）+ 3 个 VBiO4 POSCAR + README 实测表 |
+| `atest/layer_cif/` | 二维夹具：73 个 2DMatPedia 单层 CIF（覆盖 73/80 个 layer group）+ `index.json` + README |
+| `atest/_tmp/` | 运行时空目录：各回归脚本现场合成的夹具（`_bz_*.cif`、`_benzene.*`、`bond_*`、`_syn.cube`、`_ms_*.xsd`…），删掉会自动重建 |
 ⚠ 跑无头回归前确认静态服务器存活、脚本会 `Page.bringToFront`：服务器挂掉 / 后台标签 rAF 被节流
 都会把「载入」测成几十秒的假慢。
 
@@ -320,12 +392,13 @@ node tools/regress.mjs --base http://127.0.0.1:8000
 node tools/regress_features.mjs
 node tools/regress_ms_crystal.mjs
 node tools/regress_bz_kpath.mjs
+node tools/regress_2d_cif.mjs
 node tools/regress_wrap_perf.mjs --shots   # 真实 6.3 MB xtd：折叠三模式 + draw call/三角形；生成三张对照图
 ```
 
 **调试钩子**（控制台可用，无副作用）
 ```js
-__viewer.version               // "v1.16.0"（唯一来源：src/app/version.js）
+__viewer.version               // "v1.21.0"（唯一来源：src/app/version.js）
 __viewer.appInfo               // { name, version, versionString, line, tagline, releaseDate, isRelease }
 __viewer.state                 // 全部可调参数（含 atomWrap / atomLod）
 __viewer.store                 // cubes / isos

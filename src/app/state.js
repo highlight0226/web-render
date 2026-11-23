@@ -87,10 +87,11 @@ Object.defineProperty(state, 'molCube', {
 /** 分子级默认设置（每个 cube 一份，切「分子来源」即切到它的这一份） */
 const MOL_DISP_DEFAULTS = {
   showMol: true,
-  showCell: false, cellColor: '#6b7280', cellRadius: 0.03,
+  showCell: false,
+  showSym: false,          // 显示点群对称元素（总开关），按分子保存；分类开关存 cube.pointGroupState.elemShow
+  cellColor: '#6b7280', cellRadius: 0.03,
   molMode: 'bs', ballScale: 1.35, bondRadius: 0.13,
   atomLook: 'steel', atomColor: 'vmd',
-  bondStyle: 'auto',
   bondOrderMode: 'file',
   bondAromatic: true,
   bondSep: 2.8,
@@ -108,7 +109,8 @@ const MOL_DISP_DEFAULTS = {
 const PANE_DISP_DEFAULTS = {
   overlayMol: true,          // 兼容旧字段：v1.15.0 起所有 cube 都各自渲染，恒为 true 语义
   atomLod: 'auto',
-  showBZ: false,
+  showBZ: false,              // 三维/二维统一默认关：用户点「显示倒空间与k-path」才开浮动小窗
+  showPrimitiveCell: false,   // 在真实晶胞盒内用小盒示意当前 k-path 使用的原胞
   bzShowPath: true,
   bzLabels: true,
   bzScale: 1.0,
@@ -117,6 +119,7 @@ const PANE_DISP_DEFAULTS = {
   bzColor: '#4f8cff',
   bzPathColor: '#ff7a45',
   kLattice: 'auto',
+  bzDimMode: '2d',    // 二维结构才有效：'2d'=平面 Bravais / '3d'=HPKOT；三维结构恒为 '3d'，开关隐藏
   kPoints: 20,
 };
 
@@ -254,16 +257,6 @@ export const PROJ_MODES = { '正交 Orthographic': 'ortho', '透视 Perspective'
 /** 显示模式：lil-gui 的 OptionController 用「键=标签、值=代码」→ 键必须可读、值必须是 buildMolecule 认识的代码 */
 export const MODES = { '球棍式': 'bs', '空间填充(CPK)': 'cpk', '棍式': 'stick', '线式': 'line' };
 export const MODE_NAMES = { bs: '球棍式', cpk: '空间填充(CPK)', stick: '棍式', line: '线式' };
-
-/** 键型（v1.11.0）：auto 按文件自带键级；其余强制按所选画法（覆盖规则见 geom/bonds.js applyBondStyle） */
-export const BOND_STYLES = {
-  '自动(按文件)': 'auto', '单键': 'single', '双键': 'double', '三键': 'triple',
-  '虚线': 'dashed', '一实一虚': 'mixed', '芳香键(一实一虚)': 'aromatic',
-};
-/** 反向表（代码 → 中文名）：状态栏提示用，别再手写一份容易走偏的字面量 */
-export const BOND_STYLE_NAMES = Object.fromEntries(
-  Object.entries(BOND_STYLES).map(([k, v]) => [v, k]),
-);
 
 /**
  * 键级来源（v1.14.0，验收 v1.11.0 ② 时新增；2026-11-13 简化为三档并收紧「基于文件」）：

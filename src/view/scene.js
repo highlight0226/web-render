@@ -170,7 +170,24 @@ export function makeControlsFor(pane) {
   c.enabled = (pane === session.active);
   pane.controls = c;
   syncOrbitAxis(pane);
+  // 倒空间小窗显示二维 BZ 时：锁在近俯视，只允许绕 c 轴在平面内转动（禁止平移/上下翻）。
+  // 放在这里而不是只在 panes.js 设一次：切换投影会重建 controls，约束必须重新落到新对象上。
+  if (pane.planar2D) applyPlanarConstraint(c);
   return c;
+}
+
+/**
+ * 二维 BZ 模式：相机固定正俯视，只禁用 OrbitControls 的**旋转**（它没有 roll 自由度，
+ * 靠锁极角模拟会让 up 与视线共线、lookAt 退化）；平移与缩放照常可用。
+ * 「平面内转动」由 panes.js 绕 BZ group 的 Z 轴拖动实现。
+ */
+export function applyPlanarConstraint(c) {
+  if (!c) return;
+  c.enableRotate = false;
+  c.enablePan = true;
+  c.enableZoom = true;
+  c.minPolarAngle = 0;
+  c.maxPolarAngle = Math.PI;
 }
 
 /** 为活动子窗口重建设置器（切换正交/透视后必须重建） */
@@ -257,6 +274,28 @@ export function renderAll(opts = {}) {
     renderer.render(S.scene, r.pane.camera);
   }
 
+  // ---- 倒空间浮动小窗：叠加在活动子窗口左上角（独立相机/控制器/group）----
+  // 必须是**最后一次**渲染：它要盖在主画面上层，且有独立的 scissor + 清屏。
+  const ov = session.overlay;
+  // ⚠ showBZ=false 时**完全跳过**小窗渲染：不清屏、不占左上角区域，避免遮挡主画面
+  if (ov && state.showBZ && session.active && !opts.hideGizmo && !transparent) {
+    const host = rects.find(x => x.pane === session.active);
+    if (host) {
+      const o = (S.overlayRectFor && S.overlayRectFor(host)) || null;
+      if (o) {
+        for (const q of session.panes) q.group.visible = false;
+        if (ov.group) ov.group.visible = true;
+        renderer.setViewport(o.x, o.y, o.w, o.h);
+        renderer.setScissor(o.x, o.y, o.w, o.h);
+        renderer.clear(true, true, false);            // 小窗自己的底色，盖住底下主画面
+        if (S.bgFitFor) S.bgFitFor(o.w / Math.max(1, o.h));
+        renderer.render(S.bgScene, S.bgCam);
+        renderer.render(S.scene, ov.camera);
+        ov.group.visible = false;
+      }
+    }
+  }
+
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, W, H);
   // ⚠ 必须恢复成全部可见：frameCamera 用的是 group.traverseVisible，
@@ -287,6 +326,7 @@ export function renderPaneFull(pane, opts = {}) {
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, sz.x, sz.y);
   for (const q of session.panes) q.group.visible = (q === p);
+  if (session.overlay) session.overlay.group.visible = false;   // 倒空间小窗不进单窗出图
   renderer.setClearColor(transparent ? 0x000000 : S.bgClear, transparent ? 0 : 1);
   renderer.clear(true, true, false);
   if (!transparent) {
@@ -318,6 +358,10 @@ export function startAnimation() {
     if (act && syncOn() && S.mirrorPanes) S.mirrorPanes(act);
     // 3) 其余子窗口各自 update（没有输入时是空转，只为把阻尼残量收干净）
     for (const p of session.panes) if (p !== act && p.controls) p.controls.update();
+    // 4) 倒空间小窗的阻尼单独收尾（不参与联动）
+    // 小窗没显示（无 BZ）时控制器不需要收敛阻尼，跳过省一次矩阵更新
+    if (session.overlay && session.overlay.controls && session.overlay.bz && session.overlay.bz.group)
+      session.overlay.controls.update();
     renderAll();
   };
   requestAnimationFrame(tick);

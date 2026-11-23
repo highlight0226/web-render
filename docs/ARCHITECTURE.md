@@ -9,7 +9,7 @@
 
 - 纯前端、**无构建步骤**：原生 ES Modules + importmap，`src/` 直接跑，`lib/` 是 vendored 第三方。
 - 浏览器内完成解析 + marching cubes，所以等值面值可以实时拖动。
-- 本版（**v1.16.0**）只做「看 + 出图」。**编辑分子**（v2）、**与计算软件对接**（v3）、**对话**（v4）属于后续大版本，
+- 本版（**v1.19.0**）只做「看 + 出图」。**编辑分子**（v2）、**与计算软件对接**（v3）、**对话**（v4）属于后续大版本，
   接口已经预留（见 `docs/ROADMAP.md`）。版本常量在 `src/app/version.js`。
 
 ---
@@ -607,11 +607,13 @@ v1.7.0 的 bug 就在这：`renderAll` 只改了 `pane.aspect`，没写进相机
    （`k·G ≤ |G|²/2`，G 取 shell=2 内所有非零倒格矢，从大立方体逐面裁）输出
    `vertices/faces/edges/faceNormals`，`bz.valid` 就是这个校验。改算法先跑
    `selftest.mjs` 的 sc/fcc/bcc/hex 四组 8-6-12 / 24-14-36 / 14-12-24 / 12-8-18 断言。
-4. **标准路径只覆盖 6 种格型**（cP/cF/cI/tP/oP/hP，表按 ASE / Setyawan 2010 核对）。
-   其余 Bravais 格需要边长比/角度的分支参数与标准化原胞 → **不猜、不硬套**，
-   回落 `geometricHighPoints(bz)` 生成的 Γ→面心路径，并在 `plan.warnings` 与面板里
-   明确写「非 Setyawan 标准约定 / 请用 SeeK-path」。格心信息只从文件空间群符号的
-   **首字母 P/I/F/C/R** 读取（MS `msSymmetry`、CIF `cube.spaceGroup`），不做对称性判定。
+4. **标准路径覆盖 14 种 Bravais**（HPKOT/SeeK-path 的 29 个扩展变体，见 `hpkot_data.js`）。
+   二维模式由 `dimension.js` 检测 c 轴真空层，`kpath2d.js` 提供 5 种 2D Bravais 的平面 BZ/路径；
+   `kpathDim=auto/3d/2d` 由用户选择，2D 不是 layer-group 完整标准。
+   `hpkot.js` 负责变体选择（tI1/tI2、oF1/2/3、mC1/2/3…）与 Table 3 的 P 矩阵；
+   `geometricHighPoints(bz)` 只在用户显式选「几何推荐」或晶胞无法判定时使用，并标为非标准。
+   格心优先用 moyo 的 `bravaisClass`，其次文件空间群首字母 P/I/F/C/R。三斜 aP 目前用
+   倒数胞先做 spglib `niggli.c` 移植的 Niggli 约化，再按 M2/M3 选 aP2/aP3。
 5. **per-pane**：`pane.bz = {group, mats, geos, textures}`，开关/格型/缩放/配色全在
    `pane.disp`。`closePane()` / `clearAll()` 必须调 `disposeBZ(p)`（含 canvas 纹理）；
    `setActive()` 必须调 `hooks.refreshBZUI()`。`SPHERE_GEO` / `CYL_GEO` 是共享几何，别 dispose。

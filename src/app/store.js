@@ -59,16 +59,27 @@ export function firstGridCube() {
 
 /** 「分子来源」下拉选项：当前子窗口里所有已载入文件（含纯分子文件） */
 export function molOptions() {
-  const o = {};
-  store.cubes.forEach((c, i) => { o[c.name] = i; });
+  // ⚠ 用 name 当 key 时，同名文件（很常见：不同目录的同名 xyz）会互相覆盖 →
+  //   前者在下拉里消失、永远选不到。重名时加序号后缀区分（value 仍是索引，不影响选中）。
+  const o = {}, seen = new Map();
+  store.cubes.forEach((c, i) => {
+    const n = seen.get(c.name) || 0;
+    seen.set(c.name, n + 1);
+    o[n === 0 ? c.name : `${c.name}（${n + 1}）`] = i;
+  });
   return o;
 }
 
 /** 「数值来源(等值面/着色)」下拉选项：只列**含体数据（格点）**的文件 ——
  *  纯分子文件（xyz/pdb/mol2/crd/cif/poscar）没有格点，选了也抽不出面。 */
 export function gridOptions() {
-  const o = {};
-  store.cubes.forEach((c, i) => { if (c.hasGrid !== false) o[c.name] = i; });
+  const o = {}, seen = new Map();
+  store.cubes.forEach((c, i) => {
+    if (c.hasGrid === false) return;
+    const n = seen.get(c.name) || 0;
+    seen.set(c.name, n + 1);
+    o[n === 0 ? c.name : `${c.name}（${n + 1}）`] = i;   // 同名同样要区分
+  });
   return o;
 }
 

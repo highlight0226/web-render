@@ -14,7 +14,7 @@ import { state } from '../app/state.js';
 import { status } from '../app/status.js';
 import { hooks } from '../app/hooks.js';
 import { S, makeControlsFor, WORLD_UP, syncOrbitAxis } from './scene.js';
-import { session, rectsOf } from '../app/session.js';
+import { session, rectsOf, overlayRect } from '../app/session.js';
 
 /** 默认视角方向（相机相对旋转中心）：偏 +X、略偏 −Y、略高 → X 朝屏幕外，Y 向右，Z 向上 */
 const DEFAULT_DIR = new THREE.Vector3(1, -0.55, 0.45).normalize();
@@ -140,6 +140,21 @@ export function updateFrustumAll() {
 export function refitAll() {
   const rects = syncAspects();
   updateFrustumAll();
+  // 倒空间浮动窗：用自己小窗的宽高比；半高固定（BZ 已归一到半径≈1），与实空间取景无关
+  const ov = session.overlay;
+  if (ov && ov.camOrtho && ov.camPersp) {
+    const rect = rects.find(r => r.pane === session.active);
+    if (rect) {
+      const r2 = overlayRect(rect);
+      if (r2) ov.aspect = r2.w / Math.max(1, r2.h);
+    }
+    const a = ov.aspect > 0 ? ov.aspect : 1;
+    const hh = 1.35;                       // 容纳归一半径 1 的 BZ + 高对称点标签
+    ov.camOrtho.top = hh; ov.camOrtho.bottom = -hh;
+    ov.camOrtho.left = -hh * a; ov.camOrtho.right = hh * a;
+    ov.camOrtho.updateProjectionMatrix();
+    ov.camPersp.aspect = a; ov.camPersp.fov = 45; ov.camPersp.updateProjectionMatrix();
+  }
   return rects;
 }
 
@@ -214,6 +229,17 @@ export function setProjection(mode) {
     p.camera = (mode === 'persp') ? p.camPersp : p.camOrtho;
     makeControlsFor(p);
     updateFrustumFor(p);
+  }
+  // 倒空间小窗也跟着切投影（它的 controls 焦点状态保持不变）
+  const ov = session.overlay;
+  if (ov) {
+    ov.camera = (mode === 'persp') ? ov.camPersp : ov.camOrtho;
+    // makeControlsFor 会把 camera.up 重置成 WORLD_UP(+Z)；二维俯视需要 +Y，否则视线与 up 共线、
+    // lookAt 退化、拖拽乱翻。重建后按模式复位机位，并由焦点管理器统一同步 enabled。
+    // 通过 S 注入调用（camera ⇄ panes 不能互相 import，和 S.refitAll 同样的解耦方式）
+    if (ov.planar2D && S.resetOverlayView) S.resetOverlayView();
+    else syncOrbitAxis(ov);
+    if (S.setOverlayFocused) S.setOverlayFocused(false);   // 重建后清焦点，不绕过 overlayFocused 状态
   }
   frameCamera();
   status(`投影：${mode === 'persp' ? '透视 (fov ' + state.fov + '°)' : '正交'}`);

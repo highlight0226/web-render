@@ -658,7 +658,7 @@ export function applyBondOrderMode(atoms, base, mode = 'file', opts = {}) {
   if (mode === 'off') {
     // 「全单键」= 每根键都画成单实线。键型也要归一：aromatic/mixed 在
     // bondStrands 里会拆成两股（一实一虚），视觉上仍是「多股键」，与开关语义冲突。
-    // 用户之后仍可用「键型」下拉强制 dashed/mixed/aromatic（applyBondStyle 在本函数之后执行）。
+    // 键型交给 bonds.applyBondStyle 规范化（界面已无「键型」下拉）。
     bonds = single();
     from = '全部单键';
   } else if (mode === 'distance') {

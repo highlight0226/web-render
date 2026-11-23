@@ -28,7 +28,7 @@ import { exportAnimationWebM, exportAnimationGIF, exportAnimationFrames, animati
 import { bindKeys, bindUI, bindGizmoNav } from './app/bindings.js';
 import { showMenu } from './app/menu.js';
 import { S, initScene, startAnimation } from './view/scene.js';
-import { createPane, setActive, dropPane, setSplit, bindPanePointer, currentRects } from './view/panes.js';
+import { createPane, setActive, dropPane, setSplit, bindPanePointer, currentRects, ensureOverlayPane } from './view/panes.js';
 import { initEnvironment, applyBackground, onResize } from './view/environment.js';
 import { updateFrustumAll, setProjection, setViewAxis, orbitBy, setViewPreset, frameCamera } from './view/camera.js';
 import { buildMolecule } from './view/molecule.js';
@@ -47,8 +47,10 @@ import { localPlanePerp, buildBondPerps } from './geom/bonds.js';
 import { firstBZ, reciprocalVectors, fracToK, kToFrac, geometricHighPoints, bzSummary } from './geom/brillouin.js';
 import { planKPath, kpathVASP, kpathText, kpathJSON, parseKPath, KPATH_LATTICES, LATTICE_OPTIONS,
   centeringFromMeta, detectLattice, primitiveCell, pointLabel } from './geom/kpath.js';
+import { planKPath2D, classify2D, firstBZ2D } from './geom/kpath2d.js';
+import { detectLayer } from './geom/dimension.js';
 import { addIso } from './view/isosurface.js';
-import { buildBZ, disposeBZ, bzState } from './view/reciprocal_view.js';
+import { buildBZ, disposeBZ, bzState, buildPrimitiveCell, disposePrimitiveCell } from './view/reciprocal_view.js';
 import { buildGUI, U, refreshEnvUI } from './ui/gui.js';
 import { buildTabs } from './ui/tabs.js';
 import { registerFormat, listFormats } from './io/format_registry.js';
@@ -71,6 +73,7 @@ function boot() {
   initScene(canvas);        // 渲染器 + 场景 + 背景 quad + 坐标轴导航器（不含相机）
   initEnvironment();        // 灯光 + 环境反射（依赖 S.scene）
   createPane();             // 第一块（空）子窗口：保证任何时候都有一个活动窗口
+  ensureOverlayPane();      // 倒空间浮动小窗（不进 panes 列表，默认隐藏，开 BZ 时叠加显示）
   buildGUI();
   buildTabs();              // 顶部标签栏 + 分屏按钮
 
@@ -210,15 +213,17 @@ window.__viewer = {
   },
   // 第一布里渊区（v1.13.0）：倒格子 + Wigner–Seitz 半空间裁剪；纯函数，可脱离页面直接算
   bz: {
+    primitiveBox: { build: buildPrimitiveCell, dispose: disposePrimitiveCell },
     first: firstBZ, reciprocal: reciprocalVectors, fracToK, kToFrac,
     highPoints: geometricHighPoints, summary: bzSummary,
     build: buildBZ, dispose: disposeBZ, state: bzState,
   },
-  // 能带 k-path（v1.13.0）：Setyawan 2010 的 6 种标准格 + 几何推荐，导出 VASP/清单/JSON
+  // 能带 k-path（v1.18.0）：HPKOT/SeeK-path 全 14 Bravais + 29 变体；导出 VASP/清单/JSON
   kpath: {
     plan: planKPath, current: currentKPath, lattices: KPATH_LATTICES, options: LATTICE_OPTIONS,
     parse: parseKPath, label: pointLabel, centering: centeringFromMeta, detect: detectLattice,
     primitive: primitiveCell, vasp: kpathVASP, text: kpathText, json: kpathJSON, save: exportKPath,
+    plan2d: planKPath2D, classify2d: classify2D, bz2d: firstBZ2D, layer: detectLayer,
   },
   // 多帧 / 轨迹（v1.11.0）：帧序数从 0 起，按子窗口存（分屏可停在不同帧）
   frames: { count: frameCount, atoms: frameAtoms, label: frameLabel, clamp: clampFrame,

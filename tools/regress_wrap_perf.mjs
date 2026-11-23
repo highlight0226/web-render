@@ -1,7 +1,7 @@
 // regress_wrap_perf.mjs -- v1.14.0 周期性折叠 + 大体系性能（真实 System_27.xtd）
 //
-// 夹具：atest/System_27.xtd（MS 24.1 导出的轨迹索引，6.3 MB / 12693 原子 / 11078 显式键）、
-//       atest/System_27.bmp（MS 直出的参考图）。本脚本会生成三张折叠模式截图到 atest/ 供肉眼对照。
+// 夹具：atest/_tmp/System_27.xtd（MS 24.1 导出的轨迹索引，6.3 MB / 12693 原子 / 11078 显式键）、
+//       atest/_tmp/System_27.bmp（MS 直出的参考图）。本脚本会生成三张折叠模式截图到 atest/ 供肉眼对照。
 //
 // 用法：
 //   1) 起服务器：python -m http.server 8000 --bind 127.0.0.1（根目录 web-render/）
@@ -21,9 +21,9 @@ const argv = process.argv.slice(2);
 const argOf = (k, d) => { const i = argv.indexOf(k); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
 const SHOTS = argv.includes('--shots');
 const here = path.dirname(fileURLToPath(import.meta.url));
-const atest = path.join(here, '..', 'atest');
+const atest = path.join(here, '..', 'atest', '_tmp');
 const XTD = path.join(atest, 'System_27.xtd');
-if (!fs.existsSync(XTD)) { console.error('缺少夹具 atest/System_27.xtd'); process.exit(2); }
+if (!fs.existsSync(XTD)) { console.error('缺少夹具 atest/_tmp/System_27.xtd'); process.exit(2); }
 
 const PORT = Number(argOf('--cdp', process.env.CDP_PORT || 9282));
 const BASE = argOf('--base', process.env.APP_BASE || 'http://127.0.0.1:8000');

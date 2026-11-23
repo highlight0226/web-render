@@ -43,6 +43,10 @@ import { firstBZ, reciprocalVectors, reciprocalVolume, fracToK, kToFrac,
   geometricHighPoints, bzSummary } from '../src/geom/brillouin.js';
 import { planKPath, parseKPath, pointLabel, centeringFromMeta, detectLattice,
   primitiveCell, kpathVASP, kpathText, kpathJSON, KPATH_LATTICES, LATTICE_OPTIONS } from '../src/geom/kpath.js';
+import { BRAVAIS_VARIANTS, variantPoints } from '../src/geom/hpkot.js';
+import { niggliReduce } from '../src/geom/niggli.js';
+import { planKPath2D, classify2D, firstBZ2D } from '../src/geom/kpath2d.js';
+import { detectLayer } from '../src/geom/dimension.js';
 import { wrapAtoms, connectedGroups, wrapSummary, WRAP_MODES } from '../src/geom/wrap.js';
 import { bondCrossStubs, clipToUnitBox } from '../src/geom/wrap_bonds.js';
 import { formatCellNum } from '../src/ui/widgets.js';
@@ -1212,10 +1216,78 @@ sec('Y) 能带 k-path 规划 / Setyawan 2010 表 / 导出');
   const hex = [[3, 0, 0], [-1.5, 3 * Math.sqrt(3) / 2, 0], [0, 0, 5]];
   const tri = [[3.1, 0, 0], [0.4, 3.4, 0], [0.3, -0.2, 4.2]];
 
-  eq('标准格型恰好 6 种', Object.keys(KPATH_LATTICES).sort(), ['bcc', 'cub', 'fcc', 'hex', 'orc', 'tet'].sort());
-  eq('GUI 选项 = auto + 6 标准格 + geometric', Object.keys(LATTICE_OPTIONS).length, 8);
+  eq('标准格型恰好 15 种（14 Bravais + 旧键）', Object.keys(KPATH_LATTICES).sort(), ['ap','bcc','cub','fcc','hex','hr','mc','mp','oa','oc','of','oi','orc','tet','ti'].sort());
+  const nL = [[4,0,0],[0.4,5,0],[0.3,0.4,6]];
+  const nR = niggliReduce(nL);
+  ok('Niggli 约化保持体积且幂等', !!nR && Math.abs(cellVolume(nR) - cellVolume(nL)) < 1e-9
+    && JSON.stringify(niggliReduce(nR)) === JSON.stringify(nR), nR && JSON.stringify(nR));
+  const layerC = [[2.46,0,0],[-1.23,2.1304,0],[0,0,20]];
+  const layerAtoms = [{ xyz: [0,0,10] }, { xyz: [0,0,10] }];
+  eq('二维检测：单原子层 + 20 Å 真空 → is2D', detectLayer(layerC, layerAtoms).is2D, true);
+  eq('二维检测：真空 20 Å 厚度 ≈ 0', detectLayer(layerC, layerAtoms).thickness, 0);
+  eq('二维检测：3D 晶胞不误判', detectLayer([[3,0,0],[0,3,0],[0,0,6]],
+    [{xyz:[0,0,0]},{xyz:[0,0,3]},{xyz:[0,0,6]}]).is2D, false);
+  const d2hex = planKPath2D(layerC);
+  eq('2D 六角：HEX2D + Γ-M-K-Γ', [classify2D(layerC).key, d2hex.pathString], ['hex', 'Γ–M–K–Γ']);
+  const d2sq = planKPath2D([[3,0,0],[0,3,0],[0,0,20]]);
+  eq('2D 正方：SQR 路径', [classify2D([[3,0,0],[0,3,0],[0,0,20]]).key, d2sq.pathString], ['square', 'M–Γ–X–M']);
+  const d2rect = planKPath2D([[3,0,0],[0,5,0],[0,0,20]]);
+  eq('2D 矩形：RECT 路径', [classify2D([[3,0,0],[0,5,0],[0,0,20]]).key, d2rect.pathString], ['rect', 'Γ–X–S–Y–Γ–S']);
+  const d2ob = planKPath2D([[3,0,0],[1.2,4,0],[0,0,20]]);
+  eq('2D 斜方：OBL 路径', [classify2D([[3,0,0],[1.2,4,0],[0,0,20]]).key, d2ob.pathString], ['oblique', 'Γ–Y–H–C–H₁–X–Γ']);
+  ok('2D BZ 面积守恒', [d2hex, d2sq, d2rect, d2ob].every(p => p && p.bzInfo.valid));
+  eq('HPKOT 14 Bravais 全覆盖', Object.keys(BRAVAIS_VARIANTS).sort(), ['aP','cF','cI','cP','hP','hR','mC','mP','oA','oC','oF','oI','oP','tI','tP'].sort());
+  eq('HPKOT 29 个扩展变体都有数据', Object.values(BRAVAIS_VARIANTS).flat().length, 29);
+  const badVariant = [];
+  for (const [br, vs] of Object.entries(BRAVAIS_VARIANTS)) for (const v of vs) {
+    const pts = variantPoints(v, [[4,0,0],[0.3,5,0],[0.2,0.4,6]]);
+    if (!pts.length || pts.some(p => p.fracPrim.some(x => !Number.isFinite(x)))) badVariant.push(v);
+  }
+  ok('所有变体坐标求值有限', badVariant.length === 0, JSON.stringify(badVariant));
+  const cases = {
+    cub: [[4,0,0],[0,4,0],[0,0,4],{system:'cubic',bravaisClass:'cP',number:221}],
+    fcc: [[4,0,0],[0,4,0],[0,0,4],{system:'cubic',bravaisClass:'cF',number:225}],
+    bcc: [[4,0,0],[0,4,0],[0,0,4],{system:'cubic',bravaisClass:'cI',number:229}],
+    tet: [[4,0,0],[0,4,0],[0,0,6],{system:'tetragonal',bravaisClass:'tP',number:123}],
+    ti: [[4,0,0],[0,4,0],[0,0,6],{system:'tetragonal',bravaisClass:'tI',number:139}],
+    orc: [[4,0,0],[0,5,0],[0,0,6],{system:'orthorhombic',bravaisClass:'oP',number:62}],
+    of: [[4,0,0],[0,5,0],[0,0,6],{system:'orthorhombic',bravaisClass:'oF',number:69}],
+    oi: [[4,0,0],[0,5,0],[0,0,6],{system:'orthorhombic',bravaisClass:'oI',number:71}],
+    oc: [[4,0,0],[0,5,0],[0,0,6],{system:'orthorhombic',bravaisClass:'oC',number:65}],
+    oa: [[4,0,0],[0,5,0],[0,0,5.5],{system:'orthorhombic',bravaisClass:'oA',number:67}],
+    hex: [[4,0,0],[-2,3.4641016,0],[0,0,6],{system:'hexagonal',bravaisClass:'hP',number:191}],
+    hr: [[4,0,0],[-2,3.4641016,0],[0,0,14],{system:'trigonal',bravaisClass:'hR',number:166}],
+    mp: [[4,0,0],[0,5,0],[-1,0,6],{system:'monoclinic',bravaisClass:'mP',number:4}],
+    mc: [[4,0,0],[0,5,0],[-1,0,6],{system:'monoclinic',bravaisClass:'mC',number:5}],
+    ap: [[4,0,0],[0.4,5,0],[0.3,0.4,6],{system:'triclinic',bravaisClass:'aP',number:1}],
+  };
+  const badPlan = [];
+  for (const [k, v] of Object.entries(cases)) {
+    const C = v.slice(0, 3), meta = v[3];
+    const p = planKPath(C, { meta });
+    if (!p || p.mode !== 'standard' || !p.segments.length || p.points.some(q => q.fracPrim.some(x => !Number.isFinite(x)))) badPlan.push(k);
+  }
+  ok('14 种 Bravais 都能生成标准路径', badPlan.length === 0, JSON.stringify(badPlan));
+  const tiC = c => planKPath([[4,0,0],[0,4,0],[0,0,c]], { meta: { system:'tetragonal', bravaisClass:'tI', number:139 } }).variant;
+  eq('tI 分支 c≤a→tI1 / c>a→tI2', [tiC(3), tiC(6)], ['tI1','tI2']);
+  const oFV = (a,b,c) => planKPath([[a,0,0],[0,b,0],[0,0,c]], { meta: { system:'orthorhombic', bravaisClass:'oF', number:69 } }).variant;
+  eq('oF 三个分支', [oFV(3,4,5), oFV(3,4,2), oFV(3,3,4)], ['oF1','oF2','oF3']);
+  const oIV = (a,b,c) => planKPath([[a,0,0],[0,b,0],[0,0,c]], { meta: { system:'orthorhombic', bravaisClass:'oI', number:71 } }).variant;
+  eq('oI 按最长轴选变体', [oIV(3,4,5), oIV(5,4,3), oIV(3,5,4)], ['oI1','oI2','oI3']);
+  const oCV = (a,b) => planKPath([[a,0,0],[0,b,0],[0,0,6]], { meta: { system:'orthorhombic', bravaisClass:'oC', number:65 } }).variant;
+  eq('oC 分支 a≤b→oC1 / a>b→oC2', [oCV(4,5), oCV(5,4)], ['oC1','oC2']);
+  const oAV = (b,c) => planKPath([[4,0,0],[0,b,0],[0,0,c]], { meta: { system:'orthorhombic', bravaisClass:'oA', number:67 } }).variant;
+  eq('oA 分支 b≤c→oA1 / b>c→oA2', [oAV(4,5), oAV(5,4)], ['oA1','oA2']);
+  const hRV = (a,c) => planKPath([[a,0,0],[-a/2,a*Math.sqrt(3)/2,0],[0,0,c]], { meta: { system:'trigonal', bravaisClass:'hR', number:166 } }).variant;
+  eq('hR 分支 √3a≤√2c→hR1 / 否则 hR2', [hRV(4,10), hRV(4,3)], ['hR1','hR2']);
+  const apC = [[7.3147481945,0,0],[0.7419908418,4.0068274463,0],[-1.5410580167,1.1240575045,6.0915762887]];
+  const apP = planKPath(apC, { meta: { system:'triclinic', bravaisClass:'aP', number:1 } });
+  eq('aP3 全锐分支可复现', [apP.lattice, apP.variant], ['ap','aP3']);
+  ok('aP 约化前后体积不变', Math.abs(cellVolume(apP.primitive.C) - cellVolume(apC)) < 1e-6,
+    String(cellVolume(apP.primitive.C) / cellVolume(apC)));
+  eq('GUI 选项 = auto + 15 标准键 + geometric', Object.keys(LATTICE_OPTIONS).length, 17);
   eq('解析 Setyawan 紧凑路径串', parseKPath('GXMGRX,MR'), [['G', 'X', 'M', 'G', 'R', 'X'], ['M', 'R']]);
-  eq('标签 G→Γ、数字后缀→下标', [pointLabel('G'), pointLabel('X'), pointLabel('Z1')], ['Γ', 'X', 'Z₁']);
+  eq('标签 Gamma→Γ、G 保持 G、数字后缀→下标', [pointLabel('Gamma'), pointLabel('G'), pointLabel('X'), pointLabel('Z_1')], ['Γ', 'G', 'X', 'Z₁']);
 
   eq('H-M 符号首字母给格心 F', centeringFromMeta({ hm: 'F m -3 m' }), 'F');
   eq('H-M 符号首字母给格心 P', centeringFromMeta({ hm: 'P 6/mmm' }), 'P');
@@ -1229,8 +1301,14 @@ sec('Y) 能带 k-path 规划 / Setyawan 2010 表 / 导出');
   eq('自动判定：立方 + P → cub', detectLattice(cub, { hm: 'Pm-3m' }).key, 'cub');
   eq('自动判定：未声明格心按 P（并给提示）', detectLattice(cub, null).key, 'cub');
   eq('自动判定：六方 → hex', detectLattice(hex, { hm: 'P 6/mmm' }).key, 'hex');
-  eq('自动判定：体心四方不覆盖 → null', detectLattice([[3, 0, 0], [0, 3, 0], [0, 0, 5]], { hm: 'I 4/mmm' }).key, null);
-  eq('自动判定：三斜 → null', detectLattice(tri, null).key, null);
+  eq('自动判定：体心四方 → ti', detectLattice([[3, 0, 0], [0, 3, 0], [0, 0, 5]], { hm: 'I 4/mmm' }).key, 'ti');
+  eq('自动判定：三斜 → ap', detectLattice(tri, null).key, 'ap');
+  const monoStd = [[7.3378, 0, 0], [0, 11.7477, 0], [-3.6531, 0, 3.6689]];
+  eq('自动判定：底心单斜 → mc', detectLattice(monoStd, { system: 'monoclinic', bravaisClass: 'mC' }).key, 'mc');
+  const mcPlan = planKPath(monoStd, { meta: { system: 'monoclinic', bravaisClass: 'mC' } });
+  ok('mC 使用 HPKOT 路径与原胞变换', !!mcPlan && mcPlan.mode === 'standard'
+    && mcPlan.pathString.includes('I₂') && mcPlan.primitive.converted,
+    mcPlan && mcPlan.pathString);
   // moyo 判定/文件声明优先于晶胞度量：轻微畸变的立方 F 胞仍用 fcc 标准路径
   const fccSlight = [[4.1, 0, 0], [0, 4, 0], [0, 0, 4]];
   eq('轻微畸变 + 判定晶系 cubic/Bravais cF → 仍选 fcc',
@@ -1243,15 +1321,19 @@ sec('Y) 能带 k-path 规划 / Setyawan 2010 表 / 导出');
   const fccPrim = [[0, a / 2, a / 2], [a / 2, 0, a / 2], [a / 2, a / 2, 0]];
   eq('已经是原胞（α≈60°）时不再转换', primitiveCell(fccPrim, 'fcc').converted, false);
   eq('P 格不转换', primitiveCell(cub, 'cub').converted, false);
+  const hRconv = [[4,0,0],[-2,3.4641016,0],[0,0,14]];
+  const phr = primitiveCell(hRconv, 'hr');
+  ok('hR 六方常规胞 → 原胞体积 = 1/3', phr.converted && Math.abs(cellVolume(phr.C) - cellVolume(hRconv)/3) < 1e-6,
+    String(cellVolume(phr.C)/cellVolume(hRconv)));
 
   const Psc = planKPath(cub, { name: 'sc', meta: { hm: 'Pm-3m' } });
   eq('sc：标准模式 / cP', [Psc.mode, Psc.lattice], ['standard', 'cub']);
-  eq('sc：6 条连续线段', Psc.segments.length, 6);
-  eq('sc：路径字符串', Psc.pathString, 'Γ–X–M–Γ–R–X | M–R');
+  eq('sc：11 条 HPKOT 线段', Psc.segments.length, 11);
+  eq('sc：路径字符串', Psc.pathString, 'Γ–X–M–Γ–R–X–R–M');
   eq('sc：每个高分点的 cell 分数坐标 = 原胞（P 格）', Psc.points.every(p => p.fracPrim.every((v, i) => Math.abs(v - p.fracCell[i]) < 1e-8)), true);
 
   const Pf = planKPath(fccConv, { name: 'fcc', meta: { hm: 'Fm-3m' }, nPoints: 20 });
-  eq('fcc：标准模式 / 10 条线段', [Pf.lattice, Pf.segments.length], ['fcc', 10]);
+  eq('fcc：标准模式 / 11 条线段', [Pf.lattice, Pf.segments.length], ['fcc', 11]);
   const F = key => Pf.points.find(p => p.key === key).fracCell.map(x => Math.abs(x) < 1e-9 ? 0 : x);
   nearV('fcc X → 常规胞 (0,1,0)', F('X'), [0, 1, 0]);
   nearV('fcc W → 常规胞 (1/2,1,0)', F('W'), [.5, 1, 0]);
@@ -1261,23 +1343,25 @@ sec('Y) 能带 k-path 规划 / Setyawan 2010 表 / 导出');
   ok('fcc：提示已把分数坐标反算回当前晶胞', Pf.warnings.some(w => w.includes('反算回当前')));
 
   const Pb = planKPath(bccConv, { name: 'bcc', meta: { hm: 'Im-3m' } });
-  eq('bcc：路径分段', Pb.pathString, 'Γ–H–N–Γ–P–H | P–N');
+  eq('bcc：路径分段', Pb.pathString, 'Γ–H–N–Γ–P–H–P–N');
   nearV('bcc N → 常规胞 (1/2,1/2,0)', Pb.points.find(p => p.key === 'N').fracCell.map(x => Math.abs(x) < 1e-9 ? 0 : x), [.5, .5, 0]);
 
   const Ph = planKPath(hex, { name: 'hex', meta: { hm: 'P 6/mmm' } });
-  eq('hex：9 条线段', Ph.segments.length, 9);
+  eq('hex：17 条线段', Ph.segments.length, 17);
   nearV('hex K = (1/3,1/3,0)', Ph.points.find(p => p.key === 'K').fracPrim, [1 / 3, 1 / 3, 0]);
   eq('hex：无格心提示（文件已给 P）', Ph.warnings.filter(w => w.includes('未提供空间群')).length, 0);
 
   const Pt = planKPath(tri, { name: 'tri' });
-  eq('三斜 → 几何推荐（非标准）', [Pt.mode, Pt.lattice], ['geometric', null]);
-  ok('几何推荐：线段数 = 不等价面心数', Pt.segments.length === geometricHighPoints(Pt.bz).length);
-  ok('几何推荐：明确提示不是 Setyawan 标准路径', Pt.warnings.some(w => w.includes('不是 Setyawan 标准约定')));
-  ok('几何推荐：提示用 SeeK-path / AFLOW', Pt.warnings.some(w => w.includes('SeeK-path')));
+  eq('三斜 → HPKOT aP2/aP3 标准路径', [Pt.mode, Pt.lattice, /^aP[23]$/.test(Pt.variant)], ['standard', 'ap', true]);
+  const Pg = planKPath(tri, { name: 'tri', lattice: 'geometric' });
+  eq('显式几何推荐', Pg.mode, 'geometric');
+  ok('几何推荐：线段数 = 不等价面心数', Pg.segments.length === geometricHighPoints(Pg.bz).length);
+  ok('几何推荐：明确提示不是 HPKOT 标准约定', Pg.warnings.some(w => w.includes('不是 HPKOT/SeeK-path 标准约定')));
+  ok('几何推荐：提示 SeeK-path', Pg.warnings.some(w => w.includes('SeeK-path')));
   ok('无格心元数据：给出「按 P 处理」提醒', planKPath(cub, { name: 'sc' }).warnings.some(w => w.includes('按 P')));
   eq('手动指定 geometric 覆盖自动判定', planKPath(cub, { lattice: 'geometric' }).mode, 'geometric');
   ok('手动指定与自动判定冲突时给出警告',
-    planKPath(cub, { lattice: 'fcc', meta: { hm: 'Pm-3m' } }).warnings.some(w => w.includes('不一致')));
+    planKPath(cub, { lattice: 'fcc', meta: { hm: 'Pm-3m' } }).warnings.some(w => w.includes('按') && w.includes('生成')));
 
   const vasp = kpathVASP(Pf, 20);
   ok('VASP KPOINTS 含 Line-mode / reciprocal', vasp.includes('Line-mode') && vasp.includes('reciprocal'));

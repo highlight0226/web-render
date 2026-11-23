@@ -1,3 +1,5 @@
+import { inv3 } from '../geom/linalg.js';
+
 // symmetry.js -- CIF 对称操作（解析 + 展开）
 //
 // CIF 里通常只给**不对称单元**（asymmetric unit）的原子，要靠对称操作才能还原整个晶胞。
@@ -142,19 +144,7 @@ export function fractToCart(f, cellVec) {
   ];
 }
 
-/** 3×3 求逆（行主序），奇异时返回 null */
-function inv3(m) {
-  const [[a, b, c], [d, e, f], [g, h, i]] = m;
-  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
-  const det = a * A + b * B + c * C;
-  if (!isFinite(det) || Math.abs(det) < 1e-12) return null;
-  const s = 1 / det;
-  return [
-    [A * s, (c * h - b * i) * s, (b * f - c * e) * s],
-    [B * s, (a * i - c * g) * s, (c * d - a * f) * s],
-    [C * s, (b * g - a * h) * s, (a * e - b * d) * s],
-  ];
-}
+
 
 /**
  * 笛卡尔 → 分数：f = r·C⁻¹（C 的三行是晶胞向量）。奇异晶胞返回 null。

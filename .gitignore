@@ -5,9 +5,5 @@ release/
 .DS_Store
 Thumbs.db
 
-# 测试夹具目录（回归脚本会现场合成 _syn.cube 等）；仅版本化 GROMACS 示例
-atest/*
-!atest/GROMACS_TEST.md
-!atest/gromacs_*.gro
-!atest/gromacs_*.top
-!atest/gromacs_*.itp
+# 测试夹具目录（回归脚本会现场合成所需夹具）
+atest/

@@ -43,9 +43,12 @@ function toBlob(canvas, type, quality) {
   });
 }
 
-/** 24-bit BMP（BGR、底向上、未压缩） */
-function bmpBlob(id) {
-  const { width: w, height: h, data } = id;
+/**
+ * 纯函数：24-bit BMP 字节（BGR、底向上、未压缩）。与 DOM/Blob 解耦，便于单测。
+ * @param {Uint8ClampedArray|Uint8Array} data RGBA，长度 = w*h*4
+ * @returns {ArrayBuffer}
+ */
+export function encodeBMPBytes(data, w, h) {
   const stride = Math.ceil(w * 3 / 4) * 4;       // 每行 4 字节对齐
   const pxSize = stride * h;
   const buf = new ArrayBuffer(14 + 40 + pxSize);
@@ -76,9 +79,17 @@ function bmpBlob(id) {
       dv.setUint8(o++, b); dv.setUint8(o++, g); dv.setUint8(o++, r);
       p += 4;
     }
-    for (let pad = (w * 3) % 4; pad > 0; pad--) dv.setUint8(o++, 0);
+    // ⚠ 填充到 4 字节对齐：需要 (4 − w*3%4)%4 个 0，不是 w*3%4 个。
+    // 原写法在 w*3%4 == 1 或 3 时填错字节数（w=1/2 会写越界抛 RangeError，w=3 每行少 2 字节导致图像斜切）。
+    const pad = (4 - (w * 3) % 4) % 4;
+    for (let k = 0; k < pad; k++) dv.setUint8(o++, 0);
   }
-  return new Blob([buf], { type: 'image/bmp' });
+  return buf;
+}
+
+/** 24-bit BMP Blob（浏览器导出用） */
+function bmpBlob(id) {
+  return new Blob([encodeBMPBytes(id.data, id.width, id.height)], { type: 'image/bmp' });
 }
 
 /**

@@ -22,7 +22,7 @@ import { emit, EV } from './bus.js';
 import { readDocument, volStats } from '../io/format_registry.js';
 import { readGromacsTop, attachGromacsTopology } from '../io/gromacs_top.js';
 import { loadBgImage } from '../view/environment.js';
-import { buildMolecule, disposeMolecule, setMoleculeVisible } from '../view/molecule.js';
+import { buildMolecule, disposeMolecule, setMoleculeVisible, retargetActiveMolecule } from '../view/molecule.js';
 import { disposeCellBox } from '../view/cell_box.js';
 import { rebuildIsoNow, disposeIso, refreshIsoMat, applyIsoPeriodic, isoNeedsWrap } from '../view/isosurface.js';
 import { cellVectors, cellVolume, axesFromCell, paramsFromVectors } from '../geom/cell.js';
@@ -32,6 +32,8 @@ import { SPACE_GROUPS, SPACE_GROUP_BY_NUMBER, pointGroupSystem, spaceGroupsFor }
 import { analyzeSymmetry } from './symmetry.js';
 import { frameCount, frameAtoms, frameLabel, clampFrame, appendFrames } from '../geom/frames.js';
 import { planKPath, kpathVASP, kpathText, kpathJSON } from '../geom/kpath.js';
+import { planKPath2D } from '../geom/kpath2d.js';
+import { detectLayer } from '../geom/dimension.js';
 import { saveText } from '../io/save_blob.js';
 import { disposeBZ } from '../view/reciprocal_view.js';
 import { frameCamera } from '../view/camera.js';
@@ -320,6 +322,8 @@ export async function adoptCubes(cubes, opts = {}) {
     // 复选框的勾选状态由随后的 refreshMolPeriodicUI（内部 updateDisplay）同步。
     const curCube = store.cubes[state.molCube];
     if (wasEmpty && curCube && curCube.hasCell !== false) state.showCell = true;
+    // 三维默认显示 BZ/k-path；二维默认关（只在这一次载入时设，之后不盖用户的开关）
+    const dimTip = applyBZDisplayForMolecule(curCube);
 
     await rebuildAll(reframe);
     // 解析提示必须**放在 rebuildAll 之后**再打一遍：buildMolecule 会把状态栏刷成
@@ -331,6 +335,8 @@ export async function adoptCubes(cubes, opts = {}) {
         + (warns.length > 3 ? `　｜　（另有 ${warns.length - 3} 条，见 Console）` : ''));
       if (warns.length > 3) console.warn('[viewer] 全部解析提示：', warns);
     }
+    // 二维层状提示最后打，保证不被上面的分子/警告状态覆盖（状态栏只留一行）。
+    if (dimTip) status(dimTip);
     emit(EV.CUBES_CHANGED, { added: added.length });
     hooks.refreshTabs();
   } finally {
@@ -350,6 +356,7 @@ export function closePane(pane) {
   const prevActive = session.active;   // 关的是后台窗口时，处理完要把焦点还给它
 
   setActive(p);                        // 清理必须发生在活动子窗口里（S.root 是它的代理）
+  hooks.stopAllPlay();                 // 先停播放：定时器引用的 cube 马上要被清掉
   for (const e of p.isos.slice()) disposeIso(e);
   p.isos = [];
   disposeMolecule(p);
@@ -650,9 +657,9 @@ export function initSymmetryState(c) {
   c.symState = declared
     ? { source: 'file', system: declared, spaceGroup: sg && (sg.hm || sg.itNumber) ? sg : null,
         fileSpaceGroup: sg && (sg.hm || sg.itNumber) ? sg : null,
-        symprec: DEFAULT_SYMPREC, result: null, manual: null }
+        symprec: DEFAULT_SYMPREC, result: null, manual: null, lastError: null }
     : { source: 'none', system: 'triclinic', spaceGroup: { hm: 'P 1', itNumber: 1 },
-        fileSpaceGroup: null, symprec: DEFAULT_SYMPREC, result: null, manual: null };
+        fileSpaceGroup: null, symprec: DEFAULT_SYMPREC, result: null, manual: null, lastError: null };
   return c.symState;
 }
 
@@ -692,20 +699,26 @@ export function currentEffectiveSymmetry(cube) {
       spaceGroupNumber: row ? row.number : sym.manual.spaceGroupNumber,
       hm: row ? row.hm : sym.manual.hm,
       bravais: row ? row.bravais : null,
+      stdBasis: sym.result && sym.result.stdBasis ? sym.result.stdBasis : null,
       operations: null, wyckoffs: [], settingNumber: null,
       manual: true, locked: !!sym.manual.locked,
     };
   }
   const r = sym.result;
-  const sg = sym.fileSpaceGroup || sym.spaceGroup || null;
+  // 文件声明取**当前** c.spaceGroup：用户改晶胞后显式清掉声明时必须立即失效，
+  // 不能继续用缓存的 sym.fileSpaceGroup 把 k-path 锁在旧格型上。
+  const liveFile = !r && !sym.manual;
+  const sg = liveFile ? (c.spaceGroup || c.msSymmetry || null)
+    : (sym.fileSpaceGroup || sym.spaceGroup || null);
   const number = r ? r.number : (sg && Number(sg.itNumber) ? Number(sg.itNumber) : null);
   const row = symRow(number);
   return {
-    system: r?.crystalSystem || row?.system || sym.system || 'triclinic',
+    system: r?.crystalSystem || row?.system || (liveFile && !sg && !c.declaredSystem ? 'triclinic' : sym.system) || 'triclinic',
     pointGroup: r?.geometricCrystalClass || row?.pointGroup || null,
     spaceGroupNumber: number,
     hm: r?.hm || sg?.hm || row?.hm || 'P 1',
     bravais: r?.bravaisClass || row?.bravais || null,
+    stdBasis: r?.stdBasis || null,
     operations: r?.operations ?? null,
     wyckoffs: r?.wyckoffs || [],
     settingNumber: r?.settingNumber ?? null,
@@ -811,6 +824,7 @@ export async function determineSymmetry(opts = {}) {
   const symprec = Number(opts.symprec) > 0 ? Number(opts.symprec) : DEFAULT_SYMPREC;
   const keepManual = !!(sym.manual && sym.manual.locked);
   sym.symprec = symprec;
+  sym.lastError = null;                // 新一轮判定先清掉上一次的失败记录
   status('正在用 moyo 判定对称性…');
   try {
     const result = await analyzeSymmetry({ cube: c, symprec });
@@ -825,13 +839,27 @@ export async function determineSymmetry(opts = {}) {
     }
     hooks.refreshCrystalUI();
     hooks.refreshBZUI();
+    // 判定成功后来源一律记为「基于结构判定」——哪怕结果恰好与文件声明相同，
+    // 也不能继续冒充“基于文件”，否则用户分不清是没判还是判了。
+    const same = !!(sym.fileSpaceGroup && sym.fileSpaceGroup.itNumber
+      && Number(sym.fileSpaceGroup.itNumber) === result.number);
     status(keepManual
       ? `判定完成：${result.hm} (No.${result.number})，但对称性已锁定，保留手动分类与晶胞约束。`
       : `对称性判定完成：${result.hm} (No.${result.number}) · ${result.crystalSystem} · `
-        + `Bravais ${result.bravaisClass || '—'} · ${result.operations} 个操作。`);
+        + `Bravais ${result.bravaisClass || '—'} · ${result.operations} 个操作`
+        + `${same ? '（与文件声明一致）' : ''}。`);
     return true;
   } catch (e) {
-    status(`⚠ 对称性判定失败：${e && e.message ? e.message : String(e)}`);
+    const msg = e && e.message ? e.message : String(e);
+    // 失败必须可见：只改状态栏的话，信息区仍显示“来源：基于文件”，
+    // 用户会误以为「点了判定没反应」。这里弹错误层 + 信息区持久 ⚠ 行双保险。
+    sym.lastError = msg;
+    hooks.refreshCrystalUI();
+    const shown = (sym.spaceGroup && sym.spaceGroup.hm) || 'P 1';
+    fail(`对称性判定失败：${msg}\n\n`
+      + `当前仍显示文件声明（${shown}）。含重叠/无序占位的结构 spglib 无法建原胞，属数据本身限制；\n`
+      + `也可调整 symprec 后重试。`);
+    status(`⚠ 对称性判定失败：${msg}`);
     return false;
   }
 }
@@ -920,7 +948,7 @@ function rebuildAfterCellChange(idx) {
 
 /**
  * 当前「分子来源」的 k-path 规划（含第一布里渊区几何）。
- * @param {{lattice?:string, nPoints?:number}} [opts] 覆盖 per-pane 的界面选项（调试/导出用）
+ * @param {{lattice?:string, nPoints?:number, dim?:'2d'|'3d', layer?:object}} [opts] 覆盖 per-pane 的界面选项（调试/导出用）；layer 可传入已算好的 detectLayer 结果避免重复扫描原子
  * @returns {object|null} 无有效晶胞时 null
  */
 export function currentKPath(opts = {}) {
@@ -934,17 +962,55 @@ export function currentKPath(opts = {}) {
   const sym = currentSymmetry();
   const eff = currentEffectiveSymmetry(c);
   const meta = (eff && eff.manual)
-    ? { hm: eff.hm, centering: eff.bravais, bravaisClass: eff.bravais, system: eff.system }
+    ? { hm: eff.hm, centering: eff.bravais, bravaisClass: eff.bravais, system: eff.system,
+        stdCell: eff.stdBasis || null }
     : (sym && sym.source === 'moyo' && sym.result)
       ? { hm: sym.result.hm, centering: sym.result.bravaisClass,
-          bravaisClass: sym.result.bravaisClass, system: sym.result.crystalSystem }
+          bravaisClass: sym.result.bravaisClass, system: sym.result.crystalSystem,
+          number: sym.result.number, stdCell: sym.result.stdBasis || null }
       : (c.spaceGroup || c.msSymmetry || null);
-  return planKPath(C, {
+  const layer = opts.layer || detectLayer(C, c.atoms, { origin: c.origin });
+  // 二维结构由开关决定按二维还是三维；三维结构恒按三维（开关在 UI 里隐藏）。
+  const want2D = opts.dim ? opts.dim === '2d' : (layer.is2D && state.bzDimMode !== '3d');
+  if (want2D && layer.is2D) {
+    const p2 = planKPath2D(C, { name: c.name, nPoints: opts.nPoints || state.kPoints || 20 });
+    if (p2) { p2.dim = '2d'; p2.layer = layer; return p2; }
+  }
+  const p = planKPath(C, {
     lattice: opts.lattice || state.kLattice || 'auto',
     meta,
     name: c.name,
     nPoints: opts.nPoints || state.kPoints || 20,
   });
+  if (p) {
+    p.dim = '3d';
+    p.layer = layer;
+    if (want2D && !layer.is2D) p.warnings.push('选择了二维模式，但未检测到足够的 c 轴真空层；已按三维生成。');
+  }
+  return p;
+}
+
+/**
+ * 载入/切换分子时按维度设置 k-path 生成方式（三维恒 HPKOT；二维按二维 Bravais），
+ * 并给出二维层状结构的状态栏提示。显示开关 showBZ 与维度无关：三维/二维都默认关，
+ * 由用户点「显示倒空间与k-path」打开浮动小窗。
+ *
+ * 返回提示文本，由调用方在 rebuildAll 之后打（否则会被 buildMolecule 的状态栏刷新盖掉）。
+ */
+function applyBZDisplayForMolecule(c, announce = true) {
+  if (!c || c.hasCell === false) return null;
+  const C = cellVectors(c);
+  if (!C) return null;
+  const layer = detectLayer(C, c.atoms, { origin: c.origin });
+  if (layer.is2D) {
+    state.bzDimMode = '2d';             // 二维结构默认按二维生成 k-path（开关可切到三维）
+    if (!announce) return null;
+    const gap = Number.isFinite(layer.vacuum) ? `（c 轴真空 ${layer.vacuum.toFixed(1)} Å）` : '';
+    return `当前结构为二维层状结构${gap}；倒空间与 k-path 按二维 Bravais 生成，默认不显示 —— `
+      + `可在「倒空间」面板点「显示倒空间与k-path」打开浮动小窗。`;
+  }
+  // 三维结构恒按 HPKOT；显示开关与二维统一：都默认关（state.showBZ 不在这里改）。
+  return null;
 }
 
 /**
@@ -1014,6 +1080,8 @@ export function gotoFrameForCube(cube, i, opts = {}) {
   const pane = session.active;
   if (!pane || !cube) return 0;
   const disp = pane.molDisp && pane.molDisp.get(cube);
+  // 分子不在当前子窗口（用户切走了）：不改任何东西。
+  // 否则会拿活动窗口的 molDisp 去改别的窗口的分子，或静默失效。
   if (!disp) return 0;
   const n = frameCount(cube);
   if (n <= 1) return 0;
@@ -1042,10 +1110,19 @@ export function selectMolecule(idx) {
   if (!pane || !store.cubes.length) return false;
   const i = Math.max(0, Math.min(store.cubes.length - 1, Math.round(Number(idx) || 0)));
   if (pane.molCube === i) {
-    hooks.refreshMolUI(); hooks.refreshCellUI(); hooks.refreshFrameUI(); hooks.refreshBZUI();
+    // lil-gui 的下拉会先写 state.molCube（= pane.molCube）再调 onChange，
+    // 所以这里 `pane.molCube === i` 恒真、拿不到旧值。必须主动把「活动分子」的
+    // 兼容入口重指到目标分子的视图，否则对称元素/显示开关仍作用在旧分子上。
+    if (!retargetActiveMolecule(pane, i)) buildMolecule();   // 视图缺失（如重复结构未入 views）才全量重建
+    const dimTip0 = applyBZDisplayForMolecule(store.cubes[i]);
+    hooks.refreshMolUI(); hooks.refreshMolPeriodicUI(); hooks.refreshCellUI();
+    hooks.refreshFrameUI(); hooks.refreshBZUI(); hooks.refreshTabs();
+    if (dimTip0) status(dimTip0);
     return true;
   }
   pane.molCube = i;
+  // 倒空间按新分子的维度决定默认显示（三维开 / 二维关+提示）；与切分子不重新取景的约定一致。
+  const dimTip = applyBZDisplayForMolecule(store.cubes[i]);
   // 不再停播放：每个分子有自己的定时器，切走后它继续按自己的帧/方向/速度走。
   buildMolecule();
   hooks.refreshMolUI();
@@ -1055,7 +1132,9 @@ export function selectMolecule(idx) {
   hooks.refreshBZUI();
   hooks.refreshTabs();
   const c = store.cubes[i];
-  status(`已选择分子「${c.name}」（设置已切到它的独立显示 / 周期 / 多帧 / 晶胞盒）`);
+  status(dimTip
+    ? `已选择分子「${c.name}」。${dimTip}`
+    : `已选择分子「${c.name}」（设置已切到它的独立显示 / 周期 / 多帧 / 晶胞盒）`);
   return true;
 }
 

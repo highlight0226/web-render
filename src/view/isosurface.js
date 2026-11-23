@@ -58,6 +58,18 @@ export function newIso(o = {}) {
 /** 数据着色时材质基色必须是白色（顶点色才是真正的颜色） */
 const isTint = (e) => e.colorMode === 'data';
 
+/**
+ * 丢弃等值面网格并释放其 GPU 资源。
+ * ⚠ 必须同时 dispose **材质**：主网格与周期镜像共享同一个材质，只在这里释放一次；
+ *   此前只 dispose geometry，每次改阈值/来源都会新建材质而不回收 → GPU 内存持续增长。
+ */
+function dropMesh(mesh) {
+  if (!mesh) return;
+  if (mesh.geometry) mesh.geometry.dispose();
+  if (mesh.material) mesh.material.dispose();
+  S.root.remove(mesh);
+}
+
 /** 按 e 的材质预设/参数造材质 */
 export function makeIsoMat(e) {
   const P = ISO_PRESETS[e.matPreset];
@@ -151,7 +163,7 @@ export function rebuildIsoNow(e) {
   if (src.hasGrid === false) {                 // 纯分子文件：没有体数据，抽不出等值面
     e.info = null; e.vals = null;
     removeIsoClones(e);
-    if (e.mesh) { if (e.mesh.geometry) e.mesh.geometry.dispose(); S.root.remove(e.mesh); e.mesh = null; }
+    dropMesh(e.mesh); e.mesh = null;
     status(`等值面 #${e.id}：数值来源「${src.name}」是纯分子文件，没有格点数据，无法绘制等值面（请改选含体数据的文件）`);
     emit(EV.ISO_CHANGED, { iso: e });
     return;
@@ -167,9 +179,8 @@ export function rebuildIsoNow(e) {
   });
   e._wrap = wrap;
   if (e.mesh) {
-    removeIsoClones(e);              // 先移除镜像克隆（共享 geometry），再释放主网格几何
-    if (e.mesh.geometry) e.mesh.geometry.dispose();
-    S.root.remove(e.mesh);
+    removeIsoClones(e);              // 先移除镜像克隆（共享 geometry/材质），再释放主网格
+    dropMesh(e.mesh);
     e.mesh = null;
   }
   if (!geometry) {
@@ -214,7 +225,7 @@ export function autoRangeIso(e) {
 /** 释放一条等值面的全部资源（不动 store.isos 数组本身；folder 由 UI 侧销毁） */
 export function disposeIso(e) {
   removeIsoClones(e);
-  if (e.mesh) { if (e.mesh.geometry) e.mesh.geometry.dispose(); S.root.remove(e.mesh); e.mesh = null; }
+  dropMesh(e.mesh); e.mesh = null;
   if (e.folder) { e.folder.destroy(); e.folder = null; }
 }
 

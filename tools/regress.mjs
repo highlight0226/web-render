@@ -24,10 +24,10 @@ const argv = process.argv.slice(2);
 const argOf = (k, d) => { const i = argv.indexOf(k); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
 const PORT = Number(argOf('--cdp', process.env.CDP_PORT || 9282));
 const BASE = argOf('--base', process.env.APP_BASE || 'http://127.0.0.1:8000');
-const APP = `${BASE}/index.html?load=/atest/_syn.cube`;
+const APP = `${BASE}/index.html?load=/atest/_tmp/_syn.cube`;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const testCube = path.join(here, '..', 'atest', '_syn.cube');
+const testCube = path.join(here, '..', 'atest', '_tmp', '_syn.cube');
 if (!fs.existsSync(testCube)) {
   const N = 40, A = 0.15, c = N * A / 2;
   let s = `synthetic alpha test\nTotally ${N * N * N} grid points\n1 0 0 0\n`;
@@ -169,8 +169,12 @@ const molPer = await ev(`(() => {
   __viewer.state.molP.xLo = -1; __viewer.state.molP.xHi = 1;
   __viewer.buildMolecule();
   let spheres = 0, cyls = 0, meshes = 0;
+  // 三维结构现在默认显示 BZ：它的高对称点球/棱圆柱也挂在 root 下，计数时要排除，
+  // 否则「原子镜像后 3 个球」会被 BZ 的点球污染（v1.19.1 三维默认开 BZ 后踩到）。
+  const bzGroup = __viewer.bz.state().group;
   __viewer.S.root.traverse(o => {
     if (!o.isMesh) return;
+    if (bzGroup && (o === bzGroup || bzGroup.getObjectById(o.id))) return;
     const n = o.isInstancedMesh ? o.count : 1;
     meshes++;
     if (o.geometry.type === 'SphereGeometry') spheres += n;
@@ -573,7 +577,7 @@ check('批量载入：每个文件各开一个子窗口（不是并到一窗）'
 //     在 A 关掉盒子，B 的盒子仍在；切到 B 勾选框反映 B（仍勾选），切回 A 反映 A（未勾选）
 const perPaneInfo = await ev(`(async () => {
   __viewer.clearAll();
-  const ctxt = await (await fetch('/atest/_syn.cube')).text();
+  const ctxt = await (await fetch('/atest/_tmp/_syn.cube')).text();
   await __viewer.loadFiles([new File([ctxt], 'A.cube')]);   // 复用初始空窗 → A（自动显示盒子）
   await __viewer.loadFiles([new File([ctxt], 'B.cube')]);   // A 非空 → 新开 B（自动显示盒子）
   const A = __viewer.session.panes[0], B = __viewer.session.panes[1];
@@ -604,7 +608,7 @@ check('分屏：勾选框反映当前子窗口状态（A 未勾/B 已勾）',
 const exportInfo = await ev(`(async () => {
   const res = { types: {} };
   __viewer.clearAll();
-  const ctxt = await (await fetch('/atest/_syn.cube')).text();
+  const ctxt = await (await fetch('/atest/_tmp/_syn.cube')).text();
   await __viewer.loadFiles([new File([ctxt], 'A.cube')]);
   res.mode = __viewer.state.exportMode;          // 默认 'active'
   res.fmt = __viewer.state.exportFmt;            // 默认 'png'
@@ -640,7 +644,7 @@ check('图片格式 4 种 + 各格式都能出图',
 //     用 2 个子窗口各加一个等值面（填满各自窗格），res 故意大于默认客户区，暴露旧 bug。
 const sheetInfo = await ev(`(async () => {
   __viewer.clearAll();
-  const ctxt = await (await fetch('/atest/_syn.cube')).text();
+  const ctxt = await (await fetch('/atest/_tmp/_syn.cube')).text();
   await __viewer.loadFiles([new File([ctxt], 'A.cube')]);
   await __viewer.loadFiles([new File([ctxt], 'B.cube')]);   // 2 个子窗口
   // 每个子窗口各加一个等值面，让内容填满窗格（否则单个原子太小、留白难判定）
