@@ -7,6 +7,26 @@
 
 ---
 
+## [1.21.21] — 2026-11-23
+
+- **首次跑通全部浏览器（CDP）回归**，并修掉它们抓出的 2 个真 bug：
+  - `clearAll()` 只重置了 `p.molDisp` / `molCube`，**漏了窗口级 `p.disp`** → 「清空全部」后再载入
+    结构会沿用上一个的 `showBZ=true`（默认应关）、`bzScale`/`kLattice` 等也是上一个的值。
+    改为原地 `Object.assign(p.disp, PANE_DISP_DEFAULTS)`（保持引用，lil-gui 的代理对象不能换）。
+  - `refreshBZUI()` 从不把 `bzScale` 作用到相机（`setOverlayZoom` 只在「打开 BZ」那一次调过）→
+    切子窗口后小窗缩放不跟随该窗口的设置、程序改 state 也不生效。补上 `if (state.showBZ) setOverlayZoom(state.bzScale)`。
+- **新增一键脚本 `tools/run_browser_regress.mjs`**：自动起静态服务器（python，没有则用 node 内置）
+  + 无头 Edge/Chrome + 等 CDP 就绪 + 串行跑全部 + 清理；端口被占用则复用。
+  支持只跑其中一个、`--keep` 保留服务排查。汇总区分 PASS / FAIL / SKIP。
+- `regress_wrap_perf.mjs` 缺大夹具时改为打印 `SKIP` 并 `exit 0`（此前用 2，与「有失败」同码）。
+- 修两处**过时断言**（功能已演进，测试没跟上）：`regress_features` 里「强制键型」的 6 项
+  （v1.21.17 已移除该下拉，`applyBondStyle` 的规范化由 selftest 覆盖）；
+  `regress_ms_crystal` 里「无晶胞 → 信息区整块隐藏」（v1.21.x 起信息区置顶常驻并给出「无晶胞」提示）。
+- **实测结果**：regress 50 + features 96 + ms_crystal 51 + bz_kpath 61 + 2d_cif 24 +
+  animation 6 = **288 项全过**；wrap_perf 缺夹具 SKIP。
+- 纯 Node 回归同样全过：check_syntax 91 / check_refs 0 / selftest 698 / verify_geometry 13 /
+  verify_point_group 78 / verify_group_theory 51 / verify_pointgroup_files 12。
+
 ## [1.21.20] — 2026-11-23
 
 - **倒空间小窗也改用轨迹球**（此前仍是 OrbitControls 的 turntable，垂直只到 180°）。

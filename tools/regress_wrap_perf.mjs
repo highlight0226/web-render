@@ -23,7 +23,12 @@ const SHOTS = argv.includes('--shots');
 const here = path.dirname(fileURLToPath(import.meta.url));
 const atest = path.join(here, '..', 'atest', '_tmp');
 const XTD = path.join(atest, 'System_27.xtd');
-if (!fs.existsSync(XTD)) { console.error('缺少夹具 atest/_tmp/System_27.xtd'); process.exit(2); }
+if (!fs.existsSync(XTD)) {
+  // 大夹具（12693 原子）不入库，缺失属**跳过**而非失败 → 退出码 0，
+  // 与「有失败项」的 exit 2 区分开（run_browser_regress 据此标 SKIP）。
+  console.log('SKIP  缺少夹具 atest/_tmp/System_27.xtd（不入库，需自行准备）');
+  process.exit(0);
+}
 
 const PORT = Number(argOf('--cdp', process.env.CDP_PORT || 9282));
 const BASE = argOf('--base', process.env.APP_BASE || 'http://127.0.0.1:8000');

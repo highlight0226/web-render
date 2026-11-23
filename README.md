@@ -7,7 +7,7 @@
 
 ![技术栈](https://img.shields.io/badge/three.js-0.169-blue) ![WebGL2](https://img.shields.io/badge/WebGL2-required-green) ![no build](https://img.shields.io/badge/build-none-lightgrey) ![离线](https://img.shields.io/badge/offline-ready-brightgreen)
 
-> **当前版本 `v1.21.20`（2026-11-23）** —— 倒空间改为独立浮动子窗口（活动窗左上角约 1/3、独立坐标轴可旋转），
+> **当前版本 `v1.21.21`（2026-11-23）** —— 倒空间改为独立浮动子窗口（活动窗左上角约 1/3、独立坐标轴可旋转），
 > 三维/二维统一默认不显示；二维仍提示并保留「按【2D / 3D】生成 BZ/k-path」两档开关。
 > 前版：修复 hR 菱方结构高对称点越出第一布里渊区（漏传 moyo 标准常规胞、
 > 未识别 spglib 的 `oS` 居中格）、二维材料测试集（73/80 layer group）、层群判定前端可行性调研。
@@ -360,10 +360,23 @@ node tools/verify_group_theory.mjs # 特征表自洽 + 程序生成 + 子群选�
 node tools/verify_pointgroup_files.mjs # 真实结构文件点群回归（atest/pointgroup，12 项）
 ```
 
-无头回归共 **284 项**：`regress.mjs` 50 + `regress_features.mjs` 102 +
-`regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 60 + `regress_2d_cif.mjs` 22 + `regress_animation.mjs` 6
-（都连同一个 CDP 端口，顺次运行；夹具全部由脚本现场合成到 `atest/_tmp/`，
-`regress_wrap_perf.mjs` 另有 33 项，需要 6.3 MB 的 `atest/_tmp/System_27.xtd`，缺失时跳过）。
+浏览器（CDP）回归共 **288 项**：`regress.mjs` 50 + `regress_features.mjs` 96 +
+`regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 61 + `regress_2d_cif.mjs` 24 +
+`regress_animation.mjs` 6（都连同一个 CDP 端口，顺次运行；夹具由脚本现场合成到 `atest/_tmp/`）。
+`regress_wrap_perf.mjs` 另有 33 项，需要 6.3 MB 的 `atest/_tmp/System_27.xtd`（不入库），
+缺失时打印 `SKIP` 并以 0 退出（与「有失败」的 2 区分）。
+
+**一键跑全部**（自动起静态服务器 + 无头浏览器，跑完自动关闭）：
+
+```bash
+node tools/run_browser_regress.mjs                  # 全部
+node tools/run_browser_regress.mjs regress_2d_cif   # 只跑其中一个
+node tools/run_browser_regress.mjs --keep           # 跑完保留服务，便于手动排查
+node tools/run_browser_regress.mjs --port 8000 --cdp 9282
+```
+
+前置：本机有 Edge 或 Chrome（找不到时用 `BROWSER_PATH` 指定）、python（没有则自动改用
+node 内置静态服务器）。端口已被占用时直接复用现成服务。
 加上 `selftest.mjs` 的 698 项，全套共 **989 项**（含 wrap_perf 则 1022 项），全部通过。
 
 **夹具目录 `atest/`**（`.gitignore` 忽略整目录；只有两个"资产"需要保留，其余都是运行时产物）：

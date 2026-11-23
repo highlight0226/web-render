@@ -1014,6 +1014,9 @@ function refreshBZUI() {
   for (const ctrl of [U.bzPrimCtrl, U.bzLatticeCtrl, U.bzPathToggleCtrl, U.bzLabelsCtrl, U.bzScaleCtrl]) {
     if (ctrl) ctrl.updateDisplay();
   }
+  // 缩放是**相机参数**（不是 DOM 上的值）：切窗口 / 程序改 state 后必须真的作用到相机，
+  // updateDisplay 只改控件外观。此前只在「打开 BZ」那一次调过，切窗口后缩放不跟随（回归抓到）。
+  if (state.showBZ) setOverlayZoom(state.bzScale);
   // 同样注意：这里是 folder 的 DOM 节点，不是 controller（别用 row()，见 refreshCellUI 里的说明）
   if (U.bzFolder.domElement) U.bzFolder.domElement.style.display = plan ? '' : 'none';
   const upd = () => { for (const x of [U.bzInfoCtrl, U.bzPathCtrl, U.bzWarnCtrl]) if (x) x.updateDisplay(); };

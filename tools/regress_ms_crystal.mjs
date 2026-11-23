@@ -149,11 +149,14 @@ if (await boot('_ms_mol.xsd')) {
   const m = await ev(`(() => {
     const V = __viewer, c = V.store.cubes[V.state.molCube];
     return { kind: c.kind, hasCell: c.hasCell, xyz: c.atoms[0].xyz, bonds: c.bonds,
-      hidden: V.U.symInfoBox.style.display };
+      hidden: V.U.symInfoBox.style.display, text: V.U.symInfoBox.textContent };
   })()`);
   check('非周期 xsd 的 XYZ 不换算（笛卡尔原值）', m.kind === 'xsd' && Math.abs(m.xyz[0] - 1) < 1e-9 && Math.abs(m.xyz[2] - 3) < 1e-9, JSON.stringify(m.xyz));
   check('非周期 xsd 无晶胞', m.hasCell === false && m.bonds.length === 1);
-  check('无晶胞文件 → 晶系信息行隐藏', m.hidden === 'none', `display="${m.hidden}"`);
+  // v1.21.x 起对称性信息区**置顶常驻**（不再整块隐藏）：无晶胞时给出
+  // 「（无晶胞 · 分子/团簇可判定点群）」提示，因为分子同样可以判点群。
+  check('无晶胞文件 → 信息区给出「无晶胞/分子」提示（不是整块隐藏）',
+    m.hidden !== 'none' && /无晶胞|分子/.test(m.text || ''), `display="${m.hidden}" text="${(m.text || '').slice(0, 40)}"`);
 }
 
 if (await boot('_ms_traj.xtd')) {

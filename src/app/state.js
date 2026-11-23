@@ -106,7 +106,7 @@ const MOL_DISP_DEFAULTS = {
 };
 
 /** 窗口级默认设置（切分子不改变） */
-const PANE_DISP_DEFAULTS = {
+export const PANE_DISP_DEFAULTS = {
   overlayMol: true,          // 兼容旧字段：v1.15.0 起所有 cube 都各自渲染，恒为 true 语义
   atomLod: 'auto',
   showBZ: false,              // 三维/二维统一默认关：用户点「显示倒空间与k-path」才开浮动小窗

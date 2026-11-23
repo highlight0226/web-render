@@ -12,7 +12,7 @@
 // ⚠ 场景对象的增删永远发生在「活动子窗口的 group」里（scene.js 的 S.root 是它的代理），
 //   所以任何要动**非活动**子窗口的清理，必须先 setActive() 切过去再动。
 
-import { state, IMG_EXT, KIND_NAMES } from './state.js';
+import { PANE_DISP_DEFAULTS, state, IMG_EXT, KIND_NAMES } from './state.js';
 import { molDispFor, activeMolDisp, dropMolDisp } from './state.js';
 import { store, firstGridCube } from './store.js';
 import { session } from './session.js';
@@ -418,6 +418,10 @@ export function clearAll() {
     p.isos = [];
     p.cubes = [];
     p.molDisp = new Map();
+    // ⚠ 窗口级设置（showBZ / bzScale / kLattice / bzDimMode…）也要复位：
+    //   否则「清空全部」后再载入结构会沿用上一个结构的 showBZ=true（默认应关）。
+    //   原地 Object.assign 保持 p.disp 引用，避免 lil-gui 抓到的代理对象失效。
+    if (p.disp) Object.assign(p.disp, PANE_DISP_DEFAULTS);
     p.isoSeq = 0;
     p.molCube = 0;
     p.name = EMPTY_NAME;

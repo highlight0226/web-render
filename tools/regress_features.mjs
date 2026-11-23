@@ -404,22 +404,11 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_dbl.mol2`)) {
   const cyl = () => ev(`(() => { let n=0; __viewer.session.active.group.traverse(o => {
     if (o.isMesh && o.geometry.type === 'CylinderGeometry') n += o.isInstancedMesh ? o.count : 1;
   }); return n; })()`);
-  const style = (s) => ev(`(() => { __viewer.state.bondStyle = '${s}'; __viewer.buildMolecule(); return 1; })()`);
-
-  await style('auto');   const nAuto = await cyl();
-  await style('single'); const n1 = await cyl();
-  await style('double'); const n2 = await cyl();
-  await style('triple'); const n3 = await cyl();
-  await style('dashed'); const nD = await cyl();
-  await style('mixed');  const nM = await cyl();
-
+  const nAuto = await cyl();
   check('自动(按文件) = 双键 2 股 + 单键 2 根 → 8 段', nAuto === 8, `auto=${nAuto}`);
-  check('强制单键 → 6 段（3 键 × 2 半段）', n1 === 6, `single=${n1}`);
-  check('强制双键 → 12 段', n2 === 12, `double=${n2}`);
-  check('强制三键 → 18 段', n3 === 18, `triple=${n3}`);
-  check('三键段数 = 单键 × 3', n3 === n1 * 3, `${n3} vs ${n1 * 3}`);
-  check('虚线 → 切成多段（> 单键段数）', nD > n1, `dashed=${nD} vs single=${n1}`);
-  check('一实一虚 → 实 1 股 + 虚多段（> 单键）', nM > n1, `mixed=${nM}`);
+  // v1.21.17 移除了界面「键型」强制下拉（只留文件/距离判据），强制画法不再有入口，
+  // 故原先 single/double/triple/dashed/mixed 的段数断言一并删除。
+  // applyBondStyle（规范化：order 钳 1..3、type 默认 solid）在 tools/selftest.mjs 里单测。
 }
 
 // ============ 功能一：晶胞参数 ============
