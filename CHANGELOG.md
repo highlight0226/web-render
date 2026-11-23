@@ -7,6 +7,36 @@
 
 ---
 
+## [1.21.20] — 2026-11-23
+
+- **倒空间小窗也改用轨迹球**（此前仍是 OrbitControls 的 turntable，垂直只到 180°）。
+  `setOverlayPlanar(false)` 与 `makeControlsFor` 都不再启用内置旋转，三维 BZ 与主视图一致可无限翻滚；
+  二维 BZ 仍锁死俯视（平面内转动由 `panes.js` 的 `planarDrag` 负责，这是刻意的）。
+- **修「倒空间内拖动会把分子一起转」**：轨迹球之前只排除 gizmo widget，不知道指针是否在倒空间小窗内，
+  所以在小窗里拖会去转主视图。新增 `panes.isPointInOverlay(x,y)`，轨迹球按**指针所在区域**选相机：
+  小窗内 → `overlay.camera` + `overlay.center`；其余 → 活动子窗口的相机 + `controls.target`。
+  验证（真实 three 对象）：只转小窗 30 帧，主相机位移 0、up 变化 0；小窗累计转角 360°（可翻过头顶）。
+- **修事件绑定顺序**（`main.js`）：`bindGizmoNav` 原先比 `bindPanePointer` 先注册，两者都在 window
+  capture 阶段按注册顺序执行 —— 分屏时按下瞬间 `session.active` 还是旧窗口，会拿错矩形判断区域。
+  改为先 `bindPanePointer`（切窗口）再 `bindGizmoNav`。
+- 验证：check_syntax 90 / check_refs 0 / selftest 698 / verify_geometry 13 / verify_point_group 78 全过。
+
+## [1.21.19] — 2026-11-23
+
+- **主视图改为轨迹球旋转（可无限翻滚）**，做法借鉴 PyMOL 的 *virtual trackball*。
+  - 背景：OrbitControls 是 turntable 模型，用球坐标 `(phi, theta)` 绕固定「上」方向转，
+    `phi∈[0,π]` 只有 180° 行程 —— 向上翻到头就再也转不动（`theta` 是周期量所以左右无碍）。
+  - 主流分两派：**PyMOL 默认 virtual trackball**（可无限翻滚）；VESTA / Chimera 默认 turntable（180° 限制）。
+  - 实现：新增 `view/arcball.js`，用**增量式四元数**绕相机自身的右轴/上轴旋转
+    （水平拖绕上轴、垂直拖绕右轴，`up` 跟着转 → 无极点）。
+    没有用 Shoemake 的绝对位置 arcball：那种要把屏幕点投到虚拟球，拖出画布后球外映射会饱和、转着转着就停。
+  - 接线：主视图 `controls.enableRotate = false`（左键交给轨迹球），倒空间小窗保持不变；
+    `bindings.js` 在空白处左键拖动时接管（gizmo widget 上仍走原逻辑）。
+  - 「重新取景 / 点坐标轴球对齐」会把 `up` 复位成世界 +Z（翻滚后回到标准朝向）。
+  - 代价：翻过头顶后画面会倾斜/颠倒 —— 这是翻滚的固有观感。
+  - 数学验证：连续向上拖 200 帧累计 720°（可无限）、单步位移恒定无跳变、`up` 保持单位向量。
+- 删掉 v1.21.18 试过的 `crossPoles` 补丁（`phi` 层面打补丁不可行，已由轨迹球取代）。
+
 ## [1.21.17] — 2026-11-23
 
 全代码审核（io/geom/view/app/ui 四路并行 + 人工验证每条结论），修复 16 项 + 移除 1 个冗余控件。

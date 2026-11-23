@@ -115,7 +115,7 @@ export function setOverlayPlanar(is2D) {
   if (ov.controls) {
     if (v) applyPlanarConstraint(ov.controls);
     else {
-      ov.controls.enableRotate = true;
+      ov.controls.enableRotate = false;   // 三维旋转也交给轨迹球（arcball），见 app/bindings.js
       ov.controls.enablePan = true;
       ov.controls.enableZoom = true;
     }
@@ -270,6 +270,19 @@ export function setSplit(mode) {
 }
 
 /** 当前分屏的矩形划分（CSS px，原点左下）—— 供命中测试与外部查询用 */
+/**
+ * 指针是否落在倒空间小窗的矩形内。
+ * 供 app/bindings.js 的轨迹球判断「该转哪个相机」—— 小窗与分子视图必须各自独立旋转。
+ * @param {number} clientX
+ * @param {number} clientY
+ */
+export function isPointInOverlay(clientX, clientY) {
+  const canvas = S.renderer && S.renderer.domElement;
+  if (!state.showBZ || !canvas || !session.overlay) return false;
+  const host = currentRects().find(r => r.pane === session.active);
+  return host ? overlayHit(host, canvas.getBoundingClientRect(), clientX, clientY) : false;
+}
+
 export function currentRects() {
   const el = S.renderer && S.renderer.domElement;
   const W = (el && el.clientWidth) || window.innerWidth;

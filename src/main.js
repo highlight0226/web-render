@@ -79,8 +79,11 @@ function boot() {
 
   bindKeys();
   bindUI();
-  bindGizmoNav();           // 左下角坐标轴：拖动旋转 / 点击对齐（依赖 renderer.domElement，必须在 initScene 之后）
+  // ⚠ 顺序有意义：两者都在 window capture 阶段，按注册顺序执行。
+  //   必须先切子窗口（更新 session.active），后面的轨迹球 / gizmo 才能按「正确的那一块」
+  //   判断指针区域（分屏时否则会拿旧窗口的矩形）。
   bindPanePointer();        // 指针落到哪一块子窗口就切到哪一块（capture 阶段，先于 OrbitControls）
+  bindGizmoNav();           // 左下角坐标轴拖动 / 空白处轨迹球旋转（依赖 renderer.domElement）
   applyBackground();
 
   window.addEventListener('resize', () => {

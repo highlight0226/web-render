@@ -165,9 +165,17 @@ export function makeControlsFor(pane) {
   cam.up.copy(WORLD_UP);
   const c = new OrbitControls(cam, S.renderer.domElement);
   c.enableDamping = true; c.dampingFactor = 0.08; c.zoomToCursor = true;
+  // 垂直方向走标准球坐标（phi∈[0,π] = 180° 行程，覆盖整个球面）。
+  // 曾试过放开成"连续翻滚"（允许 phi 越界），但 OrbitControls 每帧都用 setFromVector3
+  // 从相机位置重算 phi（只会给出 [0,π]），负 phi 活不过一帧 → 位置在极点两侧反复跳。
+  // 真要无限翻滚得换 trackball（四元数累积）模型，见 README 的说明。
   // 左键旋转 · 中键平移 · 右键留给选项菜单（RIGHT:null 才不会被 OrbitControls 抢走）
   c.mouseButtons = { LEFT: leftButton(), MIDDLE: THREE.MOUSE.PAN, RIGHT: null };
   c.enabled = (pane === session.active);
+  // 左键旋转**全部**交给轨迹球（view/arcball.js）：OrbitControls 是 turntable 模型，
+  // phi∈[0,π] 只有 180° 行程、翻过极点就转不动（PyMOL 用 virtual trackball 正是为了这个）。
+  // 主视图与倒空间小窗各自按指针所在区域分别旋转（见 app/bindings.js），互不影响。
+  c.enableRotate = false;
   pane.controls = c;
   syncOrbitAxis(pane);
   // 倒空间小窗显示二维 BZ 时：锁在近俯视，只允许绕 c 轴在平面内转动（禁止平移/上下翻）。

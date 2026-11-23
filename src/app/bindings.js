@@ -2,13 +2,16 @@
 //
 // 只做「把事件接到动作上」，不含业务逻辑。
 
-import { S, applyHeldKey } from '../view/scene.js';
+import { S, applyHeldKey, syncOrbitAxis } from '../view/scene.js';
 import { loadFiles, importFiles } from './actions.js';
 import { loadBgImage } from '../view/environment.js';
 import { showMenu } from './menu.js';
 import { status } from './status.js';
 import { hitTest, setHover } from '../view/gizmo.js';
 import { orbitBy, setViewAxis } from '../view/camera.js';
+import { rotateByDrag } from '../view/arcball.js';
+import { isPointInOverlay } from '../view/panes.js';
+import { session } from './session.js';
 
 let heldKey = null;
 
@@ -141,6 +144,8 @@ export function pickBgImage() {
 
 /** gizmo 拖动状态（模块级单例，同一时刻只可能有一个拖动） */
 let gdrag = null;
+/** 轨迹球拖动状态（左键在空白处拖动 → PyMOL 式任意翻滚） */
+let adrag = null;
 
 /** 绑定 gizmo 的鼠标交互（需在 initScene 之后调用，只调一次） */
 export function bindGizmoNav() {
@@ -149,9 +154,35 @@ export function bindGizmoNav() {
   bindGizmoNav.done = true;
 
   const onDown = e => {
-    if (e.button !== 0 || gdrag) return;
+    if (e.button !== 0 || gdrag || adrag) return;
     const hit = hitTest(e.clientX, e.clientY, canvas);
-    if (!hit.inWidget) return;                 // 不在 widget 上 → 放行给 OrbitControls
+    if (!hit.inWidget) {
+      // 空白处左键拖动 → 轨迹球（PyMOL 的 virtual trackball）。
+      // 按**指针所在区域**选相机：倒空间小窗内转小窗、其余转当前分子视图 —— 两者必须独立，
+      // 否则在小窗里拖会把分子一起转了。
+      const ov = session.overlay;
+      let cam = null, tgt = null, who = null;
+      if (isPointInOverlay(e.clientX, e.clientY)) {
+        // 二维 BZ 锁死俯视（平面内转动由 panes.js 的 planarDrag 负责）→ 不接管
+        if (!ov || !ov.camera || ov.planar2D) return;
+        cam = ov.camera;
+        tgt = ov.center || (ov.controls && ov.controls.target);
+        who = ov;
+      } else {
+        const pane = session.active;
+        if (!pane || !pane.camera) return;
+        cam = pane.camera;
+        tgt = (pane.controls && pane.controls.target) || S.center;
+        who = pane;
+      }
+      if (!cam || !tgt) return;
+      adrag = { xl: e.clientX, yl: e.clientY, cam, tgt, who };
+      canvas.style.cursor = 'grabbing';
+      window.addEventListener('pointermove', onArcMove, true);
+      window.addEventListener('pointerup', onArcUp, true);
+      window.addEventListener('pointercancel', onArcUp, true);
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();                       // 抢在 OrbitControls 的 pointerdown 之前
     gdrag = { x0: e.clientX, y0: e.clientY, xl: e.clientX, yl: e.clientY, moved: false, handle: hit.handle };
@@ -190,15 +221,35 @@ export function bindGizmoNav() {
     if (clickHandle) setViewAxis(clickHandle.axis, clickHandle.sign);   // 点轴球 → 对齐
   };
 
+  const onArcMove = e => {
+    if (!adrag) return;
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    const dx = e.clientX - adrag.xl, dy = e.clientY - adrag.yl;
+    adrag.xl = e.clientX; adrag.yl = e.clientY;
+    if (rotateByDrag(adrag.cam, adrag.tgt, dx, dy, r.height)) {
+      syncOrbitAxis(adrag.who);     // up 变了 → OrbitControls 的旋转极轴跟着复位（pan 方向才对）
+    }
+  };
+
+  const onArcUp = () => {
+    if (!adrag) return;
+    window.removeEventListener('pointermove', onArcMove, true);
+    window.removeEventListener('pointerup', onArcUp, true);
+    window.removeEventListener('pointercancel', onArcUp, true);
+    canvas.style.cursor = '';
+    adrag = null;
+  };
+
   // 悬停反馈（不在拖动中才更新，避免拖动时高亮乱跳）
   canvas.addEventListener('pointermove', e => {
-    if (gdrag) return;
+    if (gdrag || adrag) return;
     const hit = hitTest(e.clientX, e.clientY, canvas);
     setHover(hit.handle);
     canvas.style.cursor = hit.inWidget ? 'grab' : '';
   });
   canvas.addEventListener('pointerleave', () => {
-    if (gdrag) return;
+    if (gdrag || adrag) return;
     setHover(null);
     canvas.style.cursor = '';
   });
