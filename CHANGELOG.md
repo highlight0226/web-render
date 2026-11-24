@@ -7,16 +7,6 @@
 
 ---
 
-## [1.22.14] — 2026-11-24
-
-- **目录清理**：删除 `atest/_tmp`（533 MB，主要是无头浏览器 profile 与自动合成夹具），
-  保留 `atest/kpath_cif`、`layer_cif`、`pointgroup` 三个测试目录。
-- **恢复 System_27 真夹具**：从 `D:/qinhan` 找回 `System_27.xtd` 与 `System_27.bmp`，放到 `atest/`；
-  `regress_wrap_perf` 的检查路径与 URL 原来不一致（检查 `_tmp/`、请求 `/atest/`），已统一为 `atest/`，
-  实测 33 项全过（12693 原子 / 11078 键）。`System_27.xyz` 未找到（不做）。
-- **无头浏览器 profile 移出仓库**：`run_browser_regress.mjs` 改用 `os.tmpdir()/web-render-cdp-profile`，
-  避免下次回归又把 `atest/_tmp` 撑到几百 MB。
-
 ## [1.22.13] — 2026-11-24
 
 - 分子默认原子质感改为**哑光**（`MOL_DISP_DEFAULTS.atomLook = 'matte'`），新载入结构默认无强反光。
