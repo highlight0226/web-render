@@ -7,16 +7,18 @@
 //                     └ 每条等值面一个子文件夹（见 makeIsoFolder）
 //   视图 View      显示坐标系 / 盒子三件套 / 取景 / 视角预设 / 留白
 //   环境 Environment 背景（模式/底色/渐变/图片/适配）+ 灯光 + 投影
-//   出图 Export    分辨率 / 背景透明 / ▶ Render PNG
+//   （出图 / 动画已移到顶栏「输出 ▾」的弹窗，见 ui/export_ui.js；右侧不再有 Export 文件夹）
 //   功能 Features  ← features/index.js 注册的面板（当前为空，见 docs/DEV_GUIDE.md）
 //
 // 本文件末尾把刷新函数注册进 app/hooks.js —— 这是 app/ 能驱动界面的唯一通道，
 // 从而避免 app → ui 的反向 import（成环）。
 
 import GUI from 'lil-gui';
+import { buildCustomLookUI, setCustomVisible, atomLookOptions, bindAtomLookCtrl,
+  beginCustomEdit, endCustomEdit, syncAtomLookDeleteButton } from './custom_look_ui.js';
 import {
-  state, MODES, BG_MODES, BG_DIRS, BG_FITS, PROJ_MODES, ATOM_COLORS,
-  RAMPS, ISO_PRESETS, ISO_PRESET_NAMES, CELL_MODES, BOND_ORDER_MODES, LOD_MODES,
+  state, MODES, BG_MODES, BG_DIRS, BG_FITS, PROJ_MODES, ATOM_COLORS, ATOM_LOOK_NAMES,
+  RAMPS, ISO_PRESET_NAMES, ISO_PRESET_OPTIONS, CELL_MODES, BOND_ORDER_MODES, LOD_MODES,
 } from '../app/state.js';
 import { store, molOptions, gridOptions } from '../app/store.js';
 import { session } from '../app/session.js';
@@ -49,7 +51,7 @@ import { buildMolecule, updateAtomLook, updateAtomColor, setMoleculeVisible } fr
 import { buildCellBox, disposeCellBox } from '../view/cell_box.js';
 import {
   addIso, rebuildIso, refreshIsoMat, recolorIso, autoRangeIso,
-  removeIso, applyIsoPeriodic, isoNeedsWrap,
+  removeIso, applyIsoPeriodic, isoNeedsWrap, applyIsoPreset,
 } from '../view/isosurface.js';
 import { addFineTuneInline, addRangeRow, addCellParamRow, addCellMatrix, addFrameTransportRow } from './widgets.js';
 import { buildFeaturePanels } from '../features/index.js';
@@ -143,7 +145,22 @@ export function buildGUI() {
   });
   addFineTuneInline(U.molFolder.add(state, 'ballScale', 0.1, 3.0, 0.01).name('球大小').onFinishChange(buildMolecule).listen(), 0.05);
   addFineTuneInline(U.molFolder.add(state, 'bondRadius', 0.02, 0.5, 0.005).name('棍粗细').onFinishChange(buildMolecule).listen(), 0.01);
-  U.molFolder.add(state, 'atomLook', ['plastic', 'glossy', 'metal', 'steel', 'pearl']).name('原子质感').onChange(updateAtomLook);
+  // 原子质感：预设（塑料/金属/玻璃/哑光/陶土）+ 自定义（选中即展开就地编辑面板）
+  const atomLookCtrl = U.molFolder.add(state, 'atomLook', atomLookOptions())
+    .name('原子质感').onChange(v => {
+      if (Object.values(ATOM_LOOK_NAMES).includes(v)) {
+        endCustomEdit();
+        setCustomVisible(false);
+      } else {
+        beginCustomEdit(v);
+        setCustomVisible(true);
+      }
+      updateAtomLook();
+      syncAtomLookDeleteButton();
+    });
+  U.atomLookCtrl = atomLookCtrl;
+  bindAtomLookCtrl(atomLookCtrl);
+  buildCustomLookUI(U.molFolder, U);
   // 配色：球/棍是材质着色 → 就地改色（不重建几何）；线式是顶点色 → 必须重建
   U.molFolder.add(state, 'atomColor', ATOM_COLORS).name('原子配色').onChange(() => {
     updateAtomColor();
@@ -571,45 +588,10 @@ export function buildGUI() {
   } }, 'a').name('⧉ 复制路径字符串');
   fbz.close();
 
-  // ---------------------------------------------------------------- 出图
-  const fe = gui.addFolder('出图 Export');
-  fe.add(state, 'res', [800, 1200, 1600, 2000, 3000, 4000]).name('分辨率');
-  // 只影响出图，不影响交互预览：跳过背景层 + 清屏 alpha=0 → PNG 带 alpha 通道
-  const alphaCtrl = fe.add(state, 'pngAlpha').name('背景透明');
-  alphaCtrl.domElement.title = '仅影响出图：不画背景（清屏 alpha=0），输出可直接叠到 PPT / Illustrator / Word 的透明 PNG；交互预览仍按「背景模式」显示。';
-  // 出图范围：single 模式恒为「当前子窗口」；分屏模式下可逐子窗口渲染、或拼成一张图
-  const modeCtrl = fe.add(state, 'exportMode', {
-    '当前子窗口': 'active', '逐个渲染各子窗口': 'each', '所有子窗口合为一张图': 'sheet',
-  }).name('出图范围');
-  modeCtrl.domElement.title = 'single 模式只有「当前子窗口」；分屏模式才启用后两项（逐个渲染 / 拼成一张图）。';
-  U.exportModeCtrl = modeCtrl;
-  // 图片格式（png / jpeg / bmp / tif）
-  const fmtCtrl = fe.add(state, 'exportFmt', { 'PNG': 'png', 'JPEG': 'jpeg', 'BMP': 'bmp', 'TIFF': 'tif' }).name('图片格式');
-  const qCtrl = fe.add(state, 'exportQuality', 0.1, 1.0, 0.01).name('JPEG 质量').listen();
-  qCtrl.domElement.title = '仅 JPEG 有效（0.1–1.0，越大越清晰、文件越大）';
-  U.exportFmtCtrl = fmtCtrl; U.exportQualityCtrl = qCtrl;
-  fe.add({ go: () => exportPNG() }, 'go').name('▶ 渲染导出');
-
-  // 多帧动画：WebM 原生录制 / 内置 GIF 编码 / PNG 帧序列 ZIP（喂 ffmpeg）
-  const fa = fe.addFolder('多帧动画 Animation');
-  U.animFolder = fa;
-  const afps = fa.add(state, 'animFps', 1, 60, 1).name('GIF/序列 fps');
-  afps.domElement.title = 'GIF 与 PNG 帧序列的播放帧率；WebM 用下面的独立帧率。';
-  const wf = fa.add(state, 'animWebmFps', 1, 60, 1).name('WebM fps');
-  wf.domElement.title = 'MediaRecorder 录制帧率；24 fps 适合大多数轨迹预览。';
-  const ar = fa.add(state, 'animRes', [320, 480, 640, 800, 1200]).name('动画尺寸');
-  ar.domElement.title = 'GIF 边长与 PNG 帧序列边长（正方形）；WebM 用当前窗口分辨率。';
-  const st = fa.add(state, 'animStride', 1, 20, 1).name('抽帧步长');
-  st.domElement.title = '1 = 每帧都导出；帧数很多时可设 2/3 抽样，最多导出 600 帧。';
-  fa.add({ go: () => exportAnimationWebM() }, 'go').name('▶ 录制 WebM');
-  fa.add({ go: () => exportAnimationGIF() }, 'go').name('▶ 导出 GIF（循环）');
-  fa.add({ go: () => exportAnimationFrames() }, 'go').name('▶ 导出 PNG 帧序列 ZIP');
-  fa.domElement.title = '多帧动画导出：WebM 浏览器原生；GIF 256 色；PNG 序列可交给 ffmpeg 合成 MP4。';
-
   // ---------------------------------------------------------------- 扩展功能（features/ 注册的面板）
   buildFeaturePanels(gui);
 
-  U.molFolder.open(); U.isoRoot.open(); fe.open(); U.envFolder.open();
+  U.molFolder.open(); U.isoRoot.open(); U.envFolder.open();
   applyPanelLayout();          // 最终重排：晶胞与盒子 / 对称性 两个分区
   refreshEnvUI();
   return gui;
@@ -1269,14 +1251,40 @@ export function makeIsoFolder(e) {
   addFineTuneInline(loC, 0.0002); addFineTuneInline(hiC, 0.0002);
   f.add({ a: () => autoRangeIso(e) }, 'a').name('自动范围(四分位 p25/p75)');
 
-  f.add(e, 'matPreset', ISO_PRESET_NAMES).name('材质预设').onChange(v => {
-    const P = ISO_PRESETS[v];
-    e.opacity = P.opacity; e.roughness = P.roughness; e.reflect = P.reflect; e.metalness = P.metalness;
-    refreshIsoMat(e); refreshIsoCtrlUI(e);
-  });
-  addFineTuneInline(f.add(e, 'opacity', 0.02, 1.0, 0.01).name('不透明度').onChange(() => refreshIsoMat(e)).listen(), 0.02);
-  addFineTuneInline(f.add(e, 'roughness', 0.0, 1.0, 0.01).name('粗糙度').onChange(() => refreshIsoMat(e)).listen(), 0.02);
-  addFineTuneInline(f.add(e, 'reflect', 0.0, 1.0, 0.01).name('反光度').onChange(() => refreshIsoMat(e)).listen(), 0.02);
+  const matCtrl = f.add(e, 'matPreset', ISO_PRESET_OPTIONS).name('材质预设')
+    .onChange(v => { applyIsoPreset(e, v); refreshIsoCtrlUI(e); });
+  matCtrl.domElement.title = '等值面材质：轻玻璃/玻璃适合看内部；哑光适合不透明密度面；'
+    + '金属主要给费米面；荧光只对固定色（MO 正负相位）有意义，数据着色时不发光。';
+  const opacityCtrl = f.add(e, 'opacity', 0.02, 1.0, 0.01).name('不透明度')
+    .onChange(() => refreshIsoMat(e)).listen();
+  opacityCtrl.domElement.title = 'alpha 半透明；与透射是两条独立通路，玻璃档可保持 1';
+  addFineTuneInline(opacityCtrl, 0.02);
+  const roughCtrl = f.add(e, 'roughness', 0.0, 1.0, 0.01).name('粗糙度')
+    .onChange(() => refreshIsoMat(e)).listen();
+  roughCtrl.domElement.title = '表面粗糙度；哑光拉到 1，玻璃拉到 0';
+  addFineTuneInline(roughCtrl, 0.02);
+  const reflectCtrl = f.add(e, 'reflect', 0.0, 1.0, 0.01).name('反光度')
+    .onChange(() => refreshIsoMat(e)).listen();
+  reflectCtrl.domElement.title = '同时影响环境反射与高光强度；数值面太亮时降低它';
+  addFineTuneInline(reflectCtrl, 0.02);
+
+  // 材质细节：预设只是起点，下面每一项都可单独微调（改完全局刷新材质）
+  const adv = f.addFolder('材质细节');
+  adv.domElement.title = '预设未覆盖的物理参数；数据着色时自发光自动禁用（否则会盖掉色标）';
+  const advRow = (key, label, min, max, step, tip) => {
+    const c = adv.add(e, key, min, max, step).name(label)
+      .onChange(() => refreshIsoMat(e)).listen();
+    c.domElement.title = tip;
+    return c;
+  };
+  advRow('transmission', '透射', 0, 1, 0.01, '>0 走透射玻璃；折射率/厚度在透射>0时才明显');
+  advRow('ior', '折射率', 1, 2.5, 0.01, '透射>0 时最明显；无透射时只轻微影响高光');
+  advRow('thickness', '厚度', 0, 3, 0.05, '透射>0 时决定体积折射厚度');
+  advRow('metalness', '金属度', 0, 1, 0.01, '金属表面用；密度面通常保持 0');
+  advRow('clearcoat', '清漆', 0, 1, 0.01, '清漆层强度；清漆>0 后清漆粗糙度才有意义');
+  advRow('clearcoatRoughness', '清漆粗糙度', 0, 1, 0.01, '仅在清漆>0 时生效');
+  advRow('emissive', '自发光', 0, 2, 0.01, '固定色等值面有效；数据着色时禁用，避免盖掉色标');
+  adv.close();
   f.add({ a: () => removeIso(e) }, 'a').name('✖ 移除');
 
   // ---- 周期性显示：「要不要补边」变了要重跑 MC；只是镜像数量增减 → 平移克隆即可 ----
@@ -1371,6 +1379,7 @@ export function refreshMolCubeDropdown() {
 export function refreshMolUI() {
   if (!U.molFolder) return;
   for (const c of U.molFolder.controllers) c.updateDisplay();
+  syncAtomLookDeleteButton();
   // 「全单键」档下芳香键画法没有意义（所有键都被压成单实线）→ 灰掉，避免用户以为开关失灵
   if (U.aromCtrl) {
     const off = (state.bondOrderMode === 'off');
@@ -1403,21 +1412,22 @@ export function refreshEnvUI() {
 
 /** 出图控件刷新：分屏模式才允许「逐个 / 拼成一张图」；JPEG 才显示质量滑块 */
 export function refreshExportUI() {
+  // v1.22.1 起「出图 / 动画」从右侧面板移到顶栏「输出」弹窗，这里改为同步弹窗内的原生控件
+  // （弹窗未构建/未打开时也无害：元素不存在就跳过）。
   const single = state.split === 'single';
-  if (U.exportModeCtrl) {
+  const modeSel = document.getElementById('dMode');
+  if (modeSel) {
     if (single) {
       if (state.exportMode !== 'active') state.exportMode = 'active';  // 单窗没有"多窗口"可言
-      U.exportModeCtrl.disable();
+      modeSel.disabled = true;
+      modeSel.value = 'active';
     } else {
-      U.exportModeCtrl.enable();
+      modeSel.disabled = false;
+      if (modeSel.value !== state.exportMode) modeSel.value = state.exportMode;
     }
-    U.exportModeCtrl.updateDisplay();
   }
-  if (U.exportQualityCtrl) {
-    const show = (state.exportFmt === 'jpeg');
-    U.exportQualityCtrl.domElement.style.display = show ? '' : 'none';
-    U.exportQualityCtrl.updateDisplay();
-  }
+  const qRow = document.getElementById('dQualityRow');
+  if (qRow) qRow.style.display = (state.exportFmt === 'jpeg') ? '' : 'none';
 }
 
 // ---------------------------------------------------------------- 注册给 app 层

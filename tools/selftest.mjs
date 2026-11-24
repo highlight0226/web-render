@@ -18,6 +18,9 @@ import {
 } from '../src/io/periodic_table.js';
 import { elementFromToken, elementStrict, speciesToZ } from '../src/io/elements.js';
 import { readCubeAuto, sniffCube, extOf, volStats } from '../src/io/cube_reader.js';
+import { listWriters } from '../src/io/writers.js';
+import { ATOM_LOOKS, ATOM_LOOK_NAMES, lookParamsFrom, MOL_DISP_DEFAULTS,
+  CUSTOM_LOOK_DEFAULTS, state, ISO_PRESETS, ISO_PRESET_NAMES, isoPresetValues } from '../src/app/state.js';
 import { detectBonds, bondsFor, bondStrands, bondSegments, dashSpans, perpBasis, applyBondStyle,
   AROM_INSET,
   localPlanePerp, buildBondPerps } from '../src/geom/bonds.js';
@@ -1964,6 +1967,131 @@ sec('动画导出编码器（GIF / ZIP）');
   ok('ZIP store 本地头与 MIME', head[0] === 0x50 && head[1] === 0x4b && blob.type === 'application/zip',
     JSON.stringify([Array.from(head), blob.type]));
 }
+
+// ---------------------------------------------------------------- 结构导出（写 → 读回）
+sec('结构导出：每种格式写出去都能被自己的读取器读回（round-trip）');
+{
+  const mkCtx = (atoms, cell, bonds) => ({
+    name: 'rt', atoms, cell, cube: { bonds }, state: {},
+  });
+  const atoms = [
+    { Z: 6, label: 'C', xyz: [0, 0, 0] },
+    { Z: 8, label: 'O', xyz: [1.2, 0.1, 0.05] },
+    { Z: 1, label: 'H', xyz: [0, 1.05, 0] },
+  ];
+  const bonds = [{ i: 0, j: 1, order: 2, type: 'solid' }, { i: 0, j: 2, order: 1, type: 'solid' }];
+  const ctx = mkCtx(atoms, [[10, 0, 0], [0, 10, 0], [0, 0, 10]], bonds);
+  const ids = listWriters(ctx).map(w => w.id);
+  ok('注册表含全部 7 种结构格式', ids.join(',') === 'xyz,poscar,cif,pdb,mol2,gro,crd', ids.join(','));
+
+  // 逐格式往返：原子数 / 元素 / 坐标误差
+  const tolOf = { gro: 0.02, cif: 1e-5, poscar: 1e-5 };   // GRO 坐标存 nm 3 位小数 → 0.01 Å 量级
+  for (const w of listWriters(ctx)) {
+    const text = w.write(ctx);
+    if (typeof text !== 'string' || text.length < 10) { ok(`${w.id} 生成内容`, false, '空'); continue; }
+    const r = readCubeAuto(text, 'rt' + w.ext);
+    const b = r && r.cube ? r.cube : null;
+    if (!b || !b.atoms || !b.atoms.length) { ok(`${w.id} 可读回`, false, 'null'); continue; }
+    const nOk = b.atoms.length === atoms.length;
+    const zOk = b.atoms.every((a, i) => a.Z === atoms[i].Z);
+    let maxErr = 0;
+    for (let i = 0; i < Math.min(b.atoms.length, atoms.length); i++)
+      for (let k = 0; k < 3; k++) maxErr = Math.max(maxErr, Math.abs(b.atoms[i].xyz[k] - atoms[i].xyz[k]));
+    const tol = tolOf[w.id] ?? 1e-6;
+    ok(`${w.id} 往返（原子/元素/坐标 ≤${tol}）`, nOk && zOk && maxErr <= tol,
+      `n=${b.atoms.length}/${atoms.length} Z${zOk ? '✓' : '✗'} Δ=${maxErr.toExponential(1)}`);
+  }
+
+  // 带晶胞的格式必须读回晶胞
+  for (const id of ['poscar', 'cif', 'gro']) {
+    const w = listWriters(ctx).find(x => x.id === id);
+    const b = readCubeAuto(w.write(ctx), 'rt' + w.ext).cube;
+    ok(`${id} 晶胞被保留`, b.hasCell !== false, `hasCell=${b.hasCell}`);
+  }
+
+  // 键：PDB（重复 CONECT）与 MOL2（键级列）都要读回 2 根键
+  for (const id of ['pdb', 'mol2']) {
+    const w = listWriters(ctx).find(x => x.id === id);
+    const b = readCubeAuto(w.write(ctx), 'rt' + w.ext).cube;
+    ok(`${id} 键被保留（含双键）`, Array.isArray(b.bonds) && b.bonds.length === 2
+      && b.bonds.some(x => Math.round(x.order) === 2), JSON.stringify(b.bonds));
+  }
+
+  // 无晶胞时不提供 POSCAR/CIF（它们必须有晶胞）
+  const noCell = listWriters(mkCtx(atoms, null, bonds)).map(w => w.id);
+  ok('无晶胞时 POSCAR/CIF 不出现在导出列表', !noCell.includes('poscar') && !noCell.includes('cif'), noCell.join(','));
+
+  // 三斜晶胞：GRO 必须写 9 值盒且能被读回
+  const triCtx = mkCtx(atoms, [[10, 0, 0], [3, 9, 0], [1, 2, 8]], bonds);
+  const gw = listWriters(triCtx).find(w => w.id === 'gro');
+  const boxLine = gw.write(triCtx).trim().split('\n').pop().trim().split(/\s+/);
+  ok('GRO 三斜写 9 值盒向量', boxLine.length === 9, `${boxLine.length} 值`);
+  const gb = readCubeAuto(gw.write(triCtx), 'tri.gro').cube;
+  let cellErr = 0;
+  for (let i = 0; i < 3; i++) for (let k = 0; k < 3; k++)
+    cellErr = Math.max(cellErr, Math.abs(gb.axes[i][k] - triCtx.cell[i][k]));
+  ok('GRO 三斜晶胞往返误差 < 1e-4 Å', cellErr < 1e-4, cellErr.toExponential(1));
+
+  // POSCAR 用 Direct（分数坐标），CIF 用 P1
+  ok('POSCAR 写出 Direct 坐标', listWriters(ctx).find(w => w.id === 'poscar').write(ctx).split('\n')[7].trim() === 'Direct', '');
+  ok('CIF 写出 P 1 空间群', /_symmetry_space_group_name_H-M\s+'P 1'/.test(
+    listWriters(ctx).find(w => w.id === 'cif').write(ctx)), '');
+}
+
+// ---------------------------------------------------------------- 原子材质预设
+sec('原子材质预设（v1.22.8：5 预设 + 自定义，玻璃走真透射）');
+ok('原子预设含塑料/金属/玻璃/哑光/陶土 + 自定义',
+  Object.keys(ATOM_LOOKS).join(',') === 'plastic,metal,crystal,matte,clay,glow,custom', Object.keys(ATOM_LOOKS).join(','));
+ok('选项名涵盖哑光/陶土，供原子质感与参考方案共用',
+  JSON.stringify(ATOM_LOOK_NAMES) === JSON.stringify({'塑料':'plastic','金属':'metal','玻璃':'crystal','哑光':'matte','陶土':'clay','荧光':'glow'}),
+  JSON.stringify(ATOM_LOOK_NAMES));
+ok('哑光/陶土与塑料明显不同（哑光平滑 Lambert，陶土平面着色 Lambert）',
+  ATOM_LOOKS.matte.lambert === true && ATOM_LOOKS.matte.flatShading !== true
+  && ATOM_LOOKS.clay.lambert === true && ATOM_LOOKS.clay.flatShading === true
+  && ATOM_LOOKS.clay.emissive > 0 && ATOM_LOOKS.clay.lowGeo === true
+  && !ATOM_LOOKS.plastic.lambert && !ATOM_LOOKS.plastic.lowGeo,
+  `matte=${JSON.stringify(ATOM_LOOKS.matte)} clay=${JSON.stringify(ATOM_LOOKS.clay)}`);
+ok('lookParamsFrom 补齐预设未写出的字段（重置不会残留 opacity）',
+  lookParamsFrom(ATOM_LOOKS.crystal).opacity === 1
+  && lookParamsFrom(ATOM_LOOKS.matte).opacity === 1
+  && lookParamsFrom(ATOM_LOOKS.crystal).ior === 1.7
+  && lookParamsFrom(ATOM_LOOKS.matte).roughness === 1.00,
+  JSON.stringify(lookParamsFrom(ATOM_LOOKS.matte)));
+ok('玻璃档是真透射（transmission=1、低 roughness、IOR≈1.5、不叠加 alpha）',
+  ATOM_LOOKS.crystal.transmission === 1 && ATOM_LOOKS.crystal.roughness <= 0.05
+  && ATOM_LOOKS.crystal.ior >= 1.4 && ATOM_LOOKS.crystal.opacity == null,
+  `t=${ATOM_LOOKS.crystal.transmission} rough=${ATOM_LOOKS.crystal.roughness} ior=${ATOM_LOOKS.crystal.ior} alpha=${ATOM_LOOKS.crystal.opacity}`);
+ok('实心档（塑料/金属）没有透射参数（切换时 transmission 会复位 0）',
+  !ATOM_LOOKS.plastic.transmission && !ATOM_LOOKS.metal.transmission, '');
+ok('自定义默认参数齐全（13 项：含自发光/材质类型）', Object.keys(CUSTOM_LOOK_DEFAULTS).length === 13,
+  Object.keys(CUSTOM_LOOK_DEFAULTS).join(','));
+ok('默认质感 matte（哑光）', MOL_DISP_DEFAULTS.atomLook === 'matte', MOL_DISP_DEFAULTS.atomLook);
+ok('初始无自定义槽位（质感下拉只有 自定义 入口）',
+  state.lookDraftActive === false && Object.keys(state.customSlots).length === 0
+  && state.customSeq === 0 && state.lookDraftName === '自定义1', JSON.stringify(state.customSlots));
+// 保存后生成槽位 / 默认名递增由浏览器回归 regress.mjs 覆盖（需要 GUI 与 lil-gui 控件）
+ok('默认背景非纯白且为渐变（衬托玻璃折射）',
+  state.bgMode === 'gradient' && state.bg !== '#ffffff', `${state.bgMode} ${state.bg} → ${state.bg2}`);
+ok('荧光档按元素色自发光，且自定义默认不自发光',
+  ATOM_LOOKS.glow.emissive > 0.5 && ATOM_LOOKS.glow.lambert !== true
+  && CUSTOM_LOOK_DEFAULTS.emissive === 0 && ATOM_LOOKS.clay.emissive > 0,
+  `glow=${ATOM_LOOKS.glow.emissive} custom=${CUSTOM_LOOK_DEFAULTS.emissive}`);
+
+// ---------------------------------------------------------------- 等值面材质预设
+sec('等值面材质预设（按原子材质思路重写，筛选适合表面的档位）');
+ok('等值面预设为 light/glass/plastic/matte/metal/glow',
+  Object.keys(ISO_PRESETS).join(',') === 'light,glass,plastic,matte,metal,glow', Object.keys(ISO_PRESETS).join(','));
+ok('剔除不适合等值面的陶土/金属玻璃/珍珠',
+  !ISO_PRESETS.clay && !ISO_PRESETS.metglass && !ISO_PRESETS.pearl, Object.keys(ISO_PRESETS).join(','));
+ok('轻玻璃=alpha、玻璃=真透射、哑光不透明、荧光自发光',
+  ISO_PRESETS.light.transmission === 0 && ISO_PRESETS.light.opacity < 1
+  && ISO_PRESETS.glass.transmission > 0.8 && ISO_PRESETS.matte.opacity >= 0.9
+  && ISO_PRESETS.matte.roughness >= 0.9 && ISO_PRESETS.glow.emissive > 0.5,
+  JSON.stringify({light:ISO_PRESETS.light, glass:ISO_PRESETS.glass, matte:ISO_PRESETS.matte, glow:ISO_PRESETS.glow}));
+ok('未知预设回退到轻玻璃，字段完整',
+  isoPresetValues('nope').transmission === 0 && isoPresetValues('nope').opacity === ISO_PRESETS.light.opacity
+  && Object.keys(isoPresetValues('glass')).length === 10,
+  JSON.stringify(isoPresetValues('nope')));
 
 // ---------------------------------------------------------------- 汇总
 sec('汇总');

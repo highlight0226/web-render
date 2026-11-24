@@ -31,6 +31,25 @@ const KEEP = argv.includes('--keep');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+/**
+ * 把当前 CDP page 重置到 about:blank。
+ * 连续跑多个 regress 时，上一个脚本留下的 __viewer / 定时器 / 场景会污染下一个脚本的 boot
+ * （偶发某个 boot 24s 内载不进夹具，导致整段测试被跳过、项数莫名少 2）。
+ */
+async function resetPage() {
+  try {
+    const tabs = await (await fetch(`http://127.0.0.1:${CDP}/json`)).json();
+    const page = tabs.find(x => x.type === 'page' && x.webSocketDebuggerUrl);
+    if (!page) return;
+    const ws = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise(r => ws.addEventListener('open', r, { once: true }));
+    ws.send(JSON.stringify({ id: 1, method: 'Page.enable' }));
+    ws.send(JSON.stringify({ id: 2, method: 'Page.navigate', params: { url: 'about:blank' } }));
+    await sleep(250);
+    ws.close();
+  } catch { }
+}
+
 /** 端口是否已被占用（占用就认为「用户已经起好了」，不再自己拉） */
 function portBusy(port) {
   return new Promise(resolve => {
@@ -147,6 +166,7 @@ for (const name of list) {
   const file = path.join(here, `${name}.mjs`);
   if (!fs.existsSync(file)) { console.log(`[miss] ${name}.mjs 不存在，跳过`); continue; }
   process.stdout.write(`\n──── ${name} ────\n`);
+  await resetPage();      // 清掉上一个脚本的页面状态，避免偶发跳项
   const r = await new Promise(res => {
     const c = spawn(process.execPath, [file, '--cdp', String(CDP), '--base', `http://127.0.0.1:${PORT}`],
       { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });

@@ -14,38 +14,48 @@
   /* 画布从顶栏下方开始：分屏时每块子窗口才不会被工具条压住一截 */
   #c { display:block; width:100vw; height:calc(100vh - 46px); margin-top:46px; background:#ffffff; }
   #bar {
-    position:fixed; top:0; left:0; right:0; height:46px; z-index:20;
+    --bar-h: 46px;
+    position:fixed; top:0; left:0; right:0; height:var(--bar-h); z-index:20;
     background:rgba(31,36,48,.92); color:var(--fg);
     display:flex; align-items:center; gap:12px; padding:0 14px;
     backdrop-filter:blur(4px); font-size:13px;
   }
   #bar b { font-weight:600; letter-spacing:.3px; }
   #bar .sep { width:1px; height:22px; background:#3a4252; }
+  /* lil-gui 默认 position:fixed;top:0 会压住顶栏右半（顶栏的按钮/状态栏被挡）。
+     让它从顶栏下方开始，顶栏整条可见；高度相应收一点，内部自己滚动。 */
+  .lil-gui.root {
+    top: var(--bar-h, 46px) !important;
+    max-height: calc(100vh - var(--bar-h, 46px)) !important;
+    /* lil-gui 运行时注入的样式把 root 设为 z-index:1001，会盖住顶栏下拉与弹窗；
+       压到 19（低于 topbar 20 / 下拉 30 / 弹窗 60），让所有浮层都在面板之上。 */
+    z-index: 19 !important;
+  }
   #bar button, #bar label.btn {
     background:#2d6cdf; color:#fff; border:0; border-radius:6px;
     padding:6px 11px; font-size:13px; cursor:pointer;
   }
   /* 「载入 / 导入 / 插入」= 同一个按钮的下拉菜单；三个隐藏 input 各自绑定一种语义 */
-  #addBtns { position:relative; flex:0 0 auto; align-self:center; }
+  #addBtns, #expBtns, #outBtns { position:relative; flex:0 0 auto; align-self:center; }
   #addBtns > #addBtn {
     background:#2d6cdf; color:#fff; border:0; border-radius:6px;
     padding:6px 11px; font-size:13px; cursor:pointer;
   }
   #addBtns > #addBtn:hover { filter:brightness(1.1); }
-  #addBtns .ddMenu {
+  #addBtns .ddMenu, #expBtns .ddMenu, #outBtns .ddMenu {
     position:absolute; top:calc(100% + 6px); left:0; z-index:30; display:none;
     min-width:226px; padding:5px; border:1px solid #45506a; border-radius:8px;
     background:#242a36; box-shadow:0 12px 34px rgba(0,0,0,.42); color:var(--fg);
   }
-  #addBtns .ddMenu.show { display:block; }
-  #addBtns .ddMenu button {
+  #addBtns .ddMenu.show, #expBtns .ddMenu.show, #outBtns .ddMenu.show { display:block; }
+  #addBtns .ddMenu button, #expBtns .ddMenu button, #outBtns .ddMenu button {
     display:block; width:100%; text-align:left; margin:0; padding:7px 9px;
     border:0; border-radius:5px; background:transparent; color:#dfe6f2;
     font-size:12px; line-height:1.35; cursor:pointer;
   }
-  #addBtns .ddMenu button:hover { background:#333d52; color:#fff; }
-  #addBtns .ddMenu button b { display:block; font-size:13px; font-weight:600; }
-  #addBtns .ddMenu button small { display:block; color:#9fb0c9; font-size:11px; margin-top:2px; }
+  #addBtns .ddMenu button:hover, #expBtns .ddMenu button:hover, #outBtns .ddMenu button:hover { background:#333d52; color:#fff; }
+  #addBtns .ddMenu button b, #expBtns .ddMenu button b, #outBtns .ddMenu button b { display:block; font-size:13px; font-weight:600; }
+  #addBtns .ddMenu button small, #expBtns .ddMenu button small, #outBtns .ddMenu button small { display:block; color:#9fb0c9; font-size:11px; margin-top:2px; }
   #bar button:hover { filter:brightness(1.1); }
   /* ---- 子窗口标签栏（紧跟在「载入文件 / 导入分子」后面）---- */
   #tabs {
@@ -170,6 +180,55 @@
     text-align:center; white-space:pre-wrap; cursor:pointer;
   }
   /* 右键菜单 */
+  /* ---- 输出参数弹窗 ---- */
+  /* 原子质感选项条右侧的「删除当前自定义材质」叉号 */
+  .lil-gui .controller.atomLookRow { position:relative; padding-right:30px; }
+  .lil-gui .controller.atomLookRow button.atomLookDel {
+    position:absolute; right:5px; top:50%; transform:translateY(-50%);
+    width:18px !important; height:18px; min-width:18px; padding:0;
+    border:1px solid #6b3b4a; border-radius:4px;
+    background:#3c2731; color:#ffb4b4;
+    font-size:11px; line-height:15px; text-align:center; cursor:pointer;
+  }
+  .lil-gui .controller.atomLookRow button.atomLookDel:hover { background:#5a3040; color:#fff; }
+
+  #dlgMask {
+    /* 用显式四边而不是 inset:0 —— 实测本环境里 inset 的 right/bottom 未生效，
+       mask 会收缩成内容大小、弹窗跑到左上角。 */
+    position:fixed; top:0; right:0; bottom:0; left:0; z-index:60; display:none;
+    align-items:center; justify-content:center;
+    background:rgba(8,10,14,.55);
+  }
+  #dlgMask.show { display:flex; }
+  #dlgMask .dlg {
+    min-width:330px; max-width:min(520px, 92vw);
+    background:#242a36; color:var(--fg);
+    border:1px solid #45506a; border-radius:10px;
+    box-shadow:0 18px 50px rgba(0,0,0,.5);
+    padding:16px 18px 14px;
+  }
+  #dlgMask .dlg[hidden] { display:none; }
+  #dlgMask .dlg h3 { margin:0 0 12px; font-size:14px; font-weight:600; letter-spacing:.2px; }
+  #dlgMask .row { display:flex; align-items:center; gap:10px; margin:9px 0; font-size:12.5px; }
+  #dlgMask .row > label { flex:0 0 108px; color:#9fb0c9; }
+  #dlgMask .row select, #dlgMask .row input[type=number] {
+    flex:1; min-width:0; background:#1b202b; color:var(--fg);
+    border:1px solid #3a4252; border-radius:5px; padding:5px 7px; font-size:12.5px;
+  }
+  #dlgMask .row input[type=checkbox] { width:15px; height:15px; }
+  #dlgMask .matRow { display:flex; align-items:center; gap:10px; margin:7px 0; font-size:12.5px; }
+  #dlgMask .matRow > label { flex:0 0 84px; color:#9fb0c9; }
+  #dlgMask .matRow input[type=range] { flex:1; min-width:0; accent-color:#4f8cff; }
+  #dlgMask .matRow output { flex:0 0 46px; text-align:right; font-variant-numeric:tabular-nums; color:#dfe6f2; }
+  #dlgMask .matTip { margin-top:12px; color:#93a2ba; font-size:11px; line-height:1.5; }
+  #dlgMask .acts { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+  #dlgMask .acts button {
+    background:#2d6cdf; color:#fff; border:0; border-radius:6px;
+    padding:7px 14px; font-size:12.5px; cursor:pointer;
+  }
+  #dlgMask .acts button.ghost { background:#39415a; }
+  #dlgMask .acts button:hover { filter:brightness(1.1); }
+
   #menu {
     position:fixed; z-index:40; display:none; min-width:200px; padding:5px;
     background:#22283a; border:1px solid #39415a; border-radius:8px;
@@ -232,8 +291,6 @@
   <canvas id="c"></canvas>
 
   <div id="bar">
-    <b>分子 / 晶体 Web 查看器</b>
-    <span class="sep"></span>
     <div id="addBtns">
       <button id="addBtn" type="button" title="添加文件：载入到新窗口 / 导入为当前轨迹的新帧 / 插入到当前分子显示">＋ 添加文件 ▾</button>
       <div id="addMenu" class="ddMenu">
@@ -251,12 +308,41 @@
       <input id="import" type="file" multiple hidden />
       <input id="insert" type="file" multiple hidden />
     </div>
+    <div id="expBtns">
+      <button id="expBtn" type="button" title="把正在显示的结构导出为文件（格式与「支持加载」的对应）">导出 ▾</button>
+      <div id="expMenu" class="ddMenu"></div>
+    </div>
+    <div id="outBtns">
+      <button id="outBtn" type="button" title="出图与动画渲染：选动作后在弹窗里设参数">输出 ▾</button>
+      <div id="outMenu" class="ddMenu"></div>
+    </div>
     <span class="sep"></span>
     <div id="tabs"></div>
     <div id="layoutBtns"></div>
     <span class="sep"></span>
     <input id="bgfile" type="file" accept="image/*" hidden />
     <span id="status">就绪：载入文件（cube / CHGCAR / POSCAR / xyz / pdb / mol2 / mol / cif / crd / gro，可多选或拖入）</span>
+  </div>
+
+  <!-- 输出参数弹窗（图片 / 动画） -->
+  <div id="dlgMask">
+    <div class="dlg" id="dlgImg">
+      <h3>渲染图片</h3>
+      <div class="row"><label>分辨率</label><select id="dRes"></select></div>
+      <div class="row"><label>图片格式</label><span id="dFmtWrap"><select id="dFmt"></select></span></div>
+      <div class="row" id="dQualityRow"><label>JPEG 质量</label><input id="dQuality" type="number" min="0.1" max="1" step="0.01" /></div>
+      <div class="row"><label>出图范围</label><span id="dModeWrap"><select id="dMode"></select></span></div>
+      <div class="row"><label>背景透明</label><input id="dAlpha" type="checkbox" /></div>
+      <div class="acts"><button type="button" class="ghost" data-close>取消</button><button type="button" id="dGo">开始导出</button></div>
+    </div>
+    <div class="dlg" id="dlgAnim">
+      <h3 id="aTitle">渲染动画</h3>
+      <div class="row"><label>尺寸</label><select id="aRes"></select></div>
+      <div class="row"><label>帧率（GIF/序列）</label><input id="aFps" type="number" min="1" max="60" step="1" /></div>
+      <div class="row" id="aWfpsRow"><label>帧率（WebM）</label><input id="aWfps" type="number" min="1" max="60" step="1" /></div>
+      <div class="row"><label>抽帧步长</label><input id="aStride" type="number" min="1" max="20" step="1" /></div>
+      <div class="acts"><button type="button" class="ghost" data-close>取消</button><button type="button" id="aGo">开始</button></div>
+    </div>
   </div>
 
   <div id="menu"></div>

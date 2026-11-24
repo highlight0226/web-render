@@ -10,6 +10,20 @@ import { BOND } from '../io/periodic_table.js';
 import { session } from './session.js';
 
 /** 全局状态（所有模块共享同一引用；改属性即时生效） */
+/** 自定义原子材质参数（全局，弹窗编辑；与 ATOM_LOOKS.custom 保持同步） */
+export const CUSTOM_LOOK_DEFAULTS = { roughness:0.30, metalness:0.00, specular:0.80,
+  clearcoat:0.50, clearcoatRoughness:0.08, transmission:0.00,
+  ior:1.45, thickness:0.50, opacity:1.00, emissive:0.00,
+  lambert:false, flatShading:false, lowGeo:false };
+/** 内置预设的选项名（原子质感 / 自定义面板的参考方案共用） */
+export const ATOM_LOOK_NAMES = {
+  '塑料': 'plastic', '金属': 'metal', '玻璃': 'crystal', '哑光': 'matte', '陶土': 'clay',
+  '荧光': 'glow',
+};
+/** 预设可能省略某些参数；重置/新建草稿必须先用完整默认模板补齐，否则 opacity 等会残留旧值 */
+export const lookParamsFrom = src => ({ ...CUSTOM_LOOK_DEFAULTS, ...(src || {}) });
+export const CUSTOM_SLOT_KEYS = ['custom1', 'custom2', 'custom3'];
+
 export const state = {
   // ---- 分子 ----
   // ⚠ molCube 不在这里写死，而是文件末尾用访问器代理成「当前子窗口的 molCube」——
@@ -32,8 +46,15 @@ export const state = {
   // v1.15.0 起改为**每个分子一份**（同一子窗口里插入多个分子时各自独立），见文件末尾的
   // MOL_DISP_DEFAULTS / molDispFor()。这里不再写死，全部由访问器路由。
 
+  // 自定义材质：保存后才生成槽位；初始下拉只有「自定义」一个入口
+  customSlots: {},             // key → { name, params }
+  customSeq: 0,                // 默认名 自定义1 / 2 / 3 …
+  activeSlot: null,            // 正在编辑的槽位；null = 新建（尚未保存）
+  // 自定义编辑草稿：滑块只改草稿（预览），点「保存」才写入 customSlots
+  lookDraft: { ...CUSTOM_LOOK_DEFAULTS }, lookDraftActive: false,
+  lookDraftName: '自定义1',    // 保存前可改
   // ---- 出图 ----
-  bg: '#ffffff',         // 底色（同时用作渲染清屏色）
+  bg: '#e9eef6',         // 底色（渐变起点）：浅蓝灰，衬得出玻璃折射（v1.22.3 前是纯白）
   margin: 1.40,          // 取景留白系数
   res: 1600,             // 出图分辨率（正方形边长 px）
   pngAlpha: false,       // 背景透明（PNG 带 alpha 通道，供 PPT/AI 叠加）
@@ -48,7 +69,7 @@ export const state = {
   animStride: 1,         // 抽帧步长（1 = 每帧都导出）
 
   // ---- 环境：背景（纯色 / 渐变 / 图片）、灯光、投影 ----
-  bgMode: 'solid', bg2: '#dfe6f2', bgDir: 'v', bgFit: 'cover', bgImage: '',
+  bgMode: 'gradient', bg2: '#c3d0e0', bgDir: 'radial', bgFit: 'cover', bgImage: '',
   amb: 0.25, keyL: 2.6, fillL: 0.8, rimL: 1.2, envI: 1.0, keyAz: 35, keyEl: 30,
   proj: 'ortho', fov: 35,
   showAxes: true,        // 左下角坐标轴导航器开关（可拖动旋转 / 点击对齐，出图时不画）
@@ -85,13 +106,13 @@ Object.defineProperty(state, 'molCube', {
 // `state.X` 仍是统一入口：访问器按字段归属自动路由到这两者之一，所有现有模块无需改读写方式。
 
 /** 分子级默认设置（每个 cube 一份，切「分子来源」即切到它的这一份） */
-const MOL_DISP_DEFAULTS = {
+export const MOL_DISP_DEFAULTS = {
   showMol: true,
   showCell: false,
   showSym: false,          // 显示点群对称元素（总开关），按分子保存；分类开关存 cube.pointGroupState.elemShow
   cellColor: '#6b7280', cellRadius: 0.03,
   molMode: 'bs', ballScale: 1.35, bondRadius: 0.13,
-  atomLook: 'steel', atomColor: 'vmd',
+  atomLook: 'matte', atomColor: 'vmd',
   bondOrderMode: 'file',
   bondAromatic: true,
   bondSep: 2.8,
@@ -186,6 +207,19 @@ for (const k of Object.keys(MOL_DISP_DEFAULTS)) {
   });
 }
 
+/** 兼容旧脚本：`state.customLook` = 当前槽位参数（新建时是草稿） */
+Object.defineProperty(state, 'customLook', {
+  get() {
+    const s = state.customSlots[state.activeSlot];
+    return s ? s.params : state.lookDraft;
+  },
+  set(v) {
+    const s = state.customSlots[state.activeSlot];
+    Object.assign(s ? s.params : state.lookDraft, v);
+  },
+  enumerable: true, configurable: true,
+});
+
 // molP 是**对象**，GUI 的 addRangeRow 在装配时就抓住了 `state.molP` 的引用。
 // 若每次切分子都换成新对象，滑块会继续写旧分子 → 必须做成稳定的代理对象，
 // 内部读写再路由到当前分子的 molP。
@@ -216,27 +250,73 @@ Object.defineProperty(state, 'molP', { value: molPProxy, enumerable: true, confi
 export const ATOM_COLORS = { 'VMD Name': 'vmd', 'CPK / Jmol': 'cpk' };
 
 // ---------------------------------------------------------------- 材质预设
-/** 原子材质预设（MeshPhysicalMaterial 的可见参数子集） */
+/**
+ * 原子材质预设（MeshPhysicalMaterial 参数子集）。
+ * v1.22.3 重做：玻璃档用**真透射**（transmission=1 / roughness≈0 / IOR 1.5），
+ * 不再叠加 alpha 半透明 —— 后者是「看着很虚」的根源（半透明球没有实心高光与清晰折射边）。
+ * 玻璃需要环境与背景才有折射内容，默认背景因此改为非纯白的浅蓝灰径向渐变。
+ * custom 档由用户在「原子质感 → 自定义…」弹窗里改，参数存 state.customLook。
+ */
 export const ATOM_LOOKS = {
-  plastic: { roughness:0.35, metalness:0.00, specular:0.50, clearcoat:0.00 },
-  glossy:  { roughness:0.10, metalness:0.00, specular:1.00, clearcoat:1.00 },
-  metal:   { roughness:0.15, metalness:0.32, specular:1.00, clearcoat:0.00 },
-  steel:   { roughness:0.12, metalness:0.25, specular:1.00, clearcoat:1.00 },
-  pearl:   { roughness:0.16, metalness:0.15, specular:0.90, clearcoat:1.00 },
+  plastic: { roughness:0.42, metalness:0.00, specular:0.40, clearcoat:0.06 },
+  metal:   { roughness:0.18, metalness:0.90, specular:1.00, clearcoat:0.00 },
+  // 晶莹玻璃：零粗糙镜面 + 高 IOR + 较厚体积折射 + 强环境高光；清漆也零粗糙
+  crystal: { roughness:0.00, metalness:0.00, specular:1.00, clearcoat:1.00,
+             clearcoatRoughness:0.00, transmission:1.00, ior:1.70, thickness:2.00,
+             envBoost:1.6 },
+  // 哑光：粉质/橡胶感 —— 极高粗糙度、高光几乎关掉、环境反射压到最低，
+  // 与塑料（中等粗糙 + 清漆微光）拉开明显距离；论文大体系不抢眼。
+  matte:   { lambert:true, roughness:1.00, metalness:0.00, specular:0.00,
+             clearcoat:0.00, clearcoatRoughness:1.00, envBoost:0.00, sheen:0.00 },
+  // 陶土：平面着色的陶坯质感（Lambert + flatShading + 极弱自发光），
+  // 与光滑塑料、平滑哑光都明显不同；不做玻璃/金属式反光。
+  clay:    { lambert:true, flatShading:true, lowGeo:true, emissive:0.06,
+             roughness:0.85, metalness:0.00, specular:0.00, clearcoat:0.00,
+             clearcoatRoughness:0.90, envBoost:0.00, sheen:0.00 },
+  // 荧光：按元素颜色自发光（无后期 bloom，所以是「自亮」而不是带光晕），
+  // 保留少量反射让球仍有立体感；emissive 在 applyLookToMat 里按原子色设置。
+  glow:    { roughness:0.32, metalness:0.00, specular:0.55, clearcoat:0.18,
+             clearcoatRoughness:0.12, transmission:0.00, ior:1.45, thickness:0.50,
+             envBoost:0.90, emissive:0.85 },
+  custom:  { roughness:0.30, metalness:0.00, specular:0.80, clearcoat:0.50,
+             transmission:0.00, ior:1.45, thickness:0.50, emissive:0.00 },
 };
 
-/** 等值面材质预设：transmission>0 → 透射玻璃；=0 → alpha 半透明 */
+/**
+ * 等值面材质预设（按原子材质的同一套思路重写）。
+ * 等值面与原子球不同：大面积、双面、常需要半透明/透射，所以挑选时**不能照搬原子材质**：
+ *   · 哑光：不透明密度面最稳，避免大曲面高光过曝；
+ *   · 轻玻璃/玻璃：电子密度、MO 等需要看见内部结构；玻璃靠 transmission，轻玻璃靠 alpha；
+ *   · 塑料：半透明但保留一点高光，适合一般表面；
+ *   · 金属：主要给费米面/能带等值面，密度面会显得脏；
+ *   · 荧光：只有固定色（MO 正负相位）合适，数据着色（ESP）时不启用自发光，否则会盖掉色标。
+ * 不加入陶土（低模+平面着色对 marching cubes 表面太碎）、金属玻璃/珍珠（与已有档重复）。
+ * transmission>0 → 透射玻璃；=0 → alpha 半透明。
+ */
 export const ISO_PRESETS = {
-  light:    { transmission:0.00, opacity:0.35, roughness:0.06, metalness:0.00, ior:1.40, clearcoat:1.0, reflect:0.50 },
-  glass:    { transmission:0.92, opacity:1.00, roughness:0.05, metalness:0.00, ior:1.45, clearcoat:1.0, reflect:0.50 },
-  plastic:  { transmission:0.00, opacity:0.55, roughness:0.35, metalness:0.00, ior:1.40, clearcoat:0.0, reflect:0.50 },
-  metal:    { transmission:0.00, opacity:0.80, roughness:0.18, metalness:0.85, ior:1.40, clearcoat:0.0, reflect:0.60 },
-  metglass: { transmission:0.55, opacity:1.00, roughness:0.08, metalness:0.45, ior:1.45, clearcoat:1.0, reflect:0.70 },
-  pearl:    { transmission:0.25, opacity:0.85, roughness:0.16, metalness:0.12, ior:1.40, clearcoat:1.0, reflect:0.60 },
+  light:   { transmission:0.00, opacity:0.35, roughness:0.35, metalness:0.00, ior:1.40, clearcoat:0.00, clearcoatRoughness:0.40, reflect:0.35, thickness:0.40, emissive:0.00 },
+  glass:   { transmission:0.92, opacity:1.00, roughness:0.06, metalness:0.00, ior:1.50, clearcoat:1.00, clearcoatRoughness:0.04, reflect:0.50, thickness:0.50, emissive:0.00 },
+  plastic: { transmission:0.00, opacity:0.55, roughness:0.42, metalness:0.00, ior:1.40, clearcoat:0.06, clearcoatRoughness:0.10, reflect:0.45, thickness:0.40, emissive:0.00 },
+  matte:   { transmission:0.00, opacity:0.95, roughness:0.95, metalness:0.00, ior:1.40, clearcoat:0.00, clearcoatRoughness:1.00, reflect:0.15, thickness:0.40, emissive:0.00 },
+  metal:   { transmission:0.00, opacity:0.88, roughness:0.20, metalness:0.90, ior:1.45, clearcoat:0.00, clearcoatRoughness:0.20, reflect:0.70, thickness:0.40, emissive:0.00 },
+  glow:    { transmission:0.00, opacity:0.92, roughness:0.38, metalness:0.00, ior:1.40, clearcoat:0.10, clearcoatRoughness:0.20, reflect:0.40, thickness:0.40, emissive:0.65 },
 };
 export const ISO_PRESET_NAMES = {
-  light:'轻玻璃(VMD风格)', glass:'玻璃', plastic:'塑料', metal:'金属', metglass:'金属玻璃', pearl:'珍珠',
+  light:'轻玻璃', glass:'玻璃', plastic:'塑料', matte:'哑光', metal:'金属', glow:'荧光',
 };
+/** lil-gui 的下拉需要「标签→值」；ISO_PRESET_NAMES 反过来给日志/摘要用 */
+export const ISO_PRESET_OPTIONS = Object.fromEntries(
+  Object.entries(ISO_PRESET_NAMES).map(([k, v]) => [v, k]));
+/** 等值面材质参数键（预设与自定义共用；改预设时整体覆盖） */
+export const ISO_MAT_KEYS = ['transmission','opacity','roughness','metalness','ior',
+  'clearcoat','clearcoatRoughness','reflect','thickness','emissive'];
+/** 把预设展开成 e 上的完整材质字段 */
+export function isoPresetValues(name) {
+  const P = ISO_PRESETS[name] || ISO_PRESETS.light;
+  const out = {};
+  for (const k of ISO_MAT_KEYS) out[k] = P[k];
+  return out;
+}
 
 /** 数据着色色标：[低, 中, 高]（sRGB 0..1） */
 export const RAMPS = {

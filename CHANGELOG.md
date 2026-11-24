@@ -7,6 +7,209 @@
 
 ---
 
+## [1.22.13] — 2026-11-24
+
+- 分子默认原子质感改为**哑光**（`MOL_DISP_DEFAULTS.atomLook = 'matte'`），新载入结构默认无强反光。
+- 等值面材质下拉标签去掉括号：`轻玻璃 / 玻璃 / 塑料 / 哑光 / 金属 / 荧光`（内部键不变）。
+- 新增 `.nojekyll`，用于 GitHub Pages 直接托管（避免 Jekyll 处理静态目录）。
+
+## [1.22.12] — 2026-11-24
+
+- **自定义材质不再常驻提示**：删除面板底部的条件说明，改为每个参数自己的悬停 tooltip
+  （透射/折射率/厚度/清漆/清漆粗糙度/高光/不透明度/自发光），不再占用面板高度。
+- **等值面材质重写**（按原子材质的粒度）：
+  - 预设筛选为 `轻玻璃（VMD）/玻璃（透射）/塑料（半透明）/哑光（不透明表面）/金属（费米面）/荧光（固定色）`；
+    剔除陶土（低模+平面着色不适合 marching cubes 大表面）、金属玻璃/珍珠（与已有档重复）。
+  - 新增 `材质细节` 子面板：透射、折射率、厚度、金属度、清漆、清漆粗糙度、自发光都可逐项微调；
+    预设只负责填一套完整字段（`ISO_MAT_KEYS` / `isoPresetValues`）。
+  - 等值面材质改为全部从 `e` 字段构造，不再直接读预设（旧条目回退轻玻璃）；数据着色时强制关闭
+    emissive，避免荧光盖掉 ESP 色标；`双面 / 不写深度` 保持。
+  - 删除 `makeIsoMat` 里重复的一行 `specularIntensity` 赋值。
+- 验证：selftest 731、浏览器 308（regress 71，含等值面预设/GUI 切换/双面与数据着色断言）全过。
+
+## [1.22.11] — 2026-11-24
+
+- **新增「荧光」预设**：按元素颜色设置 `emissive` + `emissiveIntensity=0.85`，原子明显自亮；
+  本项目没有 bloom 后期，所以**不产生外部光晕**（面板提示里明确说明），避免误解为真的发光灯。
+  `applyLookToMat()`  previously 只在 Lambert 分支写 emissive，现在 Physical 分支也写，切回其它档会归零。
+- **自定义面板新增「自发光」滑块（0–2）**，与参考方案/草稿/保存流程一致；`CUSTOM_LOOK_DEFAULTS`
+  增 `emissive/lambert/flatShading/lowGeo` 等字段，`lookParamsFrom()` 仍保证重置补齐所有字段。
+- **解释"某些滑块看起来没用"**：面板底部常驻生效条件提示 ——
+  折射率/厚度需透射>0；清漆粗糙度需清漆>0；高光受金属度影响（金属越高影响越小）；
+  自发光只自亮不发光晕。每个相关滑块也有 tooltip。
+  Lambert 草稿（哑光/陶土参考方案）一旦碰 Physical 专属参数，自动切回 Physical 并清掉 flatShading/低模。
+- 验证：selftest 727、浏览器 307（regress 68，含荧光、提示与自发光断言）全过；截图确认荧光档自亮但无光晕。
+
+## [1.22.10] — 2026-11-24
+
+- **陶土与塑料再拉开**：仅靠 sheen/roughness 仍不够明显，陶土改为 **Lambert + flatShading +
+  低模几何**（球 8×6、圆柱 8 段）+ 极弱自发光，呈现切面陶坯感；塑料仍是光滑 Physical 高模。
+  `view/molecule.js::ensureGeometryLevel()` 就地替换 InstancedMesh 的共享几何引用（不 dispose、
+  不重建分子），LOD 体系跳过；构建时若当前质感就是陶土也直接用低模几何。
+- 截图确认：塑料光滑、哑光平滑无高光、陶土切面明显，三者肉眼可分。
+- 验证：selftest 726 项、浏览器 305 项（regress 66 含材质类/几何级别断言）全过。
+
+## [1.22.9] — 2026-11-24
+
+- **哑光/陶土与塑料拉开视觉差距**：只调 roughness/specular 在小球上差异太小，
+  改为**真正不同的材质类**：哑光走 `MeshLambertMaterial`（纯漫反射、零高光、无环境反射），
+  陶土走 `MeshPhysicalMaterial + sheen=1 / sheenRoughness=0.6 / roughness=0.78`（柔软绒边），
+  塑料仍是中等粗糙 + 清漆微光。截图确认三档肉眼可辨（哑光明显平实、陶土有绒边、塑料有亮高光）。
+- `view/molecule.js` 新增 `ensureMaterialClass()`：质感切换时**不重建几何**，就地替换网格的
+  material 引用并同步 `view.mats`，旧材质 dispose；LOD 的 Lambert 材质保持不动。
+- 回归补：哑光=Lambert、陶土=Physical+sheen、切回塑料恢复 Physical；selftest 726 项、
+  浏览器 305 项（regress 66）全过。
+
+## [1.22.8] — 2026-11-24
+
+- **修「重置/新建草稿残留旧参数」**：`resetDraft()` 与 `beginCustomEdit()` 之前直接把预设
+  `Object.assign` 到草稿，预设没写的字段（最明显是 `opacity`）会保留上一次的值。
+  新增 `lookParamsFrom()`：先用 `CUSTOM_LOOK_DEFAULTS` 补齐全部 9 项，再叠加预设 →
+  切到玻璃/哑光等参考方案时 `opacity` 确实回到 1，`ior`/`roughness`/`envBoost` 等也可靠复位。
+- **原子质感新增两档预设**：**哑光**（`roughness 0.88 / specular 0.16 / clearcoat 0 / envBoost 0.65`，
+  低反光、论文图与大体系更清爽）与 **陶土**（`roughness 0.58 / specular 0.38 / clearcoat 0.18 /
+  envBoost 0.85`，柔和但有层次）。两档同时出现在「原子质感」和自定义面板的「参考方案」里。
+- 验证：selftest 726 项（新增预设差异与 `lookParamsFrom` 补齐断言）、浏览器 304 项
+  （regress 65，含 opacity 复位与哑光/陶土材质采样断言）全过。
+
+## [1.22.7] — 2026-11-24
+
+- **已保存的自定义材质可在「原子质感」选项条右端用 ✕ 删除**：原生 `<select>` 的 `<option>`
+  放不了按钮，所以在 lil-gui 控件行右侧加了独立小按钮（`.atomLookDel`），仅当前质感是已保存自定义时显示。
+  删除时同步：移除 `customSlots[key]`、清掉**所有子窗口/分子** `molDisp.atomLook` 对该键的引用、
+  回退当前质感为塑料、刷新下拉选项、关闭编辑面板并就地更新材质。
+- 修保存后叉号刷新顺序：`saveDraft()` 先写 `state.atomLook` 再刷新选项/按钮，否则新槽位已保存但叉号不显示。
+- 验证：regress 64 项（叉号出现/删除后下拉与引用清理）全过。
+- 调研（未实现）：Molecular Nodes / PyMOL `blender_style` 的 10 种材质为 studio / AO / matte / glossy /
+  clay / flat / outline / transparent / glass / subsurface。适合本项目补的候选：
+  **matte**（哑光低反光，大体系/论文图）、**clay**（柔和高光无玻璃感）、**satin/陶瓷**（介于塑料与金属）、
+  **subsurface/蜡质**（柔和透光，但 WebGL 只能近似，开销较高）；studio/AO/outline 属于光照或后处理，
+  透明/flat 更适合作示意或表面叠加，不建议作为原子常规预设。
+
+## [1.22.6] — 2026-11-24
+
+- **自定义材质改为「保存后生成」**：原子质感下拉初始只有 `塑料 | 金属 | 玻璃 | 自定义`；
+  点「自定义」进入新建草稿（默认名 自定义1/2/3…、保存前可改），调节参数只预览，
+  **点「保存」才生成 `customN` 槽位并插入下拉**（位于「自定义」入口之前）。
+  选中已保存的自定义材质可再编辑；`state.customSlots` 初始为空，`customSeq` 控制默认名递增。
+- **改「参考方案」自动执行一次重置**（把该预设参数填入草稿），不再需要手点重置按钮。
+- **晶胞盒子去光影**：12 条棱从 `MeshStandardMaterial` 改为 `MeshBasicMaterial`
+  （`toneMapped:false` / `depthWrite:false` / `renderOrder=-1`），不再被光照、反射、遮挡或投下阴影，
+  玻璃原子里也不会被折射成一团乱线 —— 截图确认是干净示意线框。
+- 验证：selftest 723、浏览器 302（regress 63 含初始只有 4 项、保存插入/改名、参考方案自动重置、
+  盒边材质类型等断言）全过。
+
+## [1.22.5] — 2026-11-24
+
+按反馈把自定义材质的「编辑 / 保存」语义与入口理清。
+
+- **自定义槽位直接进入「原子质感」下拉**：塑料 / 金属 / 玻璃 / 自定义1 / 自定义2 / 自定义3；
+  去掉了面板里独立的「方案」下拉。选中某个自定义槽位即在下方展开编辑面板。
+- **拖动滑块只做预览，不写入槽位**：草稿存 `state.lookDraft`，`state.lookDraftActive=true` 时
+  `view/molecule.js::lookFor()` 用草稿渲染；**点「保存」才把草稿写入 `customSlots[key].params`**
+  并关闭预览。切换走非自定义质感时丢弃草稿（回到已保存参数）。
+- **「从预设复制」改名为「参考方案」**：它决定「重置（按参考方案）」按钮填入哪套预设
+  （塑料 / 金属 / 玻璃），而不是写死默认常量；改选单不会自动覆盖当前草稿。
+- 槽位改名同步刷新「原子质感」下拉标签（`atomLookOptions()` / lil-gui `controller.options()`）。
+- 验证：regress 63 项（质感下拉含自定义1/2/3、无「方案」、预览不改槽位、保存后写入、
+  重置按参考方案且不动槽位、改名同步、拖滑块相机位移 0）全过。
+
+## [1.22.4] — 2026-11-24
+
+按反馈把自定义材质从弹窗改为就地面板，并继续打磨玻璃质感。
+
+- **自定义材质不再是弹窗**：选中「原子质感 → 自定义」后，就在其下方展开「自定义材质」面板，
+  边调边看分子，画面不被遮挡；原 `dlgMat` / `material_ui.js` 已删除。
+- **拖面板滑块不再带动分子旋转**：轨迹球在 window 捕获阶段工作，之前 UI 控件上的 pointerdown
+  也会启动旋转（`app/bindings.js`）。现在按 `e.target.closest(...)` 排除 `.lil-gui` 等 UI 元素；回归实测相机位移 0。
+- **3 个临时槽位**：方案默认「自定义1/2/3」，可改名（下拉标签同步）；参数存在 `state.customSlots`（会话内）。
+- **「从预设复制」下拉**：以塑料 / 金属 / 玻璃为起点；另有「重置为默认」。
+- **9 个参数滑块**：粗糙度 / 金属度 / 透射 / 折射率 / 厚度 / 清漆 / 清漆粗糙度 / 高光 / 不透明度，
+  即时写入当前槽位并就地更新材质。稳定代理对象绑定 lil-gui，切槽位只换路由不换引用。
+- **预设改名与打磨**：`玻璃/水晶 → 玻璃`；`roughness 0 / ior 1.7 / thickness 2 /
+  clearcoatRoughness 0 / envBoost 1.6`，截图确认晶莹剔透。
+- 兼容：`state.customLook` 保留为「当前槽位参数」访问器。
+- 验证：selftest 723 项、浏览器 301 项（regress 62 含 5 项材质面板断言）全过。
+
+## [1.22.3] — 2026-11-24
+
+按反馈重做材质/背景，并加入自定义材质弹窗（参考 ChemBlender 的 Principled BSDF 思路）。
+
+- **玻璃不再是「虚」的半透明球**：v1.22.2 用 `transmission 0.6 + alpha 0.62` 双重透明，
+  球失去实心高光和清晰折射边。改为**真玻璃**：`transmission=1 / roughness=0.02 / ior=1.5 /
+  thickness=1.2 / opacity=1 / transparent=false`（alpha 只在自定义里显式要半透明时才开）。
+  build 与就地切换统一走 `applyLookToMat()`，切回实心时 transmission/transparent/opacity 全部复位。
+- **默认背景由纯白改为浅蓝灰径向渐变**（`#e9eef6 → #c3d0e0`）：纯色白底透射后还是白，
+  看不出玻璃折射；渐变底色给出折射内容与对比。实测截图：透过碳环能看到后面的键，边缘高光清晰。
+- **plastic / metal 参数微调**：塑料更哑光（roughness .42 / clearcoat .06），
+  金属更明确（metalness .90 / roughness .18）——三档差异一眼可辨。
+- **新增「自定义…」材质档**：GUI 下拉第 4 项，弹窗里 8 个滑块实时显示数值
+  （粗糙度 / 金属度 / 透射 / 折射率 / 厚度 / 清漆 / 高光 / 不透明度），带「恢复默认 / 取消 / 应用」；
+  参数存全局 `state.customLook`，应用时同步到 `ATOM_LOOKS.custom` 并就地更新所有材质。
+  弹窗沿用输出弹窗的遮罩/Esc/取消关闭机制。
+- **测试稳定性**：`run_browser_regress.mjs` 在每两个回归脚本之间把 CDP page 重置到 about:blank。
+  此前连续跑时偶发某段 boot 失败、项数莫名少 2（单独跑全过）——页面状态污染，已消除。
+- 验证：selftest **722 项**全过；浏览器 **299 项**全过
+  （regress 60 含 3 项材质/弹窗断言 + features 97 + ms_crystal 51 + bz_kpath 61 + 2d_cif 24 + animation 6）。
+
+## [1.22.2] — 2026-11-23
+
+- **原子质感 5 种精简为 3 种**（用户反馈「一些分子的材质差异不大」）：
+  保留 **塑料**（哑光实心）/ **金属**（反光实心），删除 glossy / steel / pearl
+  （三者与 plastic/metal 只差 roughness/clearcoat 的百分之几十，大体系并排时肉眼难辨），
+  新增 **玻璃/水晶**：`transmission 0.6 + ior 1.45 + alpha 半透明 0.62 + clearcoat 1.0`，
+  颜色沿用当前配色 → 有色玻璃。GUI 下拉改为中文（塑料 / 金属 / 玻璃/水晶）。
+  - 只走透射（transmission）对小球不显眼（透到的是背景纯色）—— 叠加 alpha 半透明后
+    相邻原子/键能直接透出来，「玻璃」观感才成立；实测截图确认透过碳环能看到后面的键。
+  - `updateAtomLook` 就地切换时**必须复位** `transparent/opacity`（从玻璃切回实心时残留会继续透）。
+  - 兼容：旧分子设置里存的 `atomLook:'steel'` 等已删的值会回落到 `plastic`（fallback 已有）。
+- 顺带把 `updateAtomLook / updateAtomColor` 暴露到 `__viewer`（GUI onChange 一直用它们，
+  调试脚本此前调不到会静默失败）。
+- selftest 新增 4 项材质断言（三种键、玻璃参数、实心档无透射、默认值）→ **720 项**全过；
+  浏览器 regress 57 + features 97 全过。
+
+## [1.22.1] — 2026-11-23
+
+顶栏 UI 改版：结构导出与出图/动画都收进两个下拉按钮，参数走弹窗，右侧面板回收空间。
+
+- **顶栏去掉「分子 / 晶体 Web 查看器」标题**，左侧第一个就是 `＋ 添加文件 ▾`。
+- **新增 `导出 ▾`**：把正在显示的结构写成文件，条目由 `io/writers.js` 注册表**动态生成**
+  （当前结构有晶胞时 7 项含 POSCAR/CIF，无晶胞时只出 xyz/pdb/mol2/gro/crd），点一下直接存盘。
+- **新增 `输出 ▾`**：把「出图」与「多帧动画」合并成一个入口，只列**动作**
+  （渲染图片 / 录制 WebM / 导出 GIF / 导出 PNG 帧序列），需要设参数的一律弹窗：
+  图片弹窗（分辨率 / 图片格式 / JPEG 质量 / 出图范围 / 背景透明）、动画弹窗（尺寸 / fps / WebM fps / 抽帧步长）。
+  点遮罩空白或 Esc 关闭，取消即放弃。
+- **右侧面板回收**：删除「出图 Export」文件夹（含「多帧动画」子文件夹），
+  腾出的空间给分子/晶胞/对称性等面板；`refreshExportUI` 改为同步弹窗内的原生控件。
+- **修：右侧面板压住顶栏**。lil-gui 默认 `position:fixed; top:0`，会盖住顶栏右半（状态栏被挡）。
+  改为 `top:46px`、`max-height:calc(100vh - 46px)`，并把它的 `z-index` 从运行时的 1001 压到 19
+  （低于顶栏 20 / 下拉 30 / 弹窗 60），否则下拉菜单与弹窗会被面板遮挡。
+  注意 lil-gui 的样式是运行时注入的，覆盖必须带 `!important`。
+- 兼容：`U.exportFmtCtrl / U.exportModeCtrl / U.exportQualityCtrl` 仍指向弹窗里的对应元素
+  （旧回归脚本的 `domElement.querySelector('select')` 取法继续有效）。
+- 测试：regress 新增 5 项顶栏/下拉/弹窗断言（57 项）；修 regress_features 一处**偶发**时序
+  （插入分子后固定等 300 ms 不够，连续跑多脚本时会拿到 views=1，改为轮询等待）。
+  浏览器合计 **296 项**全过。
+
+## [1.22.0] — 2026-11-23
+
+- **结构导出扩展到 7 种格式**（与「支持加载」的格式对应）。走既有的 `io/writers.js` 注册表，
+  右键菜单自动生成「结构 → …」各项，新增格式不必改 GUI：
+  `XYZ` / `VASP POSCAR` / `CIF` / `PDB` / `Tripos MOL2` / `GROMACS GRO` / `CHARMM CRD`。
+  - **POSCAR**：缩放 1.0、按元素分组、`Direct`（分数坐标；奇异晶胞自动回退 `Cartesian`）
+  - **CIF**：`P 1` + 晶胞参数 + 分数坐标（不做对称展开）
+  - **PDB**：严格固定列 + `CONECT`（多键按重复行，Jmol 兼容约定 → 读取器能还原键级）
+  - **MOL2**：原子 + 键 + 键级（芳香记 `ar`）
+  - **GRO**：固定列宽、坐标单位 nm、正交 3 值 / 三斜 9 值盒
+  - **CRD**：CHARMM 宽松文本
+  - 有晶胞的格式在无晶胞时自动不出现（`supports` 判据）；无键信息的文件不写键块
+- **修 `structureContext()` 取第 0 帧的问题**：多帧文件导出拿到的是第一帧，而不是**正在显示的帧**。
+  改为按 `molDispFor(active).frameIndex` + `frameAtoms()` 取当前帧（`ctx.frameIndex` 一并给出）。
+- 验证：selftest 新增 **18 项** round-trip（写 → 用自家读取器读回 → 比对原子数/元素/坐标/晶胞/键），
+  含三斜 GRO 的 9 值盒与 PDB/MOL2 的键级还原；regress 52（+2：7 种格式都在注册表且产出非空）、
+  regress_features 97（+1：多帧导出取当前帧）。
+  浏览器合计 **291 项**全过，纯 Node **716 项**全过。
+
 ## [1.21.21] — 2026-11-23
 
 - **首次跑通全部浏览器（CDP）回归**，并修掉它们抓出的 2 个真 bug：

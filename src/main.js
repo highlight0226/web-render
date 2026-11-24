@@ -26,12 +26,14 @@ import { loadFiles, clearAll, adoptCubes, importFiles, importAsFrames, closePane
 import { exportPNG } from './app/export_png.js';
 import { exportAnimationWebM, exportAnimationGIF, exportAnimationFrames, animationFrames } from './app/animation_export.js';
 import { bindKeys, bindUI, bindGizmoNav } from './app/bindings.js';
+import { buildExportUI } from './ui/export_ui.js';
+import { setCustomParams, saveCustomParams, resetCustomDraft, setCustomVisible, beginCustomEdit } from './ui/custom_look_ui.js';
 import { showMenu } from './app/menu.js';
 import { S, initScene, startAnimation } from './view/scene.js';
 import { createPane, setActive, dropPane, setSplit, bindPanePointer, currentRects, ensureOverlayPane } from './view/panes.js';
 import { initEnvironment, applyBackground, onResize } from './view/environment.js';
 import { updateFrustumAll, setProjection, setViewAxis, orbitBy, setViewPreset, frameCamera } from './view/camera.js';
-import { buildMolecule } from './view/molecule.js';
+import { buildMolecule, updateAtomLook, updateAtomColor } from './view/molecule.js';
 import { buildCellBox, disposeCellBox } from './view/cell_box.js';
 import { G as GIZMO, hitTest } from './view/gizmo.js';
 import { cellVectors, paramsFromVectors, vectorsFromParams, vectorsFromParamsKeep, cellVolume, orientBasis } from './geom/cell.js';
@@ -49,7 +51,7 @@ import { planKPath, kpathVASP, kpathText, kpathJSON, parseKPath, KPATH_LATTICES,
   centeringFromMeta, detectLattice, primitiveCell, pointLabel } from './geom/kpath.js';
 import { planKPath2D, classify2D, firstBZ2D } from './geom/kpath2d.js';
 import { detectLayer } from './geom/dimension.js';
-import { addIso } from './view/isosurface.js';
+import { addIso, applyIsoPreset } from './view/isosurface.js';
 import { buildBZ, disposeBZ, bzState, buildPrimitiveCell, disposePrimitiveCell } from './view/reciprocal_view.js';
 import { buildGUI, U, refreshEnvUI } from './ui/gui.js';
 import { buildTabs } from './ui/tabs.js';
@@ -79,6 +81,7 @@ function boot() {
 
   bindKeys();
   bindUI();
+  buildExportUI();          // 顶栏「导出 ▾ / 输出 ▾」两个下拉 + 输出参数弹窗（替代右侧出图面板）
   // ⚠ 顺序有意义：两者都在 window capture 阶段，按注册顺序执行。
   //   必须先切子窗口（更新 session.active），后面的轨迹球 / gizmo 才能按「正确的那一块」
   //   判断指针区域（分屏时否则会拿旧窗口的矩形）。
@@ -187,7 +190,9 @@ window.__viewer = {
   // 核心对象
   state, store, S, U, hooks, session,
   // 常用动作
-  loadFiles, clearAll, exportPNG, buildMolecule, buildCellBox, disposeCellBox, addIso, showMenu, status, fail,
+  loadFiles, clearAll, exportPNG, buildMolecule, buildCellBox, disposeCellBox, addIso, applyIsoPreset, showMenu, status, fail,
+  // 原子质感 / 配色的就地切换（GUI onChange 用它们；调试脚本也要能直接调）
+  updateAtomLook, updateAtomColor, setCustomParams, saveCustomParams, resetCustomDraft, setCustomVisible, beginCustomEdit,
   adoptCubes, importFiles, importAsFrames, closePane, openCurrentInNewPane, selectMolecule,
   // 晶胞参数的读取与改写（v1.11.0：两种形式联动 + 手动指定）
   cell: { vectors: cellVectors, params: paramsFromVectors, fromParams: vectorsFromParams,

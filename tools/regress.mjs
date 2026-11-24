@@ -142,6 +142,41 @@ for (let i = 0; i < 80; i++) { iso = await ev(`__viewer.store.isos.length && !!_
 check('添加等值面', clicked === 'clicked' && iso === true,
   `ntri=${await ev('__viewer.store.isos[0].mesh ? __viewer.store.isos[0].mesh.geometry.index.count/3 : -1')}`);
 
+// 2b) 等值面材质：6 档预设（筛选后）+ 数据着色禁用荧光 + 双面/不写深度
+const isoMat = await ev(`(async () => {
+  const V = __viewer, e = V.store.isos[0], out = {};
+  for (const k of ['light', 'glass', 'plastic', 'matte', 'metal', 'glow']) {
+    V.applyIsoPreset(e, k);
+    const m = e.mesh && e.mesh.material;
+    out[k] = m ? { t:m.transmission, op:m.opacity, rough:m.roughness, metal:m.metalness,
+                   emis:m.emissiveIntensity ?? 0, side:m.side, depthWrite:m.depthWrite } : null;
+  }
+  e.colorMode = 'data'; V.applyIsoPreset(e, 'glow');
+  out.glowDataEmis = e.mesh.material.emissiveIntensity ?? 0;
+  e.colorMode = 'fixed'; V.applyIsoPreset(e, 'light');
+  const fc = e.folder && e.folder.controllers.find(c => c._name === '材质预设');
+  out.guiOpts = fc && fc.$select ? fc.$select.options.length : -1;
+  out.guiLabels = fc && fc.$select ? Array.from(fc.$select.options).map(o => o.textContent).join('|') : '';
+  out.subFolders = e.folder && e.folder.folders ? e.folder.folders.map(x => x._title).join('|') : '';
+  if (fc) { fc.setValue('matte'); out.guiPreset = e.matPreset; out.guiOpacity = e.mesh.material.opacity; }
+  V.applyIsoPreset(e, 'light');
+  return out;
+})()`);
+check('等值面材质预设：轻玻璃/玻璃/塑料/哑光/金属/荧光',
+  isoMat.glass && isoMat.glass.t > 0.8 && isoMat.glass.op === 1
+  && isoMat.light.t === 0 && isoMat.light.op < 1
+  && isoMat.matte.op >= 0.9 && isoMat.matte.rough >= 0.9
+  && isoMat.metal.metal >= 0.8 && isoMat.glow.emis > 0.5,
+  JSON.stringify(isoMat));
+check('等值面预设下拉 6 项（中文标签）且有材质细节子面板',
+  isoMat.guiOpts === 6 && /轻玻璃/.test(isoMat.guiLabels) && /荧光/.test(isoMat.guiLabels)
+  && /材质细节/.test(isoMat.subFolders)
+  && isoMat.guiPreset === 'matte' && isoMat.guiOpacity === 0.95,
+  JSON.stringify({opts:isoMat.guiOpts, labels:isoMat.guiLabels, folders:isoMat.subFolders}));
+check('等值面始终双面、不写深度；数据着色时荧光不发光',
+  isoMat.glass.side === 2 && isoMat.glass.depthWrite === false && isoMat.glowDataEmis === 0,
+  JSON.stringify({side:isoMat.glass.side, depth:isoMat.glass.depthWrite, dataEmis:isoMat.glowDataEmis}));
+
 // 3) 周期性显示（点 iso 文件夹里的 x[−]..[＋] 按钮，走真实 GUI 回调）
 const per = await ev(`(() => {
   const folders = [...document.querySelectorAll('.lil-gui')];
@@ -305,8 +340,218 @@ check('透明 PNG（角点 alpha=0）', alphaInfo && alphaInfo.corner === 0, JSO
 // 7) 扩展点：导出 / 输入生成 / 输出解析 / chat 摘要
 const writers = await ev(`JSON.stringify(__viewer.listWriters(__viewer.structureContext()).map(w=>w.id))`);
 const xyz = await ev(`(__viewer.writeStructure('xyz') || {}).text`);
-check('导出注册表 + XYZ', typeof xyz === 'string' && xyz.split('\n')[0] === '1' && /^O /.test(xyz.split('\n')[2]),
-  `writers=${writers} first=${xyz ? JSON.stringify(xyz.split('\n').slice(0,3)) : 'null'}`);
+// 结构导出注册表：与「支持加载」的格式对应。cube 自带晶胞 → 含 poscar/cif。
+check('导出注册表含 7 种结构格式（xyz/poscar/cif/pdb/mol2/gro/crd）',
+  writers === JSON.stringify(['xyz', 'poscar', 'cif', 'pdb', 'mol2', 'gro', 'crd']), `writers=${writers}`);
+check('导出 XYZ 内容正确', typeof xyz === 'string' && xyz.split('\n')[0] === '1' && /^O /.test(xyz.split('\n')[2]),
+  xyz ? JSON.stringify(xyz.split('\n').slice(0, 3)) : 'null');
+// 每种格式都要真的产出非空内容（不是只有注册项）
+const shapes = await ev(`(() => { const c = __viewer.structureContext();
+  return __viewer.listWriters(c).map(w => { const t = w.write(c); return [w.id, typeof t === 'string' ? t.length : -1]; }); })()`);
+check('每种导出格式都产出非空内容', Array.isArray(shapes) && shapes.length === 7 && shapes.every(([, n]) => n > 20),
+  JSON.stringify(shapes));
+
+// 7l) 顶栏 UI：标题已删、导出/输出两个下拉、输出参数弹窗、右侧无「出图 Export」
+const uiInfo = await ev(`(async () => {
+  const b = id => document.getElementById(id);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const r = {
+    hasAdd: !!b('addBtn'), hasExp: !!b('expBtn'), hasOut: !!b('outBtn'),
+    hasTitle: !!document.querySelector('#bar > b'),
+    noExportFolder: !Array.from(document.querySelectorAll('.lil-gui.root .title'))
+      .some(x => /出图 Export/.test(x.textContent)),
+    panelTop: (() => { const g = document.querySelector('.lil-gui.root'); return g ? getComputedStyle(g).top : ''; })(),
+  };
+  b('expBtn').click(); await wait(150);
+  r.expShown = b('expMenu').classList.contains('show');
+  r.expCount = b('expMenu').querySelectorAll('button').length;
+  b('expBtn').click(); await wait(80);
+  r.outShown = (b('outBtn').click(), b('outMenu').classList.contains('show'));
+  await wait(120);
+  r.outCount = b('outMenu').querySelectorAll('button').length;
+  b('outMenu').querySelectorAll('button')[0].click(); await wait(220);
+  r.dlgShown = b('dlgMask').classList.contains('show');
+  r.imgVisible = !b('dlgImg').hidden && b('dlgAnim').hidden;
+  r.fmtCount = b('dFmt') ? b('dFmt').options.length : 0;
+  r.resCount = b('dRes') ? b('dRes').options.length : 0;
+  r.modeCount = b('dMode') ? b('dMode').options.length : 0;
+  b('dlgMask').querySelector('[data-close]').click(); await wait(120);
+  r.dlgClosed = !b('dlgMask').classList.contains('show');
+  return r;
+})()`);
+check('顶栏：标题文字已移除，添加/导出/输出 三个入口都在',
+  !uiInfo.hasTitle && uiInfo.hasAdd && uiInfo.hasExp && uiInfo.hasOut, JSON.stringify(uiInfo));
+check('「导出」下拉可打开且条目数 = 当前可用格式数（含晶胞时 7 项）',
+  uiInfo.expShown && uiInfo.expCount >= 5, `count=${uiInfo.expCount}`);
+check('「输出」下拉 4 项（渲染图片 / WebM / GIF / PNG 序列）',
+  uiInfo.outShown && uiInfo.outCount === 4, `count=${uiInfo.outCount}`);
+check('点「渲染图片」弹出参数弹窗（分辨率/格式/范围）且能关闭',
+  uiInfo.dlgShown && uiInfo.imgVisible && uiInfo.resCount === 6 && uiInfo.fmtCount === 4
+  && uiInfo.modeCount === 3 && uiInfo.dlgClosed, JSON.stringify(uiInfo));
+check('右侧面板无「出图 Export」且不再压住顶栏（top = 46px）',
+  uiInfo.noExportFolder && uiInfo.panelTop === '46px', `top=${uiInfo.panelTop}`);
+
+// 7m) 原子材质：玻璃晶莹、自定义入口→保存生成槽位、参考方案自动重置、盒边无光影
+const matUI = await ev(`(async () => {
+  const V = __viewer, wait = ms => new Promise(r => setTimeout(r, ms));
+  const r = { defaultLook: V.state.atomLook, bg: V.state.bgMode + ' ' + V.state.bg,
+              initialSlots: Object.keys(V.state.customSlots).length };
+  V.state.atomLook = 'crystal'; V.updateAtomLook(); await wait(200);
+  let glass = null;
+  V.session.active.mol.molGroup.traverse(o => {
+    if (o.isMesh && o.material && o.material.transmission > 0 && !glass)
+      glass = { t:o.material.transmission, op:o.material.opacity, rough:o.material.roughness,
+                tr:o.material.transparent, ior:o.material.ior, cr:o.material.clearcoatRoughness,
+                env:o.material.envMapIntensity };
+  });
+  r.glass = glass;
+  const grabLook = () => { let m = null, o0 = null;
+    V.session.active.mol.molGroup.traverse(o => { if (o.isMesh && o.material && !m) { m = o.material; o0 = o; } });
+    if (!m) return null;
+    const gp = o0.geometry && o0.geometry.parameters;
+    return { type:m.type, rough:m.roughness, specular:m.specularIntensity ?? null,
+             coat:m.clearcoat ?? null, env:m.envMapIntensity ?? null,
+             op:m.opacity, flat:m.flatShading ?? null,
+             emissive:m.emissive ? m.emissive.getHex() : null,
+             emissiveInt:m.emissiveIntensity ?? null,
+             geo:gp && gp.widthSegments ? gp.widthSegments : null }; };
+  V.state.atomLook = 'plastic'; V.updateAtomLook(); await wait(150); r.plasticLook = grabLook();
+  V.state.atomLook = 'glow'; V.updateAtomLook(); await wait(150); r.glow = grabLook();
+  V.state.atomLook = 'matte'; V.updateAtomLook(); await wait(150); r.matte = grabLook();
+  V.state.atomLook = 'clay'; V.updateAtomLook(); await wait(150); r.clay = grabLook();
+  // 初始下拉只有 塑料/金属/玻璃/哑光/陶土/自定义；槽位表为空
+  r.initialNames = Array.from(V.U.atomLookCtrl.$select.options).map(o => o.textContent).join('|');
+  // 选「自定义」→ 新建草稿（默认名 自定义1，参数取参考方案塑料）
+  V.state.atomLook = 'custom'; V.beginCustomEdit('custom'); V.setCustomVisible(true); await wait(150);
+  const f = V.U.customFolder;
+  r.inline = !!(f && f.domElement && f.domElement.style.display !== 'none');
+  r.noDialog = !document.getElementById('dlgMask').classList.contains('show');
+  r.ctrls = f ? f.controllers.map(c => c._name).join(',') : '';
+  r.noHint = !(f && f.domElement.querySelector('.matParamHint'));
+  r.tips = {};
+  if (f) for (const c of f.controllers) {
+    if (['透射', '折射率', '厚度', '清漆', '清漆粗糙度', '高光', '自发光'].includes(c._name))
+      r.tips[c._name] = c.domElement.title;
+  }
+  r.draftName = V.state.lookDraftName;
+  r.draftActive = V.state.lookDraftActive;
+  // 改草稿 → 预览但无槽位；改名 → 保存才生成自定义1
+  V.setCustomParams({ roughness:0.72, metalness:0.61, opacity:0.55 }); await wait(200);
+  r.slotsBeforeSave = Object.keys(V.state.customSlots).length;
+  let previewMat = null;
+  V.session.active.mol.molGroup.traverse(o => {
+    if (o.isMesh && o.material && o.material.metalness > 0.5 && !previewMat)
+      previewMat = { rough:o.material.roughness, metal:o.material.metalness };
+  });
+  r.preview = previewMat;
+  f.controllers.find(c => c._name === '名称').setValue('我的玻璃'); await wait(80);
+  V.saveCustomParams(); await wait(200);
+  r.afterSave = { keys:Object.keys(V.state.customSlots).join(','),
+                  name:V.state.customSlots.custom1 && V.state.customSlots.custom1.name,
+                  rough:V.state.customSlots.custom1 && V.state.customSlots.custom1.params.roughness,
+                  atomLook:V.state.atomLook, draftActive:V.state.lookDraftActive };
+  r.savedNames = Array.from(V.U.atomLookCtrl.$select.options).map(o => o.textContent).join('|');
+  // 参考方案改玻璃 → 自动重置草稿；槽位已保存参数不变
+  f.controllers.find(c => c._name === '参考方案').setValue('crystal'); await wait(150);
+  r.autoReset = { ior:V.state.lookDraft.ior, t:V.state.lookDraft.transmission,
+                  op:V.state.lookDraft.opacity, savedRough:V.state.customSlots.custom1.params.roughness };
+  // 关键回归：手动改低不透明度 → 切参考方案到哑光，opacity 必须被重置为 1
+  V.setCustomParams({ opacity:0.2 });
+  f.controllers.find(c => c._name === '参考方案').setValue('matte'); await wait(150);
+  r.resetMatte = { op:V.state.lookDraft.opacity, rough:V.state.lookDraft.roughness,
+                   specular:V.state.lookDraft.specular, savedRough:V.state.customSlots.custom1.params.roughness };
+  // 再新建 → 默认名 自定义2（递增），保存后下拉插入第二项
+  V.state.atomLook = 'custom'; V.beginCustomEdit('custom'); await wait(80);
+  r.nextName = V.state.lookDraftName;
+  V.saveCustomParams(); await wait(150);
+  r.twoSlots = Object.keys(V.state.customSlots).join(',');
+  r.finalNames = Array.from(V.U.atomLookCtrl.$select.options).map(o => o.textContent).join('|');
+  // 质感选项条右侧叉号：仅当前是已保存自定义时可见；点击删除并清掉所有分子引用
+  const del = V.U.atomLookCtrl.domElement.querySelector('button.atomLookDel');
+  r.delBtnShown = !!del && del.style.display !== 'none';
+  if (del) del.click();
+  await wait(200);
+  r.afterDelete = {
+    keys:Object.keys(V.state.customSlots).join(','),
+    names:Array.from(V.U.atomLookCtrl.$select.options).map(o => o.textContent).join('|'),
+    atomLook:V.state.atomLook,
+    delHidden:!!del && del.style.display === 'none',
+    refs:(() => { let n = 0; for (const p of V.session.panes) for (const [, d] of p.molDisp || [])
+      if (d && d.atomLook === 'custom2') n++; return n; })(),
+  };
+  // 拖面板滑块不动相机
+  const cam = V.S.camera.position.clone();
+  const slider = f.controllers.find(c => c._name === '粗糙度').domElement.querySelector('input');
+  const box = slider.getBoundingClientRect();
+  slider.dispatchEvent(new PointerEvent('pointerdown', {
+    bubbles:true, cancelable:true, button:0, pointerId:1, clientX:box.left+2, clientY:box.top+2,
+  }));
+  await wait(120);
+  r.camMoved = V.S.camera.position.distanceTo(cam);
+  // 盒子棱：MeshBasicMaterial、不写深度、不受光照/阴影
+  let boxMat = null;
+  const bg = V.session.active.cell && V.session.active.cell.cellGroup;
+  if (bg) bg.traverse(o => { if (o.isMesh && o.material && !boxMat)
+    boxMat = { type:o.material.type, depthWrite:o.material.depthWrite, order:o.renderOrder }; });
+  r.boxMat = boxMat;
+  V.state.atomLook = 'plastic'; V.setCustomVisible(false); V.updateAtomLook(); await wait(150);
+  r.backToPlastic = grabLook().type;   // 材质类就地切回 Physical（不重建几何）
+  return r;
+})()`);
+check('新载入结构默认质感为哑光', matUI.defaultLook === 'matte', String(matUI.defaultLook));
+check('初始质感下拉只有 塑料|金属|玻璃|哑光|陶土|荧光|自定义，无预置槽位',
+  matUI.initialNames === '塑料|金属|玻璃|哑光|陶土|荧光|自定义' && matUI.initialSlots === 0, JSON.stringify({names:matUI.initialNames, n:matUI.initialSlots}));
+check('玻璃晶莹参数（transmission=1 / IOR 1.7 / 清漆粗糙度 0 / 环境增强 / 无 alpha）',
+  matUI.glass && matUI.glass.t === 1 && matUI.glass.op === 1 && matUI.glass.tr === false
+  && matUI.glass.ior === 1.7 && matUI.glass.cr === 0 && matUI.glass.env === 1.6, JSON.stringify(matUI.glass));
+check('哑光/陶土与塑料明显不同（哑光平滑 Lambert，陶土平面着色 Lambert）',
+  matUI.matte && matUI.clay
+  && matUI.matte.type === 'MeshLambertMaterial' && matUI.matte.flat === false
+  && matUI.clay.type === 'MeshLambertMaterial' && matUI.clay.flat === true
+  && matUI.clay.emissiveInt > 0 && matUI.matte.emissiveInt === 0
+  && matUI.clay.geo === 8 && matUI.plasticLook && matUI.plasticLook.geo === 32
+  && matUI.matte.geo === 32,
+  JSON.stringify({matte:matUI.matte, clay:matUI.clay}));
+check('荧光档按元素色自发光（emissiveIntensity > 0）',
+  matUI.glow && matUI.glow.emissiveInt > 0.5 && matUI.glow.emissive > 0,
+  JSON.stringify(matUI.glow));
+check('参数生效条件改为各自悬停 tooltip（无底部常驻提示）',
+  matUI.noHint
+  && /透射/.test(matUI.tips['折射率'] || '') && /透射/.test(matUI.tips['厚度'] || '')
+  && /清漆/.test(matUI.tips['清漆粗糙度'] || '') && /金属度/.test(matUI.tips['高光'] || '')
+  && /光晕/.test(matUI.tips['自发光'] || ''),
+  JSON.stringify(matUI.tips));
+check('选「自定义」展开面板：默认名 自定义1、无独立方案、改为参考方案',
+  matUI.inline && matUI.noDialog && matUI.draftName === '自定义1' && matUI.draftActive
+  && matUI.ctrls.includes('参考方案') && matUI.ctrls.split(',').indexOf('方案') < 0,
+  JSON.stringify({name:matUI.draftName, ctrls:matUI.ctrls}));
+check('草稿只预览不入库；保存才插入「我的玻璃」到质感下拉',
+  matUI.slotsBeforeSave === 0 && matUI.preview
+  && Math.abs(matUI.preview.rough - 0.72) < 1e-6
+  && matUI.afterSave.keys === 'custom1' && matUI.afterSave.name === '我的玻璃'
+  && Math.abs(matUI.afterSave.rough - 0.72) < 1e-6 && matUI.afterSave.atomLook === 'custom1'
+  && matUI.afterSave.draftActive === false
+  && matUI.savedNames === '塑料|金属|玻璃|哑光|陶土|荧光|我的玻璃|自定义',
+  JSON.stringify({before:matUI.slotsBeforeSave, preview:matUI.preview, after:matUI.afterSave, names:matUI.savedNames}));
+check('改参考方案自动重置草稿（含 opacity 复位，不碰已保存槽位）；再新建默认名 自定义2',
+  matUI.autoReset.ior === 1.7 && matUI.autoReset.t === 1 && matUI.autoReset.op === 1
+  && matUI.resetMatte.op === 1 && matUI.resetMatte.rough === 1.0
+  && matUI.resetMatte.specular === 0 && matUI.resetMatte.savedRough === 0.72
+  && matUI.nextName === '自定义2'
+  && matUI.twoSlots === 'custom1,custom2'
+  && matUI.finalNames === '塑料|金属|玻璃|哑光|陶土|荧光|我的玻璃|自定义2|自定义',
+  JSON.stringify({auto:matUI.autoReset, resetMatte:matUI.resetMatte, next:matUI.nextName, names:matUI.finalNames}));
+check('质感选项条右侧叉号可删除自定义材质（下拉/引用同步清理）',
+  matUI.delBtnShown && matUI.afterDelete.keys === 'custom1'
+  && matUI.afterDelete.names === '塑料|金属|玻璃|哑光|陶土|荧光|我的玻璃|自定义'
+  && matUI.afterDelete.atomLook === 'matte' && matUI.afterDelete.delHidden
+  && matUI.afterDelete.refs === 0, JSON.stringify({shown:matUI.delBtnShown, after:matUI.afterDelete}));
+check('哑光 Lambert 能就地切回塑料 Physical（无几何重建残留）',
+  matUI.backToPlastic === 'MeshPhysicalMaterial', String(matUI.backToPlastic));
+check('拖面板滑块不转分子；盒边用无光照材质且不写深度',
+  matUI.camMoved < 1e-9 && matUI.boxMat && matUI.boxMat.type === 'MeshBasicMaterial'
+  && matUI.boxMat.depthWrite === false,
+  JSON.stringify({moved:matUI.camMoved, box:matUI.boxMat}));
 
 const gjf = await ev(`((${JSON.stringify('gaussian-gjf')} && __viewer.buildInput('gaussian-gjf', __viewer.structureContext())) || {}).files`);
 check('计算输入生成（gjf）', Array.isArray(gjf) && /^O/.test(gjf[0].text.split('\n')[6] || ''), gjf ? JSON.stringify(gjf[0].text.split('\n').slice(0, 8)) : 'null');

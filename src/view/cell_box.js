@@ -76,8 +76,11 @@ function buildBoxFor(cube, disp, pane) {
   for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++)
     edges.push([corner(i, j, 0), corner(i, j, 1), (i === 0 && j === 0) ? 2 : -1]);
 
-  const mk = hex => new THREE.MeshStandardMaterial({
-    color: col(hexToRgb(hex)), roughness: 0.45, metalness: 0.10,
+  // 盒子棱只是示意线框：用 MeshBasicMaterial（不受光照、不反射环境、不参与阴影），
+  // 并且不写深度、不参与玻璃的透射/遮挡 —— 否则盒子边会在晶莹原子里被折射/投影，画面很乱。
+  const mk = hex => new THREE.MeshBasicMaterial({
+    color: col(hexToRgb(hex)), toneMapped: false,
+    depthWrite: false, transparent: true, opacity: 1,
   });
   const st = cellState(pane);
   const baseMat = mk(disp.cellColor);
@@ -94,6 +97,7 @@ function buildBoxFor(cube, disp, pane) {
     m.position.copy(a).addScaledVector(d, 0.5);
     m.scale.set(disp.cellRadius, len, disp.cellRadius);
     m.quaternion.copy(new THREE.Quaternion().setFromUnitVectors(UP_CYL, dir));
+    m.renderOrder = -1;        // 先画线框，不让它盖住/被折射进原子
     g.add(m);
   }
   pane.group.add(g);

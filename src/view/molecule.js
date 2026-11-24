@@ -56,25 +56,133 @@ export const LOD_ATOMS = 1500;
  * simple=true（大体系 LOD）时用 MeshLambertMaterial：省掉 MeshPhysicalMaterial 的
  * clearcoat / 环境反射着色器，密集体系里肉眼差别很小，但每帧开销差好几倍。
  */
+/**
+ * 解析当前原子质感：自定义槽位用「草稿（预览中）」或「已保存的槽位参数」，
+ * 而不是 ATOM_LOOKS.custom —— 后者只是给外部兼容读的镜像。
+ */
+function lookFor(disp) {
+  const key = disp && disp.atomLook;
+  if (key === 'custom') return state.lookDraftActive ? state.lookDraft : ATOM_LOOKS.plastic;
+  if (key && Object.prototype.hasOwnProperty.call(state.customSlots, key)) {
+    if (state.lookDraftActive && (!state.activeSlot || state.activeSlot === key)) return state.lookDraft;
+    const slot = state.customSlots[key];
+    return (slot && slot.params) || ATOM_LOOKS.custom;
+  }
+  return ATOM_LOOKS[key] || ATOM_LOOKS.plastic;
+}
+
+/**
+ * 把一套材质参数写到 MeshPhysicalMaterial 上（build 与就地切换共用同一套逻辑）。
+ * 关键：transmission 与 alpha 半透明是两条独立通路 —— 玻璃只用前者（transmission=1、
+ * opacity=1），叠加 alpha 会让球失去实心高光和清晰折射边，看起来「虚」。
+ * opacity<1 只用于用户自定义材质里显式想要的半透明效果。
+ */
+function applyLookToMat(m, L) {
+  if (m.emissive && m.color) {
+    m.emissive.copy(m.color);
+    m.emissiveIntensity = L.emissive || 0;
+  }
+  if (m.isMeshLambertMaterial) {
+    if ('flatShading' in m) m.flatShading = !!L.flatShading;
+    m.needsUpdate = true;
+    return;
+  }
+  m.roughness = L.roughness;
+  m.metalness = L.metalness;
+  m.clearcoat = L.clearcoat;
+  m.clearcoatRoughness = L.clearcoatRoughness ?? 0.08;
+  if ('specularIntensity' in m) m.specularIntensity = L.specular;
+  // sheen（陶土的柔和绒边）：切回其它档必须清零，否则残留会让塑料/玻璃发灰
+  if ('sheen' in m) {
+    m.sheen = L.sheen || 0;
+    m.sheenRoughness = L.sheenRoughness ?? 0.5;
+    if (m.sheen > 0 && m.sheenColor && m.color) m.sheenColor.copy(m.color);
+  }
+  // 玻璃档需要更强的环境反射才有「晶莹」高光；envBoost 记录基准倍率
+  m.userData.envBase = L.envBoost || 1;
+  m.envMapIntensity = state.envI * m.userData.envBase;
+  m.transmission = L.transmission || 0;
+  if (m.transmission > 0) {
+    m.ior = L.ior ?? 1.45;
+    m.thickness = L.thickness ?? 0.8;
+  }
+  const op = (L.opacity != null && L.opacity < 1) ? L.opacity : 1;
+  m.opacity = op;
+  m.transparent = op < 1;
+  m.needsUpdate = true;
+}
+
 function makeAtomMat(Z, bag, simple, disp) {
   const color = col(colorOf(Z, disp.atomColor));
+  const L = lookFor(disp);
   let m;
-  if (simple) {
+  if (simple || L.lambert) {
     m = new THREE.MeshLambertMaterial({ color });
-    m.userData.simple = true;
+    if (simple) m.userData.simple = true;
   } else {
-    const L = ATOM_LOOKS[disp.atomLook] || ATOM_LOOKS.steel;
     m = new THREE.MeshPhysicalMaterial({
       color,
       roughness: L.roughness, metalness: L.metalness,
-      clearcoat: L.clearcoat, clearcoatRoughness: 0.1, envMapIntensity: 1.0 * state.envI,
+      clearcoat: L.clearcoat, clearcoatRoughness: L.clearcoatRoughness ?? 0.08,
+      envMapIntensity: state.envI * (L.envBoost || 1),
     });
-    if ('specularIntensity' in m) m.specularIntensity = L.specular;
-    m.userData.envBase = 1.0;
+    applyLookToMat(m, L);
   }
   m.userData.Z = Z;
   bag.push(m);
   return m;
+}
+
+/**
+ * 哑光档要换到 MeshLambertMaterial（纯漫反射），其它档是 MeshPhysicalMaterial。
+ * 不重建几何：按旧材质逐个换网格上的 material 引用，并同步 view.mats。
+ * LOD（userData.simple）本来就是 Lambert，保持不动。
+ */
+function ensureMaterialClass(view, wantLambert) {
+  const mats = view.mats || [];
+  if (!mats.length || mats.some(m => m.userData.simple)) return;
+  const isLambert = !!mats[0].isMeshLambertMaterial;
+  if (isLambert === wantLambert) return;
+  const swap = new Map();
+  for (const old of mats) {
+    let next;
+    if (wantLambert) {
+      next = new THREE.MeshLambertMaterial({ color: old.color.clone() });
+    } else {
+      next = new THREE.MeshPhysicalMaterial({ color: old.color.clone() });
+    }
+    next.userData.Z = old.userData.Z;
+    swap.set(old, next);
+  }
+  for (const g of [view.group, view.lineGroup]) {
+    if (!g) continue;
+    g.traverse(o => {
+      if (!o.isMesh) return;
+      const next = swap.get(o.material);
+      if (next) o.material = next;
+    });
+  }
+  for (let i = 0; i < mats.length; i++) view.mats[i] = swap.get(mats[i]);
+  for (const old of swap.keys()) old.dispose();
+}
+
+/**
+ * 陶土档用低模几何（球 8×6 / 圆柱 8 段）配合 flatShading 做陶坯切面；
+ * 只换 InstancedMesh 的 geometry 引用，共享几何不 dispose。LOD 体系本来就是低模，跳过。
+ */
+function ensureGeometryLevel(view, wantLow) {
+  const mats = view.mats || [];
+  if (!mats.length || mats.some(m => m.userData.simple)) return;
+  const map = wantLow
+    ? [[SPHERE_GEO, SPHERE_LOW_GEO], [CYL_GEO, CYL_LOW_GEO]]
+    : [[SPHERE_LOW_GEO, SPHERE_GEO], [CYL_LOW_GEO, CYL_GEO]];
+  for (const g of [view.group, view.lineGroup]) {
+    if (!g) continue;
+    g.traverse(o => {
+      if (!o.isMesh || !o.geometry) return;
+      for (const [from, to] of map) if (o.geometry === from) { o.geometry = to; break; }
+    });
+  }
 }
 
 /** 切换原子质感（不重建几何，只改现有材质参数）——每个分子按**自己的** atomLook 改 */
@@ -82,12 +190,12 @@ export function updateAtomLook() {
   for (const p of session.panes) {
     const st = molState(p);
     for (const [cube, view] of st.views) {
-      const L = ATOM_LOOKS[molDispFor(p, cube).atomLook] || ATOM_LOOKS.steel;
+      const L = lookFor(molDispFor(p, cube));
+      ensureMaterialClass(view, !!L.lambert);
+      ensureGeometryLevel(view, !!L.lowGeo);
       for (const m of (view.mats || [])) {
         if (m.userData.simple) continue;        // LOD 的 Lambert 材质没有这些参数
-        m.roughness = L.roughness; m.metalness = L.metalness; m.clearcoat = L.clearcoat;
-        if ('specularIntensity' in m) m.specularIntensity = L.specular;
-        m.needsUpdate = true;
+        applyLookToMat(m, L);
       }
     }
   }
@@ -428,7 +536,8 @@ function renderOneMolecule(c, disp, pane, st, opts) {
   const lines = (mode === 'line') ? addLines(atoms, bonds, drawOpts, disp) : null;
 
   if (opts.render !== false) {
-    flushInstances(g, col, elMat, lod);
+    const lowGeo = lod || !!lookFor(disp).lowGeo;
+    flushInstances(g, col, elMat, lowGeo);
     const vis = disp.showMol !== false;      // 缺省视为显示，避免旧 disp 没这个字段时整组被藏掉
     if (lines) { lines.visible = vis; pane.group.add(lines); }
     g.visible = vis;

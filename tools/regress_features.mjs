@@ -182,6 +182,12 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_traj.xyz`)) {
   check('换帧**不**重新取景（相机不动）', JSON.stringify(g.camBefore) === JSON.stringify(g.camAfter));
   check('滑块标题同步「帧 2 / 2」', g.name === '帧 2 / 2', g.name);
 
+  // 导出必须取**当前显示的帧**（多帧文件不能导第 0 帧）——structureContext 已按 frameIndex 取帧
+  const fx = await ev(`(() => { __viewer.frames.goto(2); return (__viewer.writeStructure('xyz') || {}).text || ''; })()`);
+  const lastLine = fx.trim().split('\n').pop().trim().split(/\s+/);
+  check('多帧文件导出的 XYZ 是当前帧（第 2 帧 z=1.0）',
+    Math.abs(Number(lastLine[lastLine.length - 1]) - 1.0) < 1e-6, JSON.stringify(lastLine));
+
   const w = await ev(`(() => { __viewer.frames.goto(99); return __viewer.state.frameIndex; })()`);
   check('越界 → 夹到末帧 2', w === 2, String(w));
   const w2 = await ev(`(() => { __viewer.frames.goto(-3); return __viewer.state.frameIndex; })()`);
@@ -274,8 +280,14 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_traj.xyz`)) {
     dt.items.add(new File(['1\\nsecond molecule\\nNe 20 0 0\\n'], 'second.xyz'));
     const el = document.getElementById('insert');
     el.files = dt.files; el.dispatchEvent(new Event('change', { bubbles: true }));
-    await wait(300);
-    const inserted = { cubes: __viewer.store.cubes.length, views: pane.mol.views.size };
+    // 插入是异步的（adoptCubes → rebuildAll → buildMolecule）：轮询等两个视图都建好，
+    // 不要写死 300ms —— 连续跑多个脚本时负载高会不够，曾偶发 views=1。
+    let inserted = { cubes: 0, views: 0 };
+    for (let k = 0; k < 24; k++) {
+      await wait(150);
+      inserted = { cubes: __viewer.store.cubes.length, views: pane.mol.views.size };
+      if (inserted.cubes >= 2 && inserted.views >= 2) break;
+    }
     __viewer.selectMolecule(0);                  // 插入后默认活跃的是新分子，先切回原分子
     __viewer.state.molMode = 'cpk'; __viewer.state.frameIndex = 2;
     const first = { mode: __viewer.state.molMode, fi: __viewer.state.frameIndex };
@@ -422,14 +434,19 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_syn.cube`)) {
   // 该 cube 的 nat=8>0 → 按约定坐标是 Bohr：40×0.15 = 6.0 Bohr = 3.1751 Å
   check('cube 自带晶胞 → 读到 a=3.175 Å（6.0 Bohr）', c0.hasCell === true && Math.abs(c0.a - 3.1751) < 1e-3, JSON.stringify(c0));
 
-  const link = await ev(`(() => {
+  await ev(`(() => {
     __viewer.state.cellMode = 'params';
     const a = __viewer.U.cellParamCtrls[0];
     a.setValue(8.0); a._callOnFinishChange();
+    return 1;
+  })()`);
+  // setCubeCell 会触发重建，等一帧再读；连续跑多脚本时偶发读不到 c.cell
+  await new Promise(res => setTimeout(res, 250));
+  const link = await ev(`(() => {
     const c = __viewer.store.cubes[__viewer.state.molCube];
     const C = __viewer.cell.vectors(c);
     return { a: +__viewer.cell.params(C).a.toFixed(4), len0: +Math.hypot(...C[0]).toFixed(4),
-             cellA: +c.cell.a.toFixed(4), backup: !!c.cellBackup, manual: !!c.cellManual };
+             cellA: +(c.cell ? c.cell.a : NaN).toFixed(4), backup: !!c.cellBackup, manual: !!c.cellManual };
   })()`);
   check('改 a=8.0 → 参数与基矢同步（|C₀| = 8）', Math.abs(link.a - 8) < 1e-3 && Math.abs(link.len0 - 8) < 1e-3, JSON.stringify(link));
   check('改动前备份原值 + 标记手动', link.backup === true && link.manual === true);

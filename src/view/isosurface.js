@@ -17,7 +17,7 @@
 //   mesh / vals / info / _wrap / periodicClones     运行时对象（不要在别处缓存这些引用）
 
 import * as THREE from 'three';
-import { state, RAMPS, ISO_PRESETS, PERIODIC_CAP_ISO } from '../app/state.js';
+import { state, RAMPS, ISO_PRESETS, isoPresetValues, PERIODIC_CAP_ISO } from '../app/state.js';
 import { store, nextIsoId, firstGridCube } from '../app/store.js';
 import { status, showBusy, hideBusy, busyYield } from '../app/status.js';
 import { hooks } from '../app/hooks.js';
@@ -41,8 +41,8 @@ export function newIso(o = {}) {
     rampName: o.rampName || 'bwr',
     ramp: (RAMPS[o.rampName || 'bwr'] || RAMPS.bwr).c,
     lo: 0, hi: 1, autoRange: true,
-    matPreset: o.matPreset || 'light',
-    opacity: 0.35, roughness: 0.06, reflect: 0.5, metalness: 0.0,
+    matPreset: ISO_PRESETS[o.matPreset] ? o.matPreset : 'light',
+    ...isoPresetValues(o.matPreset || 'light'),
     mesh: null, vals: null, info: null,
     // ---- 界面相关（由 ui/gui.js 填充；这里置空是为了字段齐全、便于序列化）----
     folder: null, loCtrl: null, hiCtrl: null, isoCtrl: null,
@@ -50,8 +50,6 @@ export function newIso(o = {}) {
     periodicClones: [],   // 周期镜像克隆（共享主网格几何/材质，仅平移）
     _wrap: false,         // 几何是否已按周期补边（用于判断要不要重跑 MC）
   };
-  const P = ISO_PRESETS[e.matPreset];
-  e.opacity = P.opacity; e.roughness = P.roughness; e.reflect = P.reflect; e.metalness = P.metalness;
   return e;
 }
 
@@ -70,11 +68,11 @@ function dropMesh(mesh) {
   S.root.remove(mesh);
 }
 
-/** 按 e 的材质预设/参数造材质 */
+/** 按 e 的材质字段造材质（预设只负责填字段，之后可逐项微调） */
 export function makeIsoMat(e) {
-  const P = ISO_PRESETS[e.matPreset];
+  const color = isTint(e) ? new THREE.Color(0xffffff) : col(hexToRgb(e.color));
   const m = new THREE.MeshPhysicalMaterial({
-    color: isTint(e) ? new THREE.Color(0xffffff) : col(hexToRgb(e.color)),
+    color,
     vertexColors: isTint(e),
     transparent: true,
     opacity: e.opacity,
@@ -82,15 +80,30 @@ export function makeIsoMat(e) {
     metalness: e.metalness,
     side: THREE.DoubleSide,     // 双面 + three 会自动翻转背面法线，避免相位面明暗异常
     depthWrite: false,
-    ior: P.ior,
-    clearcoat: P.clearcoat,
-    clearcoatRoughness: 0.10,
+    ior: e.ior ?? 1.45,
+    clearcoat: e.clearcoat ?? 0,
+    clearcoatRoughness: e.clearcoatRoughness ?? 0.1,
     envMapIntensity: e.reflect * 1.5 * state.envI,
   });
   if ('specularIntensity' in m) m.specularIntensity = e.reflect;
-  if (P.transmission > 0) { m.transmission = P.transmission; m.thickness = 0.4; }
+  m.transmission = e.transmission || 0;
+  if (m.transmission > 0) m.thickness = e.thickness;
+  // 自发光只对固定色等值面有意义：数据着色时 emissive 会盖掉色标，故强制关掉
+  const emis = (!isTint(e) && e.emissive > 0) ? e.emissive : 0;
+  m.emissiveIntensity = emis;
+  if (emis > 0) m.emissive.copy(color); else m.emissive.setRGB(0, 0, 0);
   m.userData.envBase = e.reflect * 1.5;
   return m;
+}
+
+/** 切材质预设：整体覆盖材质字段并刷新材质（给 GUI 与回归脚本共用） */
+export function applyIsoPreset(e, name) {
+  if (!e) return false;
+  const key = ISO_PRESETS[name] ? name : 'light';
+  e.matPreset = key;
+  Object.assign(e, isoPresetValues(key));
+  if (e.mesh) refreshIsoMat(e);
+  return true;
 }
 
 /** 换材质（改颜色/透明度/预设后调用）。⚠ 周期镜像是独立 Mesh、只共享 geometry，

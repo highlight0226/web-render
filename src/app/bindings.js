@@ -155,6 +155,10 @@ export function bindGizmoNav() {
 
   const onDown = e => {
     if (e.button !== 0 || gdrag || adrag) return;
+    // ⚠ 轨迹球监听在 window 捕获阶段，UI 控件上的按下也会先到这里。
+    //   不排除的话，拖右侧面板（或弹窗）里的滑块会同时把分子转起来。
+    if (e.target && e.target.closest && e.target.closest(
+      '.lil-gui, #dlgMask, #menu, #bar, .ddMenu, input, select, textarea, button')) return;
     const hit = hitTest(e.clientX, e.clientY, canvas);
     if (!hit.inWidget) {
       // 空白处左键拖动 → 轨迹球（PyMOL 的 virtual trackball）。
