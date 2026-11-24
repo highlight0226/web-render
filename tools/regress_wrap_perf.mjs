@@ -1,7 +1,7 @@
 // regress_wrap_perf.mjs -- v1.14.0 周期性折叠 + 大体系性能（真实 System_27.xtd）
 //
-// 夹具：atest/_tmp/System_27.xtd（MS 24.1 导出的轨迹索引，6.3 MB / 12693 原子 / 11078 显式键）、
-//       atest/_tmp/System_27.bmp（MS 直出的参考图）。本脚本会生成三张折叠模式截图到 atest/ 供肉眼对照。
+// 夹具：atest/System_27.xtd（MS 24.1 导出的轨迹索引，6.3 MB / 12693 原子 / 11078 显式键）、
+//       atest/System_27.bmp（MS 直出的参考图）。本脚本会生成三张折叠模式截图到 atest/ 供肉眼对照。
 //
 // 用法：
 //   1) 起服务器：python -m http.server 8000 --bind 127.0.0.1（根目录 web-render/）
@@ -21,12 +21,12 @@ const argv = process.argv.slice(2);
 const argOf = (k, d) => { const i = argv.indexOf(k); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
 const SHOTS = argv.includes('--shots');
 const here = path.dirname(fileURLToPath(import.meta.url));
-const atest = path.join(here, '..', 'atest', '_tmp');
+const atest = path.join(here, '..', 'atest');
 const XTD = path.join(atest, 'System_27.xtd');
 if (!fs.existsSync(XTD)) {
   // 大夹具（12693 原子）不入库，缺失属**跳过**而非失败 → 退出码 0，
   // 与「有失败项」的 exit 2 区分开（run_browser_regress 据此标 SKIP）。
-  console.log('SKIP  缺少夹具 atest/_tmp/System_27.xtd（不入库，需自行准备）');
+  console.log('SKIP  缺少夹具 atest/System_27.xtd（不入库，需自行准备）');
   process.exit(0);
 }
 
