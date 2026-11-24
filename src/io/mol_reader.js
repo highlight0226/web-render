@@ -1010,8 +1010,15 @@ export function readCIF(text, name) {
       // 无真晶胞：fract 标签下的数值其实就是笛卡尔坐标（Multiwfn/VESTA 导出的常见写法），按原值用
       atoms = rawAtoms.map(x => ({ Z: x.Z, xyz: x.f || x.xyz }));
     }
-    // 显式键只在「没做对称展开」时可信（展开后下标与标签不再对应 → cifBonds 自行判断）
-    const bonds = cifBonds(loops, siteLoop, atoms.length);
+    // 显式键只在「没做对称展开」时可信：展开后原子按元素重排，cifBonds 里
+    // 用 _atom_site_label 映射到的仍是**原始不对称单元的下标**，不能再拿去索引展开后的原子
+    // （否则会全落到前几个同元素原子上，例如 TbNbO4 的 5 根 Nb–Nb 假键）。
+    const expanded = atoms.length !== rawAtoms.length;
+    const bonds = expanded ? null : cifBonds(loops, siteLoop, atoms.length);
+    if (expanded && bonds === null) {
+      // 展开后回退到距离判据；CIF 的 _geom_bond 可能只覆盖不对称单元/含对称操作，暂不尝试重映射
+      // （要正确映射需把每条的 site_symmetry 应用到坐标，属于后续扩展）。
+    }
     cands.push({ atoms, cellOK, cellVec, cellParams: { a, b: bb, c, alpha: al, beta: be, gamma: ga }, rawCount: rawAtoms.length, bonds });
   }
   if (!cands.length) throw new Error('CIF 解析失败：未找到含有效原子坐标的 _atom_site_ 块');

@@ -395,12 +395,23 @@ export const BOND = {
  * @param {{min?:number, scale?:number, ionic?:boolean}} [opts] 覆盖默认值；ionic=false 表示连离子性接触也算
  * @returns {boolean}
  */
+const METAL_CATS = new Set(['alkali', 'alkaline', 'transition', 'post', 'lanthanide', 'actinide']);
+const isFBlock = z => (z >= 57 && z <= 71) || (z >= 89 && z <= 103);
+
 export function shouldBond(Zi, Zj, d, opts) {
   const o = opts || BOND;
   const min = (o.min !== undefined) ? o.min : BOND.min;
   const scale = (o.scale !== undefined) ? o.scale : BOND.scale;
   const excl = (o.ionic !== undefined) ? o.ionic : BOND.ionicExcluded;
   if (excl && (IONIC.has(Zi) || IONIC.has(Zj))) return false;
+  // 镧系/锕系在氧化物、卤化物等离子晶体里是阳离子，Tb···Tb / Tb···Nb 这种距离只是
+  // 晶格接触，不是化学键；但 Tb–O、Tb–C 等仍正常按距离判。仅当两端都是金属时排除。
+  if ((isFBlock(Zi) || isFBlock(Zj))
+      && METAL_CATS.has(categoryOfZ(Zi)) && METAL_CATS.has(categoryOfZ(Zj))) return false;
+  // 含阴离子的结构里，金属–金属只有明显短于共价半径和才算真正的金属键；
+  // 避免把离子晶体中的阳离子–阳离子晶格接触画成棍（如 TbNbO4 的 Nb–Nb 3.49 Å）。
+  if (o.anion && METAL_CATS.has(categoryOfZ(Zi)) && METAL_CATS.has(categoryOfZ(Zj))
+      && d >= 0.98 * (rcovOfZ(Zi) + rcovOfZ(Zj))) return false;
   return d > min && d < scale * (rcovOfZ(Zi) + rcovOfZ(Zj));
 }
 

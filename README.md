@@ -7,7 +7,7 @@
 
 ![技术栈](https://img.shields.io/badge/three.js-0.169-blue) ![WebGL2](https://img.shields.io/badge/WebGL2-required-green) ![no build](https://img.shields.io/badge/build-none-lightgrey) ![离线](https://img.shields.io/badge/offline-ready-brightgreen)
 
-> **当前版本 `v1.22.13`（2026-11-24）** —— 倒空间改为独立浮动子窗口（活动窗左上角约 1/3、独立坐标轴可旋转），
+> **当前版本 `v1.22.15`（2026-11-24）** —— 倒空间改为独立浮动子窗口（活动窗左上角约 1/3、独立坐标轴可旋转），
 > 三维/二维统一默认不显示；二维仍提示并保留「按【2D / 3D】生成 BZ/k-path」两档开关。
 > 前版：修复 hR 菱方结构高对称点越出第一布里渊区（漏传 moyo 标准常规胞、
 > 未识别 spglib 的 `oS` 居中格）、二维材料测试集（73/80 layer group）、层群判定前端可行性调研。
@@ -65,6 +65,7 @@ serve.bat 8010       # 换端口
 笛卡尔坐标也乘 s、MDL V3000、CHARMM CRD 的多行 `*` 标题与 `EXT`、CIF 的「loop 体换行无意义」、
 cube 的负格点数表示 Å、PDB 的 altLoc 过滤…… 逐条写在 `src/io/` 对应函数的头部注释里。
 - **CIF 会应用空间群对称操作**把不对称单元展开成完整晶胞（特殊位置自动去重）；
+  展开后 `_geom_bond` 的下标不再对应，自动回退到距离判据（避免把键映射到错误的同元素原子）；
   状态栏会写明「按 N 个对称操作从 M 个原子展开」，看到原子数变多不是读错了。
 - 文件本身不规范时（例如 Multiwfn 导出的转置写法 POSCAR），会**兜底修正并在状态栏给出警告**，
   绝不静默改写你的几何。

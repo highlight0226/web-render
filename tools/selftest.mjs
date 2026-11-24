@@ -2038,6 +2038,34 @@ sec('结构导出：每种格式写出去都能被自己的读取器读回（rou
     listWriters(ctx).find(w => w.id === 'cif').write(ctx)), '');
 }
 
+// ---- CIF 显式键映射 / f 区金属–金属 ----
+{
+  // 带 2 个对称操作的最小 CIF：Tb1 在原点，O1 在 x=0.2，_geom_bond 只覆盖不对称单元。
+  // 旧实现展开后仍用原始下标，会把 Tb–O 映射成展开列表前几个原子（本例是 Tb–Tb 假键）。
+  const cif = [
+    'data_t', '_cell_length_a 6', '_cell_length_b 6', '_cell_length_c 6',
+    '_cell_angle_alpha 90', '_cell_angle_beta 90', '_cell_angle_gamma 90',
+    "_symmetry_space_group_name_H-M 'P -1'", 'loop_', '_symmetry_equiv_pos_as_xyz',
+    "'x,y,z'", "'-x,-y,-z'", 'loop_', '_atom_site_label', '_atom_site_type_symbol',
+    '_atom_site_fract_x', '_atom_site_fract_y', '_atom_site_fract_z',
+    'Tb1 Tb 0 0 0', 'O1 O 0.2 0 0', 'loop_',
+    '_geom_bond_atom_site_label_1', '_geom_bond_atom_site_label_2', '_geom_bond_distance',
+    'Tb1 O1 1.2',
+  ].join('\n');
+  const rc = readCIF(cif, 't');
+  ok('CIF 对称展开后不再使用未映射的 _geom_bond（回退距离判据）',
+    rc.bondOrderSource === 'none' && !rc.bonds,
+    `source=${rc.bondOrderSource} bonds=${rc.bonds && rc.bonds.length} atoms=${rc.atoms.length}`);
+}
+ok('f 区元素与金属的远距离接触不判成键（Tb–Tb / Tb–Nb），Tb–O 正常',
+  shouldBond(65, 65, 3.84) === false && shouldBond(65, 41, 3.596) === false
+  && shouldBond(65, 8, 2.383) === true,
+  `TbTb=${shouldBond(65,65,3.84)} TbNb=${shouldBond(65,41,3.596)} TbO=${shouldBond(65,8,2.383)}`);
+ok('含阴离子时，过长的金属–金属接触不判键（Nb–Nb 3.49 Å）',
+  shouldBond(41, 41, 3.49, { anion:true }) === false
+  && shouldBond(41, 41, 3.20, { anion:true }) === true,
+  `long=${shouldBond(41,41,3.49,{anion:true})} short=${shouldBond(41,41,3.20,{anion:true})}`);
+
 // ---------------------------------------------------------------- 原子材质预设
 sec('原子材质预设（v1.22.8：5 预设 + 自定义，玻璃走真透射）');
 ok('原子预设含塑料/金属/玻璃/哑光/陶土 + 自定义',

@@ -32,7 +32,12 @@ import { shouldBond, rcovOfZ } from '../io/periodic_table.js';
 export function detectBonds(atoms, opts) {
   const scale = (opts && opts.scale !== undefined) ? opts.scale : state.bondScale;
   const min = (opts && opts.min !== undefined) ? opts.min : state.bondMin;
-  const o = { scale, min, ionic: (opts && opts.ionic !== undefined) ? opts.ionic : undefined };
+  // 含氧/卤素/硫等阴离子时，金属–金属的远距离接触通常是晶格接触（TbNbO4 的 Nb–Nb 3.49 Å），
+  // 只有明显短于共价半径和（<0.98×）才当作真正的金属–金属键保留。
+  const ANION_Z = new Set([7, 8, 9, 15, 16, 17, 34, 35, 53]);
+  const anion = (opts && opts.anion !== undefined) ? opts.anion : atoms.some(a => ANION_Z.has(a.Z));
+  const o = { scale, min, anion,
+    ionic: (opts && opts.ionic !== undefined) ? opts.ionic : undefined };
 
   const bonds = [];
   const n = atoms.length;

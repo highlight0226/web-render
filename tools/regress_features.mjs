@@ -902,6 +902,25 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_traj.xyz`)) {
       && play.label1 === '▶ 播放' && play.t1 === true && play.labelBack === '⏸ 停止', JSON.stringify(play));
 }
 
+// ---- TbNbO4：CIF 对称展开后不能把 _geom_bond 映射错位；f 区金属–金属不画 ----
+if (await boot(`${BASE}/index.html?load=/atest/kpath_cif/mC3_COD7230067.cif`)) {
+  const tb = await ev(`(() => {
+    const V = __viewer, c = V.store.cubes[V.state.molCube];
+    const st = V.session.active.mol;
+    const bs = st.bonds || [];
+    const by = {};
+    for (const b of bs) {
+      const k = c.atoms[b.i].Z + '-' + c.atoms[b.j].Z;
+      by[k] = (by[k] || 0) + 1;
+    }
+    return { n: c.atoms.length, source: c.bondOrderSource || 'none', nBonds: bs.length, by };
+  })()`);
+  check('TbNbO4：不再出现 Nb–Nb / Tb–Tb / Nb–Tb 假键',
+    tb.source === 'none' && !tb.by['41-41'] && !tb.by['65-65'] && !tb.by['41-65']
+    && (tb.by['8-65'] || 0) > 0 && (tb.by['41-8'] || 0) > 0,
+    JSON.stringify(tb));
+}
+
 console.log('\n' + '─'.repeat(60));
 const bad = results.filter(r => !r[1]);
 console.log(`${results.length - bad.length}/${results.length} passed`);
