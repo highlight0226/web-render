@@ -22,6 +22,7 @@
 
 import { state } from '../app/state.js';
 import { shouldBond, rcovOfZ } from '../io/periodic_table.js';
+import { axisMatrix, inv3 } from './linalg.js';
 
 /**
  * @param {{Z:number, xyz:number[]}[]} atoms 原子列表（坐标单位 Å）
@@ -340,9 +341,9 @@ export function bondSegments(a, b, off, dash, opts) {
   // 相邻两根不在顶点交叉，整圈围成一个内接多边形。
   const trim = Math.max(0, Math.min(0.45, (opts && opts.trim) || 0));
   if (trim > 0) {
-    const t = trim;
-    a = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-    b = [b[0] + (a[0] - b[0]) * t, b[1] + (a[1] - b[1]) * t, b[2] + (a[2] - b[2]) * t];
+    const t = trim, a0 = a, b0 = b;
+    a = [a0[0] + (b0[0] - a0[0]) * t, a0[1] + (b0[1] - a0[1]) * t, a0[2] + (b0[2] - a0[2]) * t];
+    b = [b0[0] + (a0[0] - b0[0]) * t, b0[1] + (a0[1] - b0[1]) * t, b0[2] + (a0[2] - b0[2]) * t];
   }
   const P = [a[0] + off[0], a[1] + off[1], a[2] + off[2]];
   const Q = [b[0] + off[0], b[1] + off[1], b[2] + off[2]];
@@ -399,6 +400,158 @@ export function bondsFor(atoms, opts) {
     for (const [i, j] of detectBonds(atoms, o)) put(i, j, 1, 'solid');
   }
   return [...map.values()].sort((x, y) => (x.i - y.i) || (x.j - y.j));
+}
+
+/**
+ * 周期镜像下的成键检测（ghost-shell）。
+ *
+ * 旧做法：先把单元原子复制成全部镜像，再在**所有镜像原子**上跑 detectBonds——
+ * 3×3×3 时等价于把同一套键算 27 遍。这里改为：
+ *   1) 只在「单元原子 + 可能跨界的少量 ghost 原子」上跑一次距离判据；
+ *   2) 得到 (单元原子 i, 单元原子 j, 相对平移 s) 的键；
+ *   3) 按显示镜像列表把这条键映射到 (image+t, i) — (image+t+s, j)，两端都在显示范围内才保留。
+ * 显式键仍按每个镜像复制一次，且优先于距离键（与 bondsFor 一致）。
+ *
+ * @param {{Z:number, xyz:number[]}[]} unit 单元原子（已按 atomWrap 折叠）
+ * @param {{Z:number, xyz:number[]}[]} atoms 已展开的显示原子（用于索引映射/非法时回退）
+ * @param {object} opts { C, origin, images, explicit, scale, min, ionic }
+ * @returns {{i:number,j:number,order:number,type:string}[]}
+ */
+function detectUnitBonds(unit, C, origin, opts, maxDisp) {
+  const o = opts || {};
+  const inv = inv3(axisMatrix(C));
+  if (!inv || !unit || !unit.length) return [];
+  const scale = (o.scale !== undefined) ? o.scale : state.bondScale;
+  let maxRc = 0;
+  for (const a of unit) maxRc = Math.max(maxRc, rcovOfZ(a.Z));
+  const cutoff = 2 * scale * maxRc;
+  const cr = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+  const dot = (a, b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+  const len = a => Math.sqrt(dot(a, a));
+  const vol = Math.abs(dot(C[0], cr(C[1], C[2])));
+  const h = [vol / len(cr(C[1], C[2])), vol / len(cr(C[2], C[0])), vol / len(cr(C[0], C[1]))];
+  const rng = h.map((d, k) => {
+    if (!isFinite(d) || d <= 0) return 1;
+    return Math.min(Math.ceil(cutoff / d) + 1, Math.max(1, maxDisp ? maxDisp[k] : 1) + 1);
+  });
+  const near = unit.map(a => {
+    const p = a.xyz, dx = p[0]-origin[0], dy = p[1]-origin[1], dz = p[2]-origin[2];
+    const f = [
+      inv[0][0]*dx + inv[1][0]*dy + inv[2][0]*dz,
+      inv[0][1]*dx + inv[1][1]*dy + inv[2][1]*dz,
+      inv[0][2]*dx + inv[1][2]*dy + inv[2][2]*dz,
+    ].map(x => x - Math.floor(x));
+    return f.map((x, k) => Math.min(x, 1-x) * h[k] <= cutoff);
+  });
+  const ghost = [], meta = [];
+  unit.forEach((a, u) => {
+    ghost.push(a); meta.push({ u, s: [0, 0, 0] });
+    if (!near[u].some(Boolean)) return;
+    for (let n0=-rng[0]; n0<=rng[0]; n0++)
+      for (let n1=-rng[1]; n1<=rng[1]; n1++)
+        for (let n2=-rng[2]; n2<=rng[2]; n2++) {
+          const t = [n0, n1, n2];
+          if (!t.some(Boolean)) continue;
+          if (t.some((v, k) => v !== 0 && !near[u][k])) continue;
+          const sh = periodicShiftLocal(C, n0, n1, n2);
+          ghost.push({ Z:a.Z, xyz:[a.xyz[0]+sh[0], a.xyz[1]+sh[1], a.xyz[2]+sh[2]] });
+          meta.push({ u, s: t });
+        }
+  });
+  const raw = detectBonds(ghost, o);
+  const unitBonds = [], seen = new Set();
+  const sign = s => { for (const v of s) if (v) return v > 0 ? 1 : -1; return 0; };
+  const add = (i, j, rel) => {
+    const k = `${i},${j},${rel.join(',')}`;
+    if (seen.has(k)) return;
+    seen.add(k); unitBonds.push({ i, j, s:rel });
+  };
+  for (const [a, b] of raw) {
+    const ma = meta[a], mb = meta[b];
+    // 以原子下标 i<j 固定方向；若顺序相反，平移量也取反。
+    // ⚠ 不能只保留“正向平移”：跨 -x/-y/-z 的键会被整批丢掉（kpath_cif 实测 25/29 不一致）。
+    const rel = [mb.s[0]-ma.s[0], mb.s[1]-ma.s[1], mb.s[2]-ma.s[2]];
+    if (ma.u < mb.u) add(ma.u, mb.u, rel);
+    else if (ma.u > mb.u) add(mb.u, ma.u, [-rel[0], -rel[1], -rel[2]]);
+    else if (rel.some(Boolean)) {
+      const sg = sign(rel);
+      const r = sg < 0 ? [-rel[0], -rel[1], -rel[2]] : rel;
+      add(ma.u, mb.u, r);              // 原子与自身周期镜像的键：只保留一个方向
+    }
+  }
+  return unitBonds;
+}
+
+function periodicShiftLocal(C, n0, n1, n2) {
+  return [n0*C[0][0]+n1*C[1][0]+n2*C[2][0],
+          n0*C[0][1]+n1*C[1][1]+n2*C[2][1],
+          n0*C[0][2]+n1*C[1][2]+n2*C[2][2]];
+}
+
+/** 单元原子是否都落在 [0,1) 分数坐标内（未折叠的超晶胞不做单胞跨键截断） */
+export function isUnitFolded(unit, C, origin) {
+  if (!C || !unit || !unit.length) return false;
+  const inv = inv3(axisMatrix(C));
+  if (!inv) return false;
+  const o = origin || [0,0,0], eps = 1e-6;
+  for (const a of unit) {
+    const dx = a.xyz[0]-o[0], dy = a.xyz[1]-o[1], dz = a.xyz[2]-o[2];
+    const f = [
+      inv[0][0]*dx + inv[1][0]*dy + inv[2][0]*dz,
+      inv[0][1]*dx + inv[1][1]*dy + inv[2][1]*dz,
+      inv[0][2]*dx + inv[1][2]*dy + inv[2][2]*dz,
+    ];
+    if (f.some(x => x < -eps || x > 1 + eps)) return false;
+  }
+  return true;
+}
+
+/** 单胞显示（无周期镜像）时的最小镜像跨胞键：返回 {i,j,s}（s 非 0） */
+export function crossCellBonds(unit, C, origin, opts) {
+  if (!C || !unit || !unit.length) return [];
+  return detectUnitBonds(unit, C, origin || [0,0,0], opts, [3,3,3])
+    .filter(b => b.s.some(Boolean));
+}
+
+/**
+ * 周期镜像下的成键检测（ghost-shell）。
+ * 旧做法：先把单元原子复制成全部镜像，再在所有镜像原子上跑 detectBonds；
+ * 这里只检测一次单元键 + 相对平移，再按显示镜像列表映射。
+ */
+export function periodicBonds(unit, atoms, opts) {
+  const o = opts || {};
+  const C = o.C, images = o.images;
+  const nat = unit.length;
+  if (!C || !images || images.length < 1 || nat < 1) return bondsFor(atoms, o);
+  if (!inv3(axisMatrix(C))) return bondsFor(atoms, o);
+  const unitBonds = detectUnitBonds(unit, C, o.origin || [0,0,0], o,
+    [0,1,2].map(k => Math.max(...images.map(im => Math.abs(im[k])))));
+  return mapUnitBonds(unitBonds, images, nat, o);
+}
+
+/** 把 (单元键 + 相对平移) 展开到显示镜像上；显式键优先（独立实现，供 ghost 路径复用） */
+function mapUnitBonds(unitBonds, images, nat, opts) {
+  const o = opts || {};
+  const map = new Map();
+  const put = (i, j, order, type) => {
+    if (i === j || i < 0 || j < 0 || i >= nat * images.length || j >= nat * images.length) return;
+    const a = Math.min(i, j), b = Math.max(i, j), k = `${a},${b}`;
+    if (!map.has(k)) map.set(k, { i:a, j:b, order:Math.max(1, Math.min(3, Math.round(order||1))), type:type||'solid' });
+  };
+  const idx = new Map(images.map((im, k) => [im.join(','), k]));
+  const ex = o.explicit;
+  if (ex && ex.bonds && ex.bonds.length) {
+    images.forEach((im, k) => { for (const bd of ex.bonds) put(k*nat+bd.i, k*nat+bd.j, bd.order, bd.type); });
+  }
+  for (const ub of unitBonds) {
+    const sKey = [ub.s[0], ub.s[1], ub.s[2]].join(',');
+    images.forEach((im, k) => {
+      const t = idx.get([im[0]+ub.s[0], im[1]+ub.s[1], im[2]+ub.s[2]].join(','));
+      if (t === undefined) return;
+      put(k*nat+ub.i, t*nat+ub.j, 1, 'solid');
+    });
+  }
+  return [...map.values()].sort((a, b) => (a.i-b.i) || (a.j-b.j));
 }
 
 /** 某个原子在给定原子列表里的邻居数（保留给未来的「编辑分子 / 配位数统计」） */

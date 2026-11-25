@@ -50,6 +50,12 @@ const FIX = {
                      'loop_', '_atom_site_label', '_atom_site_type_symbol',
                      '_atom_site_fract_x', '_atom_site_fract_y', '_atom_site_fract_z',
                      'C1 C 0.0 0.0 0.0'].join('\n'),
+  '_cross_cell.cif': ["data_cross", "_symmetry_space_group_name_H-M 'P 1'", '_cell_length_a 5.0',
+                      '_cell_length_b 5.0', '_cell_length_c 5.0', '_cell_angle_alpha 90',
+                      '_cell_angle_beta 90', '_cell_angle_gamma 90',
+                      'loop_', '_atom_site_label', '_atom_site_type_symbol',
+                      '_atom_site_fract_x', '_atom_site_fract_y', '_atom_site_fract_z',
+                      'C1 C 0.940 0.0 0.0', 'C2 C 0.020 0.0 0.0'].join('\n'),
   '_nobox.xyz': ['3', 'no cell here', 'C 0.000 0.000 0.000', 'O 1.200 0.000 0.000', 'C 2.400 0.000 0.000'].join('\n'),
   // MDL V2000，苯环交替 3 根双键（Kekulé 式）→ 文件键级档应得 6 根多重键
   '_benzene.mol': ['benzene (Kekule)', '  viewer-fixture', '', ' 12 12  0  0  0  0            999 V2000',
@@ -143,6 +149,50 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_traj.xyz`)) {
   check('首帧 atoms 与 cube.atoms 同一份（不另存）', f.sameFirst === true);
   check('默认停在第 0 帧', f.idx === 0);
   check('帧标签 = 注释行', JSON.stringify(f.labels) === JSON.stringify(['frame zero','frame one','frame two']), JSON.stringify(f.labels));
+
+  const inc = await ev(`(() => {
+    const V = __viewer, p = V.session.active, c = p.cubes[p.molCube];
+    const view = p.mol.views.get(c), mesh = view.meshByKey.get('atoms-ball-Z6');
+    const before = { mesh:mesh.uuid, geo:mesh.geometry.uuid, mat:mesh.material.uuid,
+                     bonds:view.stats.bonds, z:mesh.instanceMatrix.array[14] };
+    V.frames.goto(1);
+    const mesh2 = view.meshByKey.get('atoms-ball-Z6');
+    const out = { sameMesh:before.mesh === mesh2.uuid, sameGeo:before.geo === mesh2.geometry.uuid,
+             sameMat:before.mat === mesh2.material.uuid, sameBonds:before.bonds === view.stats.bonds,
+             zChanged:Math.abs(mesh2.instanceMatrix.array[14] - before.z) > 1e-6,
+             frame:p.molDisp.get(c).frameIndex };
+    V.frames.goto(0);   // 后续断言从默认第 0 帧继续
+    return out;
+  })()`);
+  check('goto 增量换帧：实例网格/几何/材质/键表不变，只改坐标矩阵',
+    inc.sameMesh && inc.sameGeo && inc.sameMat && inc.sameBonds && inc.zChanged && inc.frame === 1,
+    JSON.stringify(inc));
+
+  const stc = await ev(`(() => {
+    const V = __viewer, p = V.session.active, c = p.cubes[p.molCube];
+    V.state.bondOrderMode = 'distance'; V.buildMolecule();
+    let view = p.mol.views.get(c);
+    const before = view.meshByKey.get('atoms-ball-Z6').uuid, bonds = view.stats.bonds;
+    V.frames.goto(1);
+    view = p.mol.views.get(c);
+    const same = before === view.meshByKey.get('atoms-ball-Z6').uuid && bonds === view.stats.bonds;
+    V.state.bondOrderMode = 'file'; V.buildMolecule(); V.frames.goto(0);
+    return { same };
+  })()`);
+  check('distance（静态）换帧复用键表，走增量更新', stc.same === true, JSON.stringify(stc));
+
+  const fb = await ev(`(() => {
+    const V = __viewer, p = V.session.active, c = p.cubes[p.molCube];
+    V.state.bondOrderMode = 'dynamic'; V.buildMolecule();
+    let view = p.mol.views.get(c);
+    const before = view.meshByKey.get('atoms-ball-Z6').uuid;
+    V.frames.goto(1);
+    view = p.mol.views.get(c);
+    const after = view.meshByKey.get('atoms-ball-Z6').uuid;
+    V.state.bondOrderMode = 'file'; V.buildMolecule(); V.frames.goto(0);
+    return { rebuilt: before !== after };
+  })()`);
+  check('dynamic 键级档每帧重算键表（回退全量重建）', fb.rebuilt === true, JSON.stringify(fb));
 
   const vis = await ev(`__viewer.U.frameFolder.domElement.style.display`);
   check('多帧文件 → 「多帧 Frames」面板可见', vis === '', `display="${vis}"`);
@@ -576,24 +626,24 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_syn.cube`)) {
   check('手动晶胞后「显示盒子」能画边框（12 条棱）', box === 1, `boxGroups=${box}`);
 }
 
-// ============ 功能二补充：三档键级来源 / 芳香键 / 多键粗细 / 价态体检 ============
+// ============ 功能二补充：四档成键方式 / 芳香键 / 多键粗细 / 价态体检 ============
 console.log('\n=== 功能二补充：多键开关（v1.14.0） ===');
 if (await boot(`${BASE}/index.html?load=/atest/_tmp/_benzene.mol`)) {
   const gui = await ev(`(() => {
     const V = __viewer;
     let ctrl = null;
-    for (const c of V.U.molFolder.controllers) if (c._name === '多键显示 / 键级来源') ctrl = c;
+    for (const c of V.U.molFolder.controllers) if (c._name === '成键方式') ctrl = c;
     return { has: !!ctrl, values: ctrl ? [...ctrl._values] : [], cur: V.state.bondOrderMode };
   })()`);
-  check('GUI 有「多键显示 / 键级来源」下拉，3 个选项（全单键/基于文件/基于距离）',
-    gui.has === true && gui.values.length === 3
-    && gui.values.join(',') === 'off,file,distance' && gui.cur === 'file', JSON.stringify(gui));
+  check('GUI 有「成键方式」下拉，4 个选项（全单键/基于文件/静态距离/动态距离）',
+    gui.has === true && gui.values.length === 4
+    && gui.values.join(',') === 'off,file,distance,dynamic' && gui.cur === 'file', JSON.stringify(gui));
 
   const modes = await ev(`(() => {
     const V = __viewer, out = {};
     const rods = () => { let n = 0; V.session.active.mol.molGroup.traverse(o => {
       if (o.isInstancedMesh && o.name.startsWith('atoms-bond-')) n += o.count; }); return n; };
-    for (const m of ['off', 'file', 'distance']) {
+    for (const m of ['off', 'file', 'distance', 'dynamic']) {
       V.state.bondOrderMode = m; V.buildMolecule();
       out[m] = { rods: rods(), multi: V.store.cubes[V.state.molCube].bonds.filter(b => b.order > 1).length };
     }
@@ -606,6 +656,9 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_benzene.mol`)) {
   // distance 档把苯环整环判为芳香 → 每根键画成一实一虚，虚线段数远多于双股实线
   check('distance → 芳香环一实一虚，段数多于 file 档',
     modes.distance.rods > modes.file.rods, JSON.stringify(modes.distance));
+  check('dynamic 与静态 distance 用同一套距离判据（键级数一致）',
+    modes.dynamic.rods === modes.distance.rods && modes.dynamic.multi === modes.distance.multi,
+    JSON.stringify({dynamic:modes.dynamic, distance:modes.distance}));
 
   // 芳香环识别：直接读推断结果（stats 由 perceiveBondOrders 给出）
   const arom = await ev(`(() => {
@@ -885,8 +938,8 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_traj.xyz`)) {
     const i0a = p.molDisp.get(c0).frameIndex;
     V.selectMolecule(1);
     const label1 = btn(), t0AfterSwitch = !!V.U.frameTimers.get(c0);
-    await wait(150);
-    const i0b = p.molDisp.get(c0).frameIndex;
+    let i0b = p.molDisp.get(c0).frameIndex;
+    for (let k = 0; k < 20 && i0b === i0a; k++) { await wait(50); i0b = p.molDisp.get(c0).frameIndex; }
     V.U.framePlayCtrl.domElement.querySelector('button').click();
     const t1 = !!V.U.frameTimers.get(c1);
     V.selectMolecule(0);
@@ -921,9 +974,22 @@ if (await boot(`${BASE}/index.html?load=/atest/kpath_cif/mC3_COD7230067.cif`)) {
     JSON.stringify(tb));
 }
 
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/_cross_cell.cif`)) {
+  const xb = await ev(`(() => {
+    const V = __viewer, p = V.session.active, c = p.cubes[p.molCube];
+    const view = p.mol.views.get(c);
+    let rods = 0;
+    view.group.traverse(o => { if (o.isInstancedMesh && o.name.startsWith('atoms-bond-')) rods += o.count; });
+    return { bonds:view.stats.bonds.length, rods };
+  })()`);
+  check('单胞无镜像也画最小镜像跨胞键（边界两截）',
+    xb.bonds === 1 && xb.rods > 0, JSON.stringify(xb));
+}
+
 console.log('\n' + '─'.repeat(60));
 const bad = results.filter(r => !r[1]);
 console.log(`${results.length - bad.length}/${results.length} passed`);
 if (bad.length) { console.log('失败：'); for (const b of bad) console.log('  - ' + b[0] + '  ' + (b[2] || '')); }
+await send('Target.closeTarget', { targetId });
 ws.close();
 process.exit(bad.length ? 2 : 0);

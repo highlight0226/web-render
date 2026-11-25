@@ -115,7 +115,7 @@ if (await portBusy(PORT)) {
             const list=fs.readdirSync(f).map(n=>'<a href="'+n+'">'+n+'</a>').join('<br>');
             s.writeHead(200,{'Content-Type':'text/html;charset=utf-8'}).end('<html><body>'+list+'</body></html>');
           } else {
-            const mime=/\.(js|mjs)$/.test(f)?'text/javascript':/\\.html?$/.test(f)?'text/html':/\\.css$/.test(f)?'text/css':'application/octet-stream';
+            const mime=/\\.(js|mjs)$/.test(f)?'text/javascript':/\\.html?$/.test(f)?'text/html':/\\.css$/.test(f)?'text/css':'application/octet-stream';
             s.writeHead(200,{'Content-Type':mime}).end(fs.readFileSync(f));
           }
         });
@@ -184,11 +184,13 @@ for (const name of list) {
 console.log('\n════════ 汇总 ════════');
 for (const r of results) {
   // 0 = 全过；2 = 有失败项；其它（多为 1）= 缺夹具/前置，属跳过而非失败
-  const tag = r.code === 2 ? 'FAIL' : (r.code !== 0 || r.skipped) ? 'SKIP' : 'PASS';
-  const note = r.code === 2 ? '（有失败项）' : tag === 'SKIP' ? '（缺夹具等前置，已跳过）' : '';
+  // 只有「显式打印 SKIP 且退出码 0」算跳过；崩溃/未捕获异常(code 1)一律算失败
+  const skipped = r.code === 0 && r.skipped;
+  const tag = r.code === 2 || (r.code !== 0 && !skipped) ? 'FAIL' : skipped ? 'SKIP' : 'PASS';
+  const note = tag === 'FAIL' ? '（有失败项）' : tag === 'SKIP' ? '（缺夹具等前置，已跳过）' : '';
   console.log(`${tag}  ${r.name}${note}`);
 }
-const bad = results.filter(r => r.code === 2);
+const bad = results.filter(r => r.code === 2 || (r.code !== 0 && !(r.code === 0 && r.skipped)));
 if (!KEEP) { cleanup(); console.log('\n[ok] 已关闭本次启动的服务器与浏览器'); }
 else console.log(`\n[keep] 服务器/浏览器保留运行：http://127.0.0.1:${PORT}/  CDP ${CDP}`);
 process.exit(bad.length ? 2 : 0);

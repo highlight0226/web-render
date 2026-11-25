@@ -22,7 +22,7 @@ import { emit, EV } from './bus.js';
 import { readDocument, volStats } from '../io/format_registry.js';
 import { readGromacsTop, attachGromacsTopology } from '../io/gromacs_top.js';
 import { loadBgImage } from '../view/environment.js';
-import { buildMolecule, disposeMolecule, setMoleculeVisible, retargetActiveMolecule } from '../view/molecule.js';
+import { buildMolecule, updateMoleculeFrame, disposeMolecule, setMoleculeVisible, retargetActiveMolecule } from '../view/molecule.js';
 import { disposeCellBox } from '../view/cell_box.js';
 import { rebuildIsoNow, disposeIso, refreshIsoMat, applyIsoPeriodic, isoNeedsWrap } from '../view/isosurface.js';
 import { cellVectors, cellVolume, axesFromCell, paramsFromVectors } from '../geom/cell.js';
@@ -291,6 +291,7 @@ export async function adoptCubes(cubes, opts = {}) {
   const pane = session.active;
   if (!pane) return;
   const wasEmpty = !pane.cubes.length;          // 空窗第一次载入才自动开盒；插入的新分子继承已有分子的设置
+  const prevMolCube = pane.molCube;
   const added = [];
   // 新结构各自继承一份「当前分子」的显示设置：插入后两个分子外观接近、但之后可各自改。
   // 新建的空子窗口要从 createPane 保存的 molDispTemplate 继承（此时 activeMolDisp 还没 cube 可用）。
@@ -339,6 +340,15 @@ export async function adoptCubes(cubes, opts = {}) {
     if (dimTip) status(dimTip);
     emit(EV.CUBES_CHANGED, { added: added.length });
     hooks.refreshTabs();
+  } catch (err) {
+    // 重建失败：回滚刚入栈的文件，避免「下拉里有、场景里没有」的幽灵分子
+    for (const c of added) {
+      const k = pane.cubes.indexOf(c);
+      if (k >= 0) pane.cubes.splice(k, 1);
+      if (pane.molDisp) pane.molDisp.delete(c);
+    }
+    pane.molCube = prevMolCube;
+    throw err;
   } finally {
     hideBusy();
   }
@@ -356,7 +366,7 @@ export function closePane(pane) {
   const prevActive = session.active;   // 关的是后台窗口时，处理完要把焦点还给它
 
   setActive(p);                        // 清理必须发生在活动子窗口里（S.root 是它的代理）
-  hooks.stopAllPlay();                 // 先停播放：定时器引用的 cube 马上要被清掉
+  hooks.stopPanePlay(p);               // 只停本窗播放：其它分屏窗口的轨迹继续播放
   for (const e of p.isos.slice()) disposeIso(e);
   p.isos = [];
   disposeMolecule(p);
@@ -1070,7 +1080,7 @@ export function gotoFrame(i, opts) {
     return fi;
   }
   state.frameIndex = fi;
-  buildMolecule();                            // 内部会按该帧重画 + 打状态栏（含「第 i / N-1 帧」）
+  if (!updateMoleculeFrame(c, opts)) buildMolecule();   // 能增量就只改坐标，不能则全量重建
   hooks.refreshFrameUI();
   emit(EV.STRUCTURE_CHANGED, { frame: fi });
   return fi;
@@ -1095,7 +1105,7 @@ export function gotoFrameForCube(cube, i, opts = {}) {
   const changed = fi !== disp.frameIndex || !!opts.force;
   disp.frameIndex = fi;
   if (changed) {
-    buildMolecule();                     // 所有分子重画，但只改这一个的帧
+    if (!updateMoleculeFrame(cube, opts)) buildMolecule();  // 只改目标分子；拓扑变了才全量重建
     emit(EV.STRUCTURE_CHANGED, { frame: fi, cube: cube.name });
   }
   if (cube === store.cubes[state.molCube]) hooks.refreshFrameUI();
@@ -1149,8 +1159,11 @@ export function currentFrameCount() { return frameCount(store.cubes[state.molCub
 
 /** 重建「分子 + 全部等值面 + 界面」（载入/删除文件后调用） */
 export async function rebuildAll(reframe = true) {
+  const targetPane = session.active;          // 异步等待期间用户可能切窗，重建必须回到目标窗口
+  if (!targetPane) return;
   showBusy('重建全部…');
   await busyYield();
+  if (session.active !== targetPane) setActive(targetPane);
   try {
     buildMolecule();
     for (const e of store.isos) rebuildIsoNow(e);
@@ -1163,6 +1176,7 @@ export async function rebuildAll(reframe = true) {
     emit(EV.STRUCTURE_CHANGED, {});
   } catch (err) {
     console.error(err); fail('重建失败：' + err.message);
+    throw err;                               // 让调用方知道入栈的文件没建成，别报「载入成功」
   } finally {
     hideBusy();
   }

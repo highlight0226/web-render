@@ -389,5 +389,6 @@ if (await boot('_ms_hex.xsd')) {
 const failed = results.filter(([, ok]) => !ok);
 console.log(`\n${'─'.repeat(60)}\n${results.length - failed.length}/${results.length} passed`);
 if (failed.length) console.log('失败项：' + failed.map(([n]) => n).join('、'));
+await send('Target.closeTarget', { targetId });
 ws.close();
 process.exit(failed.length ? 2 : 0);

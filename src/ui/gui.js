@@ -169,14 +169,15 @@ export function buildGUI() {
   // 成键比例：共价半径和的倍数上限。调大能补上长一点的键（金属-金属、氢键争议键），
   // 调小能去掉勉强够得着的接触。改完必须重建（键的几何要重算）。
   // ---- 键级来源（v1.14.0）：是否显示多键、键级从哪来 ----
-  const bomCtrl = U.molFolder.add(state, 'bondOrderMode', BOND_ORDER_MODES).name('多键显示 / 键级来源')
+  const bomCtrl = U.molFolder.add(state, 'bondOrderMode', BOND_ORDER_MODES).name('成键方式')
     .onChange(() => { buildMolecule(); hooks.refreshMolUI(); }).listen();
   bomCtrl.domElement.title = '· 全单键：所有键画成单实线。\n'
-    + '· 多键级（基于文件）：只信文件 —— MDL / MOL2 / CIF 的键级 + PDB「重复 CONECT」非标准约定（Jmol 兼容）；'
+    + '· 基于文件：只信文件 —— MDL / MOL2 / CIF 的键级 + PDB「重复 CONECT」非标准约定（Jmol 兼容）；'
     + '文件只给连接不给键级时（标准 PDB、MS xsd/xtd）沿用文件连接、只按距离判键级；'
-    + '**文件完全没有键信息时（xyz / cube / crd）全按单键显示，不做推断** —— 想看推断请切下一档。\n'
-    + '· 多键级（基于距离）：忽略文件键级，按 GaussView 式共价半径阈值重判连接与键级（含单键），'
-    + '并识别 5/6 元芳香环（苯、萘、蒽、吡啶、吡咯…）。\n'
+    + '**文件完全没有键信息时（xyz / cube / crd）全按单键显示，不做推断**。\n'
+    + '· 基于距离（静态）：忽略文件键级，按 GaussView 式共价半径阈值重判连接与键级（含单键），'
+    + '并识别 5/6 元芳香环；选中时算一次并缓存，多帧播放走增量更新、不逐帧重算。\n'
+    + '· 基于距离（动态）：同一套距离判据，但每一帧都重新判断连接与键级；适合构型变化导致成键改变的过程。\n'
     + '⚠ 距离推断是**可视化层面的形式键级**，非 Wiberg/Mayer 量子化学键级；'
     + '金属配位、超价、自由基/离子等电荷转移体系会失真（价态上限只按中性常见价态）。';
 
@@ -381,7 +382,8 @@ export function buildGUI() {
   U.symResetCtrl.domElement.title = '清除手动覆盖和锁定，回到文件声明 / moyo 判定结果。';
 
   U.crystalDetermineCtrl = U.cellFolder.add({ a: async () => {
-    await determineSymmetry({ symprec: CT.symprec });
+    try { await determineSymmetry({ symprec: CT.symprec }); }
+    catch (err) { status(`空间群判定失败：${err && err.message ? err.message : err}`); }
   } }, 'a').name('⚙ 判定空间群');
   U.crystalDetermineCtrl.domElement.title = '用 moyo-wasm 从晶胞 + 原子坐标判定空间群，再查表给出晶系/格系/Bravais。\n'
     + '不修改晶胞与原子坐标；判定结果按分子各自保存。';
@@ -394,13 +396,18 @@ export function buildGUI() {
     // 避免点击后界面短暂无响应让人以为卡住。
     status(`点群判定中…（${c.atoms.length} 个原子）`);
     setTimeout(() => {
-      const r = analyzePointGroup(c.atoms, { tolerance: 0.1 });
-      if (!r) { status('点群判定失败'); return; }
-      c.pointGroupState = { result: r, at: Date.now() };
-      buildSymmetry();
-      refreshCrystalUI();
-      status(`分子点群：${r.schoenflies}（${r.hermann}），${r.nOps || '∞'} 个对称操作，`
-        + `耗时 ${(performance.now()-t0).toFixed(0)} ms`);
+      try {
+        if (c !== store.cubes[state.molCube]) return;   // 切分子/切窗后丢弃过期结果
+        const r = analyzePointGroup(c.atoms, { tolerance: 0.1 });
+        if (!r) { status('点群判定失败'); return; }
+        c.pointGroupState = { result: r, at: Date.now() };
+        buildSymmetry();
+        refreshCrystalUI();
+        status(`分子点群：${r.schoenflies}（${r.hermann}），${r.nOps || '∞'} 个对称操作，`
+          + `耗时 ${(performance.now()-t0).toFixed(0)} ms`);
+      } catch (err) {
+        status(`点群判定失败：${err && err.message ? err.message : err}`);
+      }
     }, 16);
   } }, 'a').name('⚙ 判定分子点群');
   U.symmetrizeCtrl = U.cellFolder.add({ a: () => {
@@ -1143,7 +1150,7 @@ function togglePlay(cube) {
     const d = pane.molDisp.get(c);
     if (!d) { stopPlay(c); return; }
     const s = stepFrame(c, d.frameIndex, d.frameReverse ? -1 : 1, !!d.frameLoop);
-    gotoFrameForCube(c, s.index, { wrap: !!d.frameLoop });
+    gotoFrameForCube(c, s.index, { wrap: !!d.frameLoop, silent: true });
     if (s.done) {
       stopPlay(c);
       if (c === store.cubes[state.molCube]) status(`单次播放结束：停在第 ${s.index} 帧`);
@@ -1379,6 +1386,8 @@ export function refreshMolCubeDropdown() {
 export function refreshMolUI() {
   if (!U.molFolder) return;
   for (const c of U.molFolder.controllers) c.updateDisplay();
+  const lk = state.atomLook;
+  setCustomVisible(lk === 'custom' || !!state.customSlots[lk]);
   syncAtomLookDeleteButton();
   // 「全单键」档下芳香键画法没有意义（所有键都被压成单实线）→ 灰掉，避免用户以为开关失灵
   if (U.aromCtrl) {
@@ -1438,7 +1447,7 @@ hooks.refreshCellUI = refreshCellUI;
 hooks.refreshCrystalUI = refreshCrystalUI;
 hooks.refreshBZUI = refreshBZUI;
 hooks.refreshFrameUI = refreshFrameUI;
-hooks.stopAllPlay = stopAllPlay;   // 关窗/清空时停掉所有播放定时器（防泄漏）
+hooks.stopAllPlay = stopAllPlay;   // 全清空时停掉所有播放定时器（防泄漏）
 hooks.stopPanePlay = (pane) => {   // 切窗口时停掉旧窗口的播放（定时器只认活动窗口的 molDisp）
   if (!pane || !pane.cubes) return;
   for (const c of pane.cubes) stopPlay(c);

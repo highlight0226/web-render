@@ -38,6 +38,8 @@ export async function createZip(entries) {
 
   for (const e of entries) {
     const name = enc.encode(e.name);
+    // ZIP APPNOTE bit 11：文件名是 UTF-8；中文名不设这个位会在解压端按 CP437 乱码
+    const utf8Flag = [...e.name].some(ch => ch.charCodeAt(0) > 127) ? 0x0800 : 0;
     const data = new Uint8Array(await e.blob.arrayBuffer());
     const crc = crc32(data);
     const size = data.length;
@@ -45,7 +47,7 @@ export async function createZip(entries) {
     const lh = new Uint8Array(30 + name.length);
     const lv = new DataView(lh.buffer);
     lv.setUint32(0, 0x04034b50, true);
-    lv.setUint16(4, 20, true); lv.setUint16(6, 0, true); lv.setUint16(8, 0, true);
+    lv.setUint16(4, 20, true); lv.setUint16(6, utf8Flag, true); lv.setUint16(8, utf8Flag, true);
     lv.setUint16(10, time, true); lv.setUint16(12, date, true);
     lv.setUint32(14, crc, true); lv.setUint32(18, size, true); lv.setUint32(22, size, true);
     lv.setUint16(26, name.length, true); lv.setUint16(28, 0, true);
@@ -56,7 +58,7 @@ export async function createZip(entries) {
     const cv = new DataView(ch.buffer);
     cv.setUint32(0, 0x02014b50, true);
     cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
-    cv.setUint16(8, 0, true); cv.setUint16(10, 0, true);
+    cv.setUint16(8, utf8Flag, true); cv.setUint16(10, 0, true);
     cv.setUint16(12, time, true); cv.setUint16(14, date, true);
     cv.setUint32(16, crc, true); cv.setUint32(20, size, true); cv.setUint32(24, size, true);
     cv.setUint16(28, name.length, true);

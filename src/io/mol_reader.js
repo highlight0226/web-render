@@ -155,6 +155,22 @@ function isDummyCell(a, b, c) {
   return eq(a) && eq(b) && eq(c);
 }
 
+/**
+ * 逐行游标：只取需要的行，不构造整份行数组。
+ * 数百 MB 轨迹里 `text.split(/\r?\n/)` 会一次生成上千万字符串，嗅探阶段绝不能这么做。
+ */
+function makeLineCursor(text, from) {
+  let p = (typeof from === 'number' && from >= 0) ? from : 0;
+  return () => {
+    if (p >= text.length) return null;
+    const q = text.indexOf('\n', p);
+    const e = q < 0 ? text.length : q;
+    const raw = text.slice(p, e);
+    p = q < 0 ? text.length : q + 1;
+    return raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw;   // 空行要保留（MDL 第 4 行计数）
+  };
+}
+
 // ================================================================ XYZ
 // 格式：第 1 行原子数 N；第 2 行注释；其后 N 行「元素 x y z」（Å，笛卡尔）。
 export function sniffXYZ(text) {
@@ -162,16 +178,7 @@ export function sniffXYZ(text) {
   if (!text || text.length < 8) return bad('文件太小，不像 XYZ');
   // ⚠ 只按索引读前几行，**绝不 split 全文**：多帧轨迹可达数百 MB / 上千万行，
   //   一次 split 就会生成上千万个字符串（既慢又爆内存）。
-  let p = 0;
-  const nextLine = () => {
-    while (p < text.length && (text.charCodeAt(p) === 10 || text.charCodeAt(p) === 13)) p++;
-    if (p >= text.length) return null;
-    const q = text.indexOf('\n', p);
-    const e = q < 0 ? text.length : q;
-    const raw = text.slice(p, e);
-    p = q < 0 ? text.length : q + 1;
-    return raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw;
-  };
+  const nextLine = makeLineCursor(text);
   let line = nextLine();
   while (line !== null && line.trim() === '') line = nextLine();
   if (line === null) return bad('空文件');
@@ -331,9 +338,9 @@ function pdbField(line, c1, c2) {                       // 1-based 闭区间
 export function sniffPDB(text) {
   const bad = (r) => ({ ok: false, reason: r });
   if (!text || text.length < 20) return bad('文件太小，不像 PDB');
-  const lines = text.split(/\r?\n/);
+  const nextLine = makeLineCursor(text);
   let n = 0, badCoord = 0;
-  for (const L of lines) {
+  for (let L = nextLine(); L !== null; L = nextLine()) {
     const rec = L.slice(0, 6);
     if (rec === 'ATOM  ' || rec === 'HETATM') {
       const x = pdbField(L, 31, 38), y = pdbField(L, 39, 46), z = pdbField(L, 47, 54);
@@ -426,8 +433,8 @@ export function readPDB(text, name) {
   //     或把「键级来源」切到「按原子距离推断」。
   if (bonds) {
     warnings.push('PDB 的 CONECT 只记录连接关系、不含键级（wwPDB v3.3）。'
-      + '键级来源为「多键级（基于文件）」时会沿用本文件的连接、只按键长判键级；'
-      + '想要纯粹按距离重判连接请切到「多键级（基于距离）」，或改用 mol/sdf/mol2 保留原键级。');
+      + '成键方式为「基于文件」时会沿用本文件的连接、只按键长判键级；'
+      + '想要纯粹按距离重判连接请切到「基于距离（静态）」或「基于距离（动态）」，或改用 mol/sdf/mol2 保留原键级。');
   }
   // (b) 非标准多键约定的被动兼容：只在确实检测到重复 CONECT 时才启用并提示。
   if (pb.multi > 0) {
@@ -507,15 +514,21 @@ export function sniffMOL2(text) {
   const bad = (r) => ({ ok: false, reason: r });
   if (!text) return bad('空文件');
   if (!/@<TRIPOS>MOLECULE/i.test(text)) return bad('缺少 @<TRIPOS>MOLECULE 段（不是 Tripos MOL2）');
-  const m = text.match(/@<TRIPOS>ATOM\b[^\n]*\n([\s\S]*?)(?=@<TRIPOS>|$\n?)/i);
-  if (!m) return bad('缺少 @<TRIPOS>ATOM 段');
-  const rows = m[1].split(/\r?\n/).filter(s => s.trim() !== '');
-  if (!rows.length) return bad('@<TRIPOS>ATOM 段没有原子');
-  const t = rows[0].trim().split(/\s+/);
-  if (t.length < 6 || !isNum(t[2]) || !isNum(t[3]) || !isNum(t[4])) {
+  const at = /@<TRIPOS>ATOM\b/i.exec(text);
+  if (!at) return bad('缺少 @<TRIPOS>ATOM 段');
+  const nextLine = makeLineCursor(text, at.index + at[0].length);
+  let rows = 0, first = null;
+  for (let L = nextLine(); L !== null; L = nextLine()) {
+    if (/^@<TRIPOS>/i.test(L.trim())) break;
+    if (!L.trim()) continue;
+    if (rows === 0) first = L.trim().split(/\s+/);
+    rows++;
+  }
+  if (!rows) return bad('@<TRIPOS>ATOM 段没有原子');
+  if (!first || first.length < 6 || !isNum(first[2]) || !isNum(first[3]) || !isNum(first[4])) {
     return bad('@<TRIPOS>ATOM 首行字段不足（应至少 id name x y z type）');
   }
-  return { ok: true, nat: rows.length };
+  return { ok: true, nat: rows };
 }
 
 export function readMOL2(text, name) {
@@ -598,23 +611,30 @@ function parseV2000Counts(cnt) {
   return { na: Number.isFinite(na) ? na : 0, nb: Number.isFinite(nb) ? nb : 0 };
 }
 
-function sniffMDL(text) {
+export function sniffMDL(text) {
   const bad = (r) => ({ ok: false, reason: r });
   if (!text) return bad('空文件');
-  const lines = text.split(/\r?\n/);
+  const nextLine = makeLineCursor(text);
+  const lines = [];
+  for (let i = 0; i < 4; i++) { const L = nextLine(); if (L === null) break; lines.push(L); }
   if (lines.length < 4) return bad('行数不足 4，不像 MDL molfile');
   const cnt = lines[3] || '';
   if (!/V(2000|3000)/i.test(cnt)) return bad('第 4 行缺少 V2000 / V3000 标记（不是 MDL molfile）');
   if (/V3000/i.test(cnt)) {
-    const m = /^M\s+V30\s+COUNTS\s+(\d+)\s+(\d+)/m.exec(text);
-    if (!m) return bad('V3000 文件缺少「M  V30 COUNTS 原子数 键数」行');
+    let m = null;
+    for (let i = 0; i < 200; i++) {
+      const L = nextLine(); if (L === null) break;
+      m = /^M\s+V30\s+COUNTS\s+(\d+)\s+(\d+)/.exec(L);
+      if (m) break;
+    }
+    if (!m) return bad('V3000 文件缺少「M  V30 COUNTS 原子数 键数」行（前 200 行）');
     const na = parseInt(m[1], 10);
     if (!(na > 0)) return bad(`V3000 COUNTS 的原子数「${m[1]}」不合法`);
     return { ok: true, nat: na, v3000: true };
   }
   const { na } = parseV2000Counts(cnt);
   if (!isFinite(na) || na <= 0) return bad(`计数行「${cnt.trim()}」的原子数不合法`);
-  if (lines.length < 4 + na) return bad(`声明 ${na} 个原子，实际只有 ${lines.length - 4} 行`);
+  for (let i = 0; i < na; i++) if (nextLine() === null) return bad(`声明 ${na} 个原子，实际原子行不足`);
   return { ok: true, nat: na, v3000: false };
 }
 
@@ -693,17 +713,24 @@ function crdTitleEnd(lines) {
 export function sniffCRD(text) {
   const bad = (r) => ({ ok: false, reason: r });
   if (!text || text.length < 20) return bad('文件太小，不像 CRD');
-  const raw = text.split(/\r?\n/);
-  if (!raw.length) return bad('空文件');
-  const firstTxt = raw.find(l => l.trim() !== '') || '';
+  const nextLine = makeLineCursor(text);
+  const raw = [];
+  let firstIdx = -1;
+  for (let i = 0; i < 64; i++) {
+    const L = nextLine(); if (L === null) break;
+    raw.push(L);
+    if (firstIdx < 0 && L.trim() !== '') firstIdx = i;
+  }
+  const firstTxt = firstIdx >= 0 ? raw[firstIdx] : '';
   if (!(/^\*/.test(firstTxt.trim()) || /^TITLE\b/i.test(firstTxt.trim()))) {
     return bad('首行不是标题行（CHARMM 以 * 开头，VMD 变体以 TITLE 开头）');
   }
   if (/^TITLE\b/i.test(firstTxt.trim())) {
-    // VMD 变体：标题行之后全是打包坐标
+    // VMD 变体：标题行之后全是打包坐标（游标扫全文，但不构造行数组）
+    const scan = makeLineCursor(text);
+    for (let i = 0; i <= firstIdx; i++) scan();
     let total = 0;
-    const i0 = raw.findIndex(l => l.trim() !== '');
-    for (let i = i0 + 1; i < raw.length; i++) total += scanNums(raw[i]).length;
+    for (let L = scan(); L !== null; L = scan()) total += scanNums(L).length;
     if (total < 3) return bad('VMD 变体标题行之后没有可识别的坐标数据');
     return { ok: true, nat: Math.floor(total / 3), variant: 'vmd' };
   }
@@ -1013,12 +1040,11 @@ export function readCIF(text, name) {
     // 显式键只在「没做对称展开」时可信：展开后原子按元素重排，cifBonds 里
     // 用 _atom_site_label 映射到的仍是**原始不对称单元的下标**，不能再拿去索引展开后的原子
     // （否则会全落到前几个同元素原子上，例如 TbNbO4 的 5 根 Nb–Nb 假键）。
-    const expanded = atoms.length !== rawAtoms.length;
+    // 即使展开后原子数不变，只要存在非恒等操作，原子顺序也可能被 expandSymmetry 重排；
+    // cifBonds 用原始 label→原始下标，重排后会连错原子，因此这种情况一律回退距离判据。
+    const nonIdentitySym = symopExprs.some(op => !/^\s*x\s*,\s*y\s*,\s*z\s*$/i.test(String(op)));
+    const expanded = atoms.length !== rawAtoms.length || nonIdentitySym;
     const bonds = expanded ? null : cifBonds(loops, siteLoop, atoms.length);
-    if (expanded && bonds === null) {
-      // 展开后回退到距离判据；CIF 的 _geom_bond 可能只覆盖不对称单元/含对称操作，暂不尝试重映射
-      // （要正确映射需把每条的 site_symmetry 应用到坐标，属于后续扩展）。
-    }
     cands.push({ atoms, cellOK, cellVec, cellParams: { a, b: bb, c, alpha: al, beta: be, gamma: ga }, rawCount: rawAtoms.length, bonds });
   }
   if (!cands.length) throw new Error('CIF 解析失败：未找到含有效原子坐标的 _atom_site_ 块');
@@ -1098,15 +1124,18 @@ function groCell(line) {
 export function sniffGRO(text) {
   const bad = (reason) => ({ ok: false, reason });
   if (!text || text.length < 20) return bad('文件太小，不像 GROMACS .gro');
-  const lines = text.split(/\r?\n/);
-  if (lines.length < 3) return bad('行数不足');
-  const n = parseInt(lines[1].trim(), 10);
+  const nextLine = makeLineCursor(text);
+  const title = nextLine(), nLine = nextLine();
+  if (title === null || nLine === null) return bad('行数不足');
+  const n = parseInt(nLine.trim(), 10);
   if (!Number.isInteger(n) || n <= 0) return bad('第 2 行不是有效的原子数');
   const have = Math.min(n, 20);
   for (let i = 0; i < have; i++) {
-    if (!parseGroAtom(lines[2 + i])) return bad(`第 ${3 + i} 行不是合法原子行（固定列宽不匹配）`);
+    const L = nextLine();
+    if (L === null || !parseGroAtom(L)) return bad(`第 ${3 + i} 行不是合法原子行（固定列宽不匹配）`);
   }
-  const cellLine = lines[2 + n];
+  for (let i = have; i < n; i++) if (nextLine() === null) return bad('原子行数量不足');
+  const cellLine = nextLine();
   if (!cellLine || !groCell(cellLine)) return bad('缺少 3 或 9 个数值的盒向量行');
   return { ok: true, nat: n };
 }

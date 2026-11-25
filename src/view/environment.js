@@ -59,7 +59,8 @@ export function applyLights() {
 export function applyEnvIntensity() {
   const put = (m, base) => { if (m) { m.userData.envBase = base; m.envMapIntensity = base * state.envI; } };
   for (const p of session.panes) {
-    for (const m of molState(p).atomMats) put(m, 1.0);
+    // 保留 applyLookToMat 写入的 envBoost（玻璃 1.6×、哑光 0×），别重置为 1
+    for (const m of molState(p).atomMats) put(m, m.userData.envBase ?? 1);
     for (const e of p.isos) if (e.mesh && e.mesh.material) put(e.mesh.material, e.reflect * 1.5);
   }
 }

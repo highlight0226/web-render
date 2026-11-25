@@ -626,7 +626,7 @@ export function valenceAudit(atoms, bonds) {
  *   file      **只信文件**。有键级记录（explicit / conect-multi）→ 原样；
  *             只有连接（connectivity：标准 PDB / MS xsd·xtd）→ 沿用连接、只按距离判键级；
  *             什么都没有（none：xyz / cube / crd）→ **全单键，不再整套按距离推断**。
- *   distance  忽略文件，连接与键级都按距离重判。
+ *   distance / dynamic  忽略文件，连接与键级都按距离重判；dynamic 表示逐帧重算。
  *
  * 为什么 file+none 不再退回距离推断：这一档的语义就是「文件说什么就画什么」。
  * 早期为了让用户「在这一档也能看到多键」而自动推断，结果是同一份 xyz 在 file 与
@@ -635,7 +635,7 @@ export function valenceAudit(atoms, bonds) {
  *
  * @param {{Z:number, xyz:number[]}[]} atoms 已展开的原子（含周期镜像）
  * @param {{i:number,j:number,order:number,type:string}[]} base bondsFor() 的结果（显式键优先）
- * @param {'off'|'file'|'distance'} mode
+ * @param {'off'|'file'|'distance'|'dynamic'} mode
  * @param {{source?:string, kind?:string, valenceCap?:boolean, aromatic?:boolean,
  *          ringBudget?:number}} [opts]
  *   source: cube.bondOrderSource — 'explicit'（MDL/MOL2/CIF 带键级）/
@@ -661,7 +661,7 @@ export function applyBondOrderMode(atoms, base, mode = 'file', opts = {}) {
     // 键型交给 bonds.applyBondStyle 规范化（界面已无「键型」下拉）。
     bonds = single();
     from = '全部单键';
-  } else if (mode === 'distance') {
+  } else if (mode === 'distance' || mode === 'dynamic') {
     const r = perceiveBondOrders(atoms, {
       singleScale: opts.kind === 'pdb' ? GV_SCALE.singlePdb : GV_SCALE.single,
       valenceCap: opts.valenceCap,

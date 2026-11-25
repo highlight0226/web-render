@@ -944,5 +944,6 @@ for (const [name, ok, detail] of results) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  —  ' + detail : ''}`);
 }
 console.log(`\n${results.length - fail}/${results.length} passed`);
+await send('Target.closeTarget', { targetId });
 ws.close();
 process.exit(fail ? 2 : 0);

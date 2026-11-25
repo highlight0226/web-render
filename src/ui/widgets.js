@@ -218,7 +218,9 @@ function makeCellNum(opts) {
   };
   const commit = (force) => {
     if (!dirty && !force) return;
-    const v = Number(inp.value.trim());
+    const raw = inp.value.trim();
+    if (raw === '') { show(); dirty = false; return; }            // 清空 ≠ 0，恢复上次值
+    const v = Number(raw);
     if (!Number.isFinite(v)) { show(); dirty = false; return; }   // 非法输入 → 恢复上次值，不生效
     set(clamp(v));
     show();

@@ -286,5 +286,6 @@ const failed = results.filter(([, ok]) => !ok);
 console.log(`\n${'─'.repeat(60)}\n${results.length - failed.length}/${results.length} passed`);
 if (failed.length) console.log('失败项：' + failed.map(([n]) => n).join('、'));
 console.log(`载入 ${loadMs} ms / 重建 ${perf.buildMs.toFixed(0)} ms / draw call ${perf.calls} / 三角形 ${perf.triangles} / 实例 ${perf.instances}`);
+await send('Target.closeTarget', { targetId });
 ws.close();
 process.exit(failed.length ? 2 : 0);

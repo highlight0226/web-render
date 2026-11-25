@@ -15,7 +15,7 @@
 //   v4 = 对话式 agent
 
 /** 语义化版本号 */
-export const VERSION = '1.22.15';
+export const VERSION = '1.22.19';
 
 /** 版本线：v1 = 查看与渲染器 */
 export const LINE = 'v1';
@@ -27,7 +27,7 @@ export const APP_NAME = '分子 / 晶体 Web 查看器';
 export const TAGLINE = '交互预览 + 高清出图 + 多帧动画 + 3D/2D k-path';
 
 /** 发行日期（YYYY-MM-DD；改动发布时更新） */
-export const RELEASE_DATE = '2026-11-20';
+export const RELEASE_DATE = '2026-11-25';
 
 /** 是否为正式发行版（false 表示开发中的快照） */
 export const IS_RELEASE = true;

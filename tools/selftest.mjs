@@ -21,7 +21,7 @@ import { readCubeAuto, sniffCube, extOf, volStats } from '../src/io/cube_reader.
 import { listWriters } from '../src/io/writers.js';
 import { ATOM_LOOKS, ATOM_LOOK_NAMES, lookParamsFrom, MOL_DISP_DEFAULTS,
   CUSTOM_LOOK_DEFAULTS, state, ISO_PRESETS, ISO_PRESET_NAMES, isoPresetValues } from '../src/app/state.js';
-import { detectBonds, bondsFor, bondStrands, bondSegments, dashSpans, perpBasis, applyBondStyle,
+import { detectBonds, bondsFor, periodicBonds, crossCellBonds, isUnitFolded, bondStrands, bondSegments, dashSpans, perpBasis, applyBondStyle,
   AROM_INSET,
   localPlanePerp, buildBondPerps } from '../src/geom/bonds.js';
 import { polyacene, biphenyl, sixRingWithN, fiveRingWithNH, cyclohexane, overValentC, tropylium }
@@ -29,7 +29,8 @@ import { polyacene, biphenyl, sixRingWithN, fiveRingWithNH, cyclohexane, overVal
 import { orderFromDistance, perceiveBondOrders, perceiveOrdersOnBonds, applyBondOrderMode,
   kekulizeAromatic, ringInfo, ringDirs, isConjugatedBond, canPiAtom, valenceAudit, GV_SCALE, MULTI_BOND_Z,
   TYPICAL_VALENCE } from '../src/geom/bond_order.js';
-import { readXYZ, readMOL2, readMDL, readPDB, readCIF } from '../src/io/mol_reader.js';
+import { readXYZ, readMOL2, readMDL, readPDB, readCIF,
+  sniffXYZ, sniffPDB, sniffMOL2, sniffMDL, sniffCRD } from '../src/io/mol_reader.js';
 import { readXSD, readXTD, sniffXSD, sniffXTD, parseXML, registerMSFormats } from '../src/io/ms_reader.js';
 import { readGRO, sniffGRO } from '../src/io/mol_reader.js';
 import { readGromacsTop, attachGromacsTopology } from '../src/io/gromacs_top.js';
@@ -2038,6 +2039,71 @@ sec('结构导出：每种格式写出去都能被自己的读取器读回（rou
     listWriters(ctx).find(w => w.id === 'cif').write(ctx)), '');
 }
 
+// ---- 单胞无镜像的跨周期键 ----
+{
+  const C = [[5,0,0],[0,5,0],[0,0,5]];
+  const unit = [{ Z:6, xyz:[4.7,0,0] }, { Z:6, xyz:[0.1,0,0] }];
+  const cross = crossCellBonds(unit, C, [0,0,0], { explicit:null });
+  ok('单胞无镜像也能检测最小镜像跨胞键',
+    isUnitFolded(unit, C, [0,0,0]) && cross.length === 1 && cross[0].s[0] === 1,
+    JSON.stringify(cross));
+  const unf = [{ Z:6, xyz:[-2.3,0,0] }, { Z:6, xyz:[7.1,0,0] }];
+  ok('未折叠坐标不套用单胞跨键截断', isUnitFolded(unf, C, [0,0,0]) === false);
+}
+// ---- 大文本嗅探：不得对全文 split ----
+{
+  const big = 'X'.repeat(200000);
+  const pdb = 'ATOM      1  C   UNL     1       1.000   2.000   3.000  1.00  0.00           C\n'
+    + 'REMARK ' + big + '\nEND\n';
+  const mol2 = '@<TRIPOS>MOLECULE\nx\n1 0\n@<TRIPOS>ATOM\n1 C 0.0 0.0 0.0 C.3 1 UNL 0.0\n'
+    + '@<TRIPOS>BOND\n' + big + '\n';
+  const mdl = 'x\n  prog\n\n  1  0  0  0  0  0            999 V2000\n'
+    + '    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n'
+    + big + '\nM  END\n';
+  const crd = 'TITLE\n' + big + '\n';
+  const gro = 'title\n2\n    1ALA     N    1   1.000   2.000   3.000\n'
+    + '    2ALA    CA    2   4.000   5.000   6.000\n   5.0   5.0   5.0\n' + big;
+  const xyz = '1\n' + big + '\nC 0 0 0\n';
+  const orig = String.prototype.split;
+  let bigSplits = 0;
+  String.prototype.split = function (...args) {
+    if (this.length > 100000) bigSplits++;
+    return orig.apply(this, args);
+  };
+  try {
+    for (const [fn, text] of [[sniffXYZ,xyz],[sniffPDB,pdb],[sniffMOL2,mol2],
+                              [sniffMDL,mdl],[sniffCRD,crd],[sniffGRO,gro]]) fn(text);
+  } finally { String.prototype.split = orig; }
+  ok('大文本嗅探全程不对全文调用 split', bigSplits === 0, `bigSplits=${bigSplits}`);
+}
+// ---- 周期 ghost-shell 成键：与全镜像旧算法逐键一致 ----
+{
+  const C = [[5, 0, 0], [0, 5, 0], [0, 0, 5]];
+  const expand = (unit) => {
+    const atoms = [], images = [];
+    for (let a=-1; a<=1; a++) for (let b=-1; b<=1; b++) for (let c=-1; c<=1; c++) {
+      images.push([a, b, c]);
+      for (const t of unit) atoms.push({ Z:t.Z, xyz:[t.xyz[0]+a*5, t.xyz[1]+b*5, t.xyz[2]+c*5] });
+    }
+    return { atoms, images };
+  };
+  // 跨胞键：4.7 Å + 0.1 Å 经 +x 平移后相距 0.4 Å
+  const u1 = [{ Z:6, xyz:[4.7,0,0] }, { Z:6, xyz:[0.1,0,0] }];
+  const e1 = expand(u1);
+  const old1 = bondsFor(e1.atoms, { explicit:null });
+  const now1 = periodicBonds(u1, e1.atoms, { C, origin:[0,0,0], images:e1.images, explicit:null });
+  ok('ghost-shell 跨胞键与全镜像 detectBonds 完全一致',
+    now1.length === old1.length && JSON.stringify(now1) === JSON.stringify(old1),
+    `old=${old1.length} new=${now1.length} first=${JSON.stringify(now1[0])}`);
+  // 显式键：每个镜像复制一份，且优先于距离键
+  const u2 = [{ Z:6, xyz:[1,1,1] }, { Z:8, xyz:[2,1,1] }];
+  const e2 = expand(u2), ex = { bonds:[{ i:0, j:1, order:2, type:'solid' }], nat:2 };
+  const old2 = bondsFor(e2.atoms, { explicit:ex });
+  const now2 = periodicBonds(u2, e2.atoms, { C, origin:[0,0,0], images:e2.images, explicit:ex });
+  ok('ghost-shell 显式键按镜像复制且优先于距离键',
+    JSON.stringify(now2) === JSON.stringify(old2) && now2.length === 27,
+    `old=${old2.length} new=${now2.length}`);
+}
 // ---- CIF 显式键映射 / f 区金属–金属 ----
 {
   // 带 2 个对称操作的最小 CIF：Tb1 在原点，O1 在 x=0.2，_geom_bond 只覆盖不对称单元。
@@ -2056,6 +2122,35 @@ sec('结构导出：每种格式写出去都能被自己的读取器读回（rou
   ok('CIF 对称展开后不再使用未映射的 _geom_bond（回退距离判据）',
     rc.bondOrderSource === 'none' && !rc.bonds,
     `source=${rc.bondOrderSource} bonds=${rc.bonds && rc.bonds.length} atoms=${rc.atoms.length}`);
+}
+{
+  // 对称操作会重排原子但原子数不变（全轨道）时，也不能沿用原始 label→下标映射。
+  const cif2 = [
+    'data_t2', '_cell_length_a 8', '_cell_length_b 8', '_cell_length_c 8',
+    '_cell_angle_alpha 90', '_cell_angle_beta 90', '_cell_angle_gamma 90',
+    'loop_', '_symmetry_equiv_pos_as_xyz', "'x,y,z'", "'y,x,z'",
+    'loop_', '_atom_site_label', '_atom_site_type_symbol', '_atom_site_fract_x',
+    '_atom_site_fract_y', '_atom_site_fract_z',
+    'L1 C 0.2 0.3 0', 'L3 C 0.8 0.7 0', 'L2 C 0.3 0.2 0', 'L4 C 0.7 0.8 0',
+    'loop_', '_geom_bond_atom_site_label_1', '_geom_bond_atom_site_label_2', '_geom_bond_distance',
+    'L1 L2 1.4',
+  ].join('\n');
+  const rc2 = readCIF(cif2, 't2');
+  ok('CIF 全轨道但原子重排时仍忽略未映射的 _geom_bond',
+    rc2.bondOrderSource === 'none' && !rc2.bonds,
+    `source=${rc2.bondOrderSource} bonds=${rc2.bonds && rc2.bonds.length} atoms=${rc2.atoms.length}`);
+}
+{
+  const ctx = { name: 't', atoms: [{ Z: 8, label: 'O1', xyz: [1.25, 2.5, 3.75] }], cell: null };
+  const w = listWriters(ctx).find(x => x.id === 'pdb');
+  const line = w && w.write(ctx).split('\n').find(x => x.startsWith('ATOM'));
+  ok('PDB 导出符合固定列（resName/chain/坐标/元素不偏移）',
+    !!line && line.slice(12, 16) === 'O1  ' && line.slice(17, 20) === 'MOL'
+    && line.slice(21, 22) === 'A' && Math.abs(parseFloat(line.slice(30, 38)) - 1.25) < 1e-6
+    && Math.abs(parseFloat(line.slice(38, 46)) - 2.5) < 1e-6
+    && line.slice(76, 78) === ' O',
+    line ? JSON.stringify({name:line.slice(12,16), res:line.slice(17,20), chain:line.slice(21,22),
+      x:line.slice(30,38), y:line.slice(38,46), el:line.slice(76,78)}) : 'no-writer');
 }
 ok('f 区元素与金属的远距离接触不判成键（Tb–Tb / Tb–Nb），Tb–O 正常',
   shouldBond(65, 65, 3.84) === false && shouldBond(65, 41, 3.596) === false

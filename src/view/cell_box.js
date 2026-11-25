@@ -47,9 +47,10 @@ export function disposeCellBox(pane) {
     });
     grp.remove(g);
   };
+  const legacyInBoxes = st.cellGroup && [...st.boxes.values()].includes(st.cellGroup);
   for (const g of st.boxes.values()) drop(g);
+  if (st.cellGroup && !legacyInBoxes) drop(st.cellGroup);
   st.boxes.clear();
-  if (st.cellGroup && ![...st.boxes.values()].includes(st.cellGroup)) drop(st.cellGroup);
   st.cellGroup = null;
   for (const m of st.cellMats) m.dispose();
   st.cellMats = [];

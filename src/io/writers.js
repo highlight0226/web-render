@@ -96,6 +96,7 @@ registerWriter({
 // 单位一律 Å。有晶胞的格式要求 ctx.cell（完整晶胞向量）；无晶胞时菜单里自动不出现。
 const f6 = n => Number(n).toFixed(6);
 const f8_3 = n => Number(n).toFixed(3).padStart(8);   // PDB 固定列 %8.3f
+const f6_2 = n => Number(n).toFixed(2).padStart(6);   // PDB 固定列 %6.2f
 
 /** 按元素分组（POSCAR 要求同种元素相邻）：保持首次出现顺序 */
 function groupByElement(atoms) {
@@ -198,10 +199,13 @@ registerWriter({
       const nm = String(a.label || 'X').padEnd(4).slice(0, 4);
       const p = a.xyz;
       // 1-6 ATOM / 7-11 serial / 13-16 name / 18-20 resName / 22 chain / 23-26 resSeq / 31-38 xyz / 77-78 element
+      // PDB 固定列：1-6 ATOM / 7-11 serial / 13-16 name / 17 altLoc / 18-20 resName /
+      // 22 chain / 23-26 resSeq / 31-38 x / 39-46 y / 47-54 z / 55-60 occ / 61-66 temp / 77-78 element
+      const elem = symbolOfZ(a.Z || 0).toUpperCase().padStart(2).slice(-2);
       L.push('ATOM  ' + String(i + 1).padStart(5) + ' ' + nm
-        + 'MOL A' + String(1).padStart(4) + '    '
+        + ' MOL A' + String(1).padStart(4) + '    '
         + f8_3(p[0]) + f8_3(p[1]) + f8_3(p[2])
-        + '  1.00  0.00          ' + String(a.label || 'X').padStart(2).slice(-2));
+        + f6_2(1) + f6_2(0) + ' '.repeat(10) + elem);
     });
     for (const b of bondsOf(ctx)) {
       const i = b.i + 1, j = b.j + 1;

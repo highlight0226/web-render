@@ -346,13 +346,16 @@ export const MODE_NAMES = { bs: '球棍式', cpk: '空间填充(CPK)', stick: '�
  *              · 有连接（标准 PDB / MS xsd·xtd，source='connectivity'）→ **沿用文件连接、只按距离判键级**；
  *              · 无任何键信息（xyz / cube / crd，source='none'）→ **全单键，不做任何推断**
  *                （2026-11-13 用户要求：这一档的语义就是「文件说什么就画什么」）。
- *   distance 多键级（基于距离）：忽略文件一切键信息，按 GaussView 式阈值重判连接与键级（含单键）
+ *   distance 基于距离（静态）：忽略文件键信息，按 GaussView 式阈值重判连接与键级（含单键）；
+ *             在选中该档 / 参数变化时算一次并缓存，多帧播放用增量换帧复用键表。
+ *   dynamic  基于距离（动态）：同一套距离判据，但每一帧都重算键表（连接/键级随帧变化的结构用）。
  * 判据与调研依据见 geom/bond_order.js 文件头。
  */
 export const BOND_ORDER_MODES = {
   '全单键': 'off',
-  '多键级（基于文件）': 'file',
-  '多键级（基于距离）': 'distance',
+  '基于文件': 'file',
+  '基于距离（静态）': 'distance',
+  '基于距离（动态）': 'dynamic',
 };
 export const BOND_ORDER_MODE_NAMES = Object.fromEntries(
   Object.entries(BOND_ORDER_MODES).map(([k, v]) => [v, k]),

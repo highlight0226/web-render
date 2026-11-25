@@ -18,6 +18,7 @@ import { exportAnimationWebM, exportAnimationGIF, exportAnimationFrames } from '
 const RES_OPTS = [800, 1200, 1600, 2000, 3000, 4000];
 const ANIM_RES_OPTS = [320, 480, 640, 800, 1200];
 const FMT_OPTS = [['png', 'PNG（带透明通道）'], ['jpeg', 'JPEG'], ['bmp', 'BMP'], ['tif', 'TIFF']];
+let savedMultiExportMode = 'active';   // 分屏「输出范围」的上次选择，单窗打开弹窗不覆盖它
 const MODE_OPTS = [
   ['active', '当前子窗口'],
   ['each', '逐个渲染各子窗口'],
@@ -131,7 +132,13 @@ export function buildExportUI() {
     $('dQualityRow').style.display = (state.exportFmt === 'jpeg') ? '' : 'none';
     const single = state.split === 'single';
     $('dMode').disabled = single;               // 单窗没有"多窗口"可言
-    if (single) { state.exportMode = 'active'; $('dMode').value = 'active'; }
+    if (single) {
+      if (state.exportMode !== 'active') savedMultiExportMode = state.exportMode;
+      state.exportMode = 'active'; $('dMode').value = 'active';
+    } else {
+      state.exportMode = savedMultiExportMode;
+      $('dMode').value = savedMultiExportMode;
+    }
   };
   const openImg = () => { syncImgDialog(); showDlg('img'); };
 
@@ -142,6 +149,7 @@ export function buildExportUI() {
   $('dGo').addEventListener('click', () => {
     state.res = Number($('dRes').value) || 1600;
     state.exportFmt = $('dFmt').value;
+    if (!single) savedMultiExportMode = $('dMode').value;
     state.exportMode = $('dMode').value;
     state.exportQuality = Math.max(0.1, Math.min(1, Number($('dQuality').value) || 0.92));
     state.pngAlpha = $('dAlpha').checked;
