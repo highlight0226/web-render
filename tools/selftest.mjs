@@ -17,10 +17,12 @@ import {
   hillFormula, formulaWeight, composition, fmtConf, describe, tableSummary, EL,
 } from '../src/io/periodic_table.js';
 import { elementFromToken, elementStrict, speciesToZ } from '../src/io/elements.js';
+import { inv3 } from '../src/geom/linalg.js';
 import { readCubeAuto, sniffCube, extOf, volStats } from '../src/io/cube_reader.js';
 import { listWriters } from '../src/io/writers.js';
 import { ATOM_LOOKS, ATOM_LOOK_NAMES, lookParamsFrom, MOL_DISP_DEFAULTS,
   CUSTOM_LOOK_DEFAULTS, state, ISO_PRESETS, ISO_PRESET_NAMES, isoPresetValues } from '../src/app/state.js';
+import { registerChatAdapter, listChatAdapters, sendChat } from '../src/chat/index.js';
 import { detectBonds, bondsFor, periodicBonds, crossCellBonds, isUnitFolded, bondStrands, bondSegments, dashSpans, perpBasis, applyBondStyle,
   AROM_INSET,
   localPlanePerp, buildBondPerps } from '../src/geom/bonds.js';
@@ -34,7 +36,7 @@ import { readXYZ, readMOL2, readMDL, readPDB, readCIF,
 import { readXSD, readXTD, sniffXSD, sniffXTD, parseXML, registerMSFormats } from '../src/io/ms_reader.js';
 import { readGRO, sniffGRO } from '../src/io/mol_reader.js';
 import { readGromacsTop, attachGromacsTopology } from '../src/io/gromacs_top.js';
-import { encodeGIF } from '../src/io/gif_encoder.js';
+import { encodeGIF, encodeGIFAsync } from '../src/io/gif_encoder.js';
 import { createZip, ZIP_CRC32_FOR_TEST } from '../src/io/zip_writer.js';
 import { classifyCell, snapCellToSystem, standardVectors, reprojectAtoms, orientationDelta, orientBasis, CRYSTAL_SYSTEMS, systemFromITNumber } from '../src/geom/crystal.js';
 import { frameCount, frameAtoms, frameLabel, clampFrame, hasFrames, stepFrame, appendFrames }
@@ -1529,7 +1531,8 @@ sec('BB) detectBonds 空间哈希：结果与暴力 O(N²) 完全一致');
     for (let i = 0; i < atoms.length; i++) for (let j = i + 1; j < atoms.length; j++) {
       const a = atoms[i].xyz, b = atoms[j].xyz;
       const d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-      const cut = scale * (rcovOfZ(atoms[i].Z) + rcovOfZ(atoms[j].Z));
+      let cut = scale * (rcovOfZ(atoms[i].Z) + rcovOfZ(atoms[j].Z));
+      if (atoms[i].Z === 1 && atoms[j].Z === 1) cut = Math.max(cut, 0.85);
       if (d > min && d < cut && shouldBond(atoms[i].Z, atoms[j].Z, d, { scale, min })) out.push([i, j]);
     }
     return out;
@@ -1962,6 +1965,9 @@ sec('动画导出编码器（GIF / ZIP）');
   const magic = String.fromCharCode(...gif.slice(0, 6));
   ok('GIF89a 头 / 尾与循环扩展', magic === 'GIF89a' && gif[gif.length - 1] === 0x3b
     && gif.includes(0x21) && gif.includes(0xff), `${magic}/${gif.length}`);
+  const gifAsync = await encodeGIFAsync(frames, { width: w, height: h, fps: 10 }, 2);
+  ok('GIF 异步编码与同步编码字节完全一致',
+    gifAsync.length === gif.length && gifAsync.every((v, i) => v === gif[i]), `${gif.length}/${gifAsync.length}`);
   eq('CRC32 标准向量', ZIP_CRC32_FOR_TEST(new TextEncoder().encode('123456789')) >>> 0, 0xcbf43926);
   const blob = await createZip([{ name: 'frame_0000.png', blob: new Blob([new Uint8Array([1, 2, 3])]) }]);
   const head = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
@@ -2039,6 +2045,35 @@ sec('结构导出：每种格式写出去都能被自己的读取器读回（rou
     listWriters(ctx).find(w => w.id === 'cif').write(ctx)), '');
 }
 
+// ---- 斜胞分数坐标与 H-H 上限一致性 ----
+{
+  const C = [[4,0,0],[-2,3.464,0],[0,0,6]];
+  const p = (a,b,c) => [4*a-2*b, 3.464*b, 6*c];
+  const unit = [{ Z:6, xyz:p(0.12,0.3,0.5) }, { Z:6, xyz:p(0.88,0.3,0.5) }];
+  const cross = crossCellBonds(unit, C, [0,0,0], { explicit:null });
+  ok('斜胞跨胞键使用逆矩阵行向量，不误用列向量',
+    isUnitFolded(unit, C, [0,0,0]) && cross.length === 1 && cross[0].s[0] === -1,
+    JSON.stringify(cross));
+  ok('maxBondLength(1,1) 与 shouldBond 的 H2 例外一致', maxBondLength(1,1) >= 0.85,
+    String(maxBondLength(1,1)));
+}
+// ---- H2 判据与未折叠跨胞键 ----
+ok('H–H 0.779 Å 判为成键（真实 H2，共价半径×1.15 会漏）',
+  detectBonds([{ Z:1, xyz:[0,0,0] }, { Z:1, xyz:[0.779,0,0] }]).length === 1);
+{
+  const L = 12.4138, C = [[L,0,0],[0,L,0],[0,0,L]];
+  const unit = [
+    { Z:1, xyz:[1.8994320408, 10.2155512311, -2.412449056] },   // 末帧 H2 一端
+    { Z:1, xyz:[14.2576698921, 10.1406215259, 9.2281698468] },  // 另一端写在相邻镜像
+    { Z:8, xyz:[12.9, 2.0, 1.0] },
+    { Z:1, xyz:[-0.50, 2.0, 1.0] },
+  ];
+  const cross = crossCellBonds(unit, C, [0,0,0], { explicit:null });
+  ok('未折叠坐标的跨胞 H2 / OH 均被最小镜像检测',
+    cross.some(b => (b.i===0 && b.j===1) || (b.i===1 && b.j===0))
+    && cross.some(b => (b.i===2 && b.j===3) || (b.i===3 && b.j===2)),
+    JSON.stringify(cross));
+}
 // ---- 单胞无镜像的跨周期键 ----
 {
   const C = [[5,0,0],[0,5,0],[0,0,5]];
@@ -2215,6 +2250,75 @@ ok('未知预设回退到轻玻璃，字段完整',
   isoPresetValues('nope').transmission === 0 && isoPresetValues('nope').opacity === ISO_PRESETS.light.opacity
   && Object.keys(isoPresetValues('glass')).length === 10,
   JSON.stringify(isoPresetValues('nope')));
+
+// ---------------------------------------------------------------- 芳香环预算
+{
+  const atoms = Array.from({length:6}, (_,i) => ({ Z:6, xyz:[Math.cos(i*Math.PI/3)*1.4, Math.sin(i*Math.PI/3)*1.4, 0] }));
+  const bonds = atoms.map((_,i) => ({ i, j:(i+1)%6, order:1, type:'solid' }));
+  const lens = bonds.map((_,i) => Math.hypot(atoms[i].xyz[0]-atoms[(i+1)%6].xyz[0], atoms[i].xyz[1]-atoms[(i+1)%6].xyz[1]));
+  const r0 = ringInfo(atoms, bonds, lens, 0);
+  const r1 = ringInfo(atoms, bonds, lens, 200000);
+  ok('芳香环预算耗尽会写入 budgetExhausted',
+    r0.budgetExhausted === true && r1.budgetExhausted === false,
+    `r0=${r0.budgetExhausted} r1=${r1.budgetExhausted}`);
+}
+
+// ---------------------------------------------------------------- 2D crect BZ
+{
+  const g = 110 * Math.PI / 180, a = 4;
+  const C = [[a,0,0],[a*Math.cos(g), a*Math.sin(g),0],[0,0,20]];
+  const plan = planKPath2D(C);
+  const B = reciprocalVectors(C);
+  const areaConv = Math.abs(B[0][0]*B[1][1] - B[0][1]*B[1][0]);
+  const out = plan && plan.bz && plan.bz.vertices ? plan.bz.vertices.filter(v => {
+    let d = -1e9;
+    for (const G of plan.bz.planes) d = Math.max(d, v[0]*G[0] + v[1]*G[1] - (G[0]*G[0]+G[1]*G[1])/2);
+    return d > 1e-6;
+  }).length : -1;
+  ok('2D crect BZ 用原胞倒格矢：面积=2×常规胞倒格面积且点不越界',
+    !!plan && plan.bz.valid && Math.abs(plan.bz.volume / areaConv - 2) < 1e-6 && out === 0,
+    JSON.stringify({ area:plan && plan.bz && plan.bz.volume, conv:areaConv, out }));
+}
+
+// ---------------------------------------------------------------- CHGCAR 原地重排
+{
+  const txt = ['CHGCAR','1.0','1 0 0','0 1 0','0 0 1','C','1','Direct','0 0 0','2 2 2',
+    '1 2 3 4 5 6 7 8'].join('\n');
+  const r = readCubeAuto(txt, 'grid.chgcar');
+  ok('CHGCAR x-fastest → z-fastest 原地重排正确',
+    JSON.stringify(Array.from(r.cube.vol)) === JSON.stringify([1,5,3,7,2,6,4,8]),
+    JSON.stringify(Array.from(r.cube.vol)));
+}
+
+// ---------------------------------------------------------------- inv3 相对判据
+{
+  const mk = a => [[a,0,0],[0,a,0],[0,0,a]];
+  const big = inv3(mk(3)), small = inv3(mk(3e-6));
+  const flat = inv3([[1,0,0],[0,1,0],[1,1,0]]);
+  ok('inv3 均匀缩放不改变可逆性',
+    !!big && !!small && Math.abs(big[0][0] - 1/3) < 1e-12 && Math.abs(small[0][0] - 1/3e-6) < 1e-6,
+    `big=${JSON.stringify(big)} small=${JSON.stringify(small)}`);
+  ok('inv3 严格共面矩阵返回 null', flat === null, String(flat));
+}
+
+// ---------------------------------------------------------------- 体数据非法 token
+{
+  const vals = Array.from({ length:1000 }, (_, i) => i === 900 ? 'nan' : '1');
+  const txt = ['bad', 'late nan', '0 0 0 0', '10 1 0 0', '10 0 1 0', '10 0 0 1', vals.join(' ')].join('\n');
+  const r = readCubeAuto(txt, 'late_nan.cube');
+  ok('体数据后部非法 token 触发警告且不让游标卡死',
+    r.kind === 'cube' && Array.from(r.cube.vol).includes(NaN)
+      && r.cube.warnings.some(w => /非法数值/.test(w)),
+    `warn=${JSON.stringify(r.cube.warnings || [])} tail=${Array.from(r.cube.vol).slice(-3)}`);
+}
+
+// ---------------------------------------------------------------- chat 适配器
+sec('chat 适配器可用性');
+registerChatAdapter({ id:'selftest-chat', label:'selftest', available:()=>true, send:async()=> 'OK' });
+const chatListed = listChatAdapters().some(a => a.id === 'selftest-chat');
+const chatReply = await sendChat([], { adapterId:'selftest-chat' });
+ok('sendChat 使用真实适配器对象（不被 listChatAdapters 的浅拷贝破坏）',
+  chatListed && chatReply === 'OK', `listed=${chatListed} reply=${chatReply}`);
 
 // ---------------------------------------------------------------- 汇总
 sec('汇总');

@@ -109,6 +109,10 @@ export function readGromacsTop(text, name = 'topology.top') {
     const t = byName.get(r.name) || (molecules.length ? null : withAtoms[0]);
     if (!t) { warnings.push(`[ molecules ] 引用了未定义的 moleculetype「${r.name}」，已跳过`); continue; }
     const base = atoms.length;
+    const size = t.atoms.length || 0;
+    if (!Number.isFinite(size) || base + r.count * size > 2000000) {
+      throw new Error(`GROMACS 拓扑「${name}」展开原子数超过 2,000,000，拒绝继续`);
+    }
     for (let k = 0; k < r.count; k++) {
       for (const a of t.atoms) atoms.push(a);
       for (const [i, j] of t.bonds.concat(t.constraints)) pushBond(bonds, base + k * t.atoms.length + i, base + k * t.atoms.length + j);

@@ -16,16 +16,16 @@ function parse(txt){const par={};for(const l of txt.split('\n')){const p=l.trim(
 function planes(plan){if(plan.bz.planes&&plan.bz.planes.length)return plan.bz.planes;
   const V=plan.bz.vertices||[],pl=[];for(let i=0;i<V.length;i++){const A=V[i],B=V[(i+1)%V.length],M=[(A[0]+B[0])/2,(A[1]+B[1])/2,(A[2]+B[2])/2];if(Math.hypot(...M)>1e-12)pl.push(M.map(x=>2*x));}return pl;}
 function outside(k,pl){let d=-1e9;for(const G of pl){const v=k[0]*G[0]+k[1]*G[1]+k[2]*G[2]-(G[0]**2+G[1]**2+G[2]**2)/2;if(v>d)d=v;}return d;}
-let total=0,before=0,after=0;const bad=[];
+let total=0,before=0,after=0,skipped=0;const bad=[];
 for(const [label,dir,is2D] of [['2D','atest/layer_cif',true],['3D-layer','atest/layer_cif',false],['3D-kpath','atest/kpath_cif',false]]){
-  for(const fn of fs.readdirSync(dir).filter(f=>f.endsWith('.cif'))){const cell=parse(fs.readFileSync(path.join(dir,fn),'utf8'));if(!cell)continue;
-    const plan=is2D?planKPath2D(cell.C):planKPath(cell.C,{lattice:'auto',meta:cell.sg?{number:cell.sg}:null});if(!plan)continue;
+  for(const fn of fs.readdirSync(dir).filter(f=>f.endsWith('.cif'))){const cell=parse(fs.readFileSync(path.join(dir,fn),'utf8'));if(!cell){skipped++;continue;}
+    const plan=is2D?planKPath2D(cell.C):planKPath(cell.C,{lattice:'auto',meta:cell.sg?{number:cell.sg}:null});if(!plan){skipped++;continue;}
     const pl=planes(plan);
     for(const p of plan.points){total++;if(outside(p.cart,pl)>1e-6)before++;
       const folder=makeFolder(plan);const folded=folder.fold(p.cart);const d=outside(folded,pl);if(d>1e-6){after++;bad.push([label,fn,p.label,d.toFixed(4)]);}
     }
   }
 }
-console.log(`总点数 ${total}，折叠前越界 ${before}，折叠后越界 ${after}`);
+console.log(`总点数 ${total}，跳过文件 ${skipped}，折叠前越界 ${before}，折叠后越界 ${after}`);
 bad.slice(0,15).forEach(x=>console.log('  FAIL',x.join(' | ')));
-process.exit(after?2:0);
+process.exit((after || skipped || !total) ? 2 : 0);

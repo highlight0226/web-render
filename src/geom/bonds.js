@@ -21,7 +21,7 @@
 // 全部在这里算成**纯数据**，view/ 只负责把它变成 three.js 网格 —— 与分层约定一致。
 
 import { state } from '../app/state.js';
-import { shouldBond, rcovOfZ } from '../io/periodic_table.js';
+import { shouldBond, rcovOfZ, H_H_BOND_MAX } from '../io/periodic_table.js';
 import { axisMatrix, inv3 } from './linalg.js';
 
 /**
@@ -52,7 +52,7 @@ export function detectBonds(atoms, opts) {
   // 所以格子边长取这个最松上限后，只需检查自己 + 相邻 27 个桶。
   // 对 System_27 这种 12693 原子（外加周期镜像）的体系，这是加载/重建能否可用的关键。
   // 桶键用整数坐标拼字符串（坐标可以是负数，不能用位运算拼键）。
-  const cell = Math.max(0.5, 2 * scale * maxRc);
+  const cell = Math.max(0.9, 2 * scale * maxRc, H_H_BOND_MAX + 0.05);   // H–H 特例上限 0.85，桶不能比它小
   const useGrid = Number.isFinite(cell) && n >= 64;
   const buckets = new Map();
   const cells = useGrid ? new Int32Array(n * 3) : null;
@@ -72,7 +72,9 @@ export function detectBonds(atoms, opts) {
     const ai = atoms[i].xyz, aj = atoms[j].xyz;
     const dx = ai[0] - aj[0], dy = ai[1] - aj[1], dz = ai[2] - aj[2];
     const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    const cut = scale * (rc[i] + rc[j]);       // 超过 sum × scale 一定不成键
+    let cut = scale * (rc[i] + rc[j]);         // 超过上限一定不成键
+    // 与 shouldBond 的 H2 例外保持一致（否则会在粗筛阶段提前丢掉）
+    if (atoms[i].Z === 1 && atoms[j].Z === 1) cut = Math.max(cut, H_H_BOND_MAX);
     if (d <= min || d >= cut) return;
     if (shouldBond(atoms[i].Z, atoms[j].Z, d, o)) bonds.push([i, j]);
   };
@@ -417,14 +419,15 @@ export function bondsFor(atoms, opts) {
  * @param {object} opts { C, origin, images, explicit, scale, min, ionic }
  * @returns {{i:number,j:number,order:number,type:string}[]}
  */
-function detectUnitBonds(unit, C, origin, opts, maxDisp) {
+/** ghost 候选计划：返回归一化原子、晶面间距、层数、边界标记与候选数 */
+function cellGhostPlan(unit, C, origin, opts, maxDisp) {
   const o = opts || {};
   const inv = inv3(axisMatrix(C));
-  if (!inv || !unit || !unit.length) return [];
+  if (!inv || !unit || !unit.length) return null;
   const scale = (o.scale !== undefined) ? o.scale : state.bondScale;
   let maxRc = 0;
   for (const a of unit) maxRc = Math.max(maxRc, rcovOfZ(a.Z));
-  const cutoff = 2 * scale * maxRc;
+  const cutoff = Math.max(2 * scale * maxRc, H_H_BOND_MAX);
   const cr = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
   const dot = (a, b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
   const len = a => Math.sqrt(dot(a, a));
@@ -434,18 +437,43 @@ function detectUnitBonds(unit, C, origin, opts, maxDisp) {
     if (!isFinite(d) || d <= 0) return 1;
     return Math.min(Math.ceil(cutoff / d) + 1, Math.max(1, maxDisp ? maxDisp[k] : 1) + 1);
   });
-  const near = unit.map(a => {
-    const p = a.xyz, dx = p[0]-origin[0], dy = p[1]-origin[1], dz = p[2]-origin[2];
-    const f = [
-      inv[0][0]*dx + inv[1][0]*dy + inv[2][0]*dz,
-      inv[0][1]*dx + inv[1][1]*dy + inv[2][1]*dz,
-      inv[0][2]*dx + inv[1][2]*dy + inv[2][2]*dz,
-    ].map(x => x - Math.floor(x));
-    return f.map((x, k) => Math.min(x, 1-x) * h[k] <= cutoff);
+  const norm = unit.map(a => {
+    const dx = a.xyz[0]-origin[0], dy = a.xyz[1]-origin[1], dz = a.xyz[2]-origin[2];
+    const raw = [
+      inv[0][0]*dx + inv[0][1]*dy + inv[0][2]*dz,
+      inv[1][0]*dx + inv[1][1]*dy + inv[1][2]*dz,
+      inv[2][0]*dx + inv[2][1]*dy + inv[2][2]*dz,
+    ];
+    const k = raw.map(x => Math.floor(x));
+    const f = raw.map((x, i) => x - k[i]);
+    const p = [origin[0] + C[0][0]*f[0] + C[1][0]*f[1] + C[2][0]*f[2],
+               origin[1] + C[0][1]*f[0] + C[1][1]*f[1] + C[2][1]*f[2],
+               origin[2] + C[0][2]*f[0] + C[1][2]*f[1] + C[2][2]*f[2]];
+    return { atom: { Z:a.Z, xyz:p }, f, k };
   });
+  const near = norm.map(a => a.f.map((x, k) => Math.min(x, 1-x) * h[k] <= cutoff));
+  let count = 0;
+  near.forEach(flags => {
+    count++;                                  // 中央原子
+    if (!flags.some(Boolean)) return;
+    for (let n0=-rng[0]; n0<=rng[0]; n0++)
+      for (let n1=-rng[1]; n1<=rng[1]; n1++)
+        for (let n2=-rng[2]; n2<=rng[2]; n2++) {
+          const t = [n0, n1, n2];
+          if (t.some(Boolean) && t.every((v, k) => v === 0 || flags[k])) count++;
+        }
+  });
+  return { cutoff, h, rng, norm, near, count };
+}
+
+function detectUnitBonds(unit, C, origin, opts, maxDisp) {
+  const o = opts || {};
+  const plan = cellGhostPlan(unit, C, origin, o, maxDisp);
+  if (!plan) return [];
+  const { cutoff, h, rng, norm, near } = plan;
   const ghost = [], meta = [];
-  unit.forEach((a, u) => {
-    ghost.push(a); meta.push({ u, s: [0, 0, 0] });
+  norm.forEach((a, u) => {
+    ghost.push(a.atom); meta.push({ u, s: [0, 0, 0] });
     if (!near[u].some(Boolean)) return;
     for (let n0=-rng[0]; n0<=rng[0]; n0++)
       for (let n1=-rng[1]; n1<=rng[1]; n1++)
@@ -454,14 +482,17 @@ function detectUnitBonds(unit, C, origin, opts, maxDisp) {
           if (!t.some(Boolean)) continue;
           if (t.some((v, k) => v !== 0 && !near[u][k])) continue;
           const sh = periodicShiftLocal(C, n0, n1, n2);
-          ghost.push({ Z:a.Z, xyz:[a.xyz[0]+sh[0], a.xyz[1]+sh[1], a.xyz[2]+sh[2]] });
+          ghost.push({ Z:a.atom.Z,
+            xyz:[a.atom.xyz[0]+sh[0], a.atom.xyz[1]+sh[1], a.atom.xyz[2]+sh[2]] });
           meta.push({ u, s: t });
         }
   });
   const raw = detectBonds(ghost, o);
   const unitBonds = [], seen = new Set();
   const sign = s => { for (const v of s) if (v) return v > 0 ? 1 : -1; return 0; };
-  const add = (i, j, rel) => {
+  const add = (i, j, relNorm) => {
+    // 归一化后 j 的镜像相对 i 的平移 relNorm，换回原始坐标还要补 k_i - k_j。
+    const rel = [0,1,2].map(a => relNorm[a] + norm[i].k[a] - norm[j].k[a]);
     const k = `${i},${j},${rel.join(',')}`;
     if (seen.has(k)) return;
     seen.add(k); unitBonds.push({ i, j, s:rel });
@@ -497,9 +528,9 @@ export function isUnitFolded(unit, C, origin) {
   for (const a of unit) {
     const dx = a.xyz[0]-o[0], dy = a.xyz[1]-o[1], dz = a.xyz[2]-o[2];
     const f = [
-      inv[0][0]*dx + inv[1][0]*dy + inv[2][0]*dz,
-      inv[0][1]*dx + inv[1][1]*dy + inv[2][1]*dz,
-      inv[0][2]*dx + inv[1][2]*dy + inv[2][2]*dz,
+      inv[0][0]*dx + inv[0][1]*dy + inv[0][2]*dz,
+      inv[1][0]*dx + inv[1][1]*dy + inv[1][2]*dz,
+      inv[2][0]*dx + inv[2][1]*dy + inv[2][2]*dz,
     ];
     if (f.some(x => x < -eps || x > 1 + eps)) return false;
   }
@@ -509,8 +540,49 @@ export function isUnitFolded(unit, C, origin) {
 /** 单胞显示（无周期镜像）时的最小镜像跨胞键：返回 {i,j,s}（s 非 0） */
 export function crossCellBonds(unit, C, origin, opts) {
   if (!C || !unit || !unit.length) return [];
-  return detectUnitBonds(unit, C, origin || [0,0,0], opts, [3,3,3])
+  const o = origin || [0,0,0];
+  const plan = cellGhostPlan(unit, C, o, opts, [3,3,3]);
+  // 用「实际展开原子数」比较两条路径；回退路径已按 plan.rng 展开，不再是固定 27 镜像。
+  if (plan) {
+    const directCount = unit.length * plan.rng.reduce((m, r) => m * (2 * r + 1), 1);
+    if (directCount < plan.count) return directCrossBonds(unit, C, o, opts, plan.rng);
+  }
+  return detectUnitBonds(unit, C, o, opts, [3,3,3])
     .filter(b => b.s.some(Boolean));
+}
+
+/** 直接展开 plan.rng 范围内的镜像取跨胞键（ghost 候选更多时的快速回退） */
+function directCrossBonds(unit, C, origin, opts, rng) {
+  const r = (rng || [1,1,1]).map(x => Math.max(0, x));
+  const meta = [], atoms = [];
+  for (let n0=-r[0]; n0<=r[0]; n0++)
+    for (let n1=-r[1]; n1<=r[1]; n1++)
+      for (let n2=-r[2]; n2<=r[2]; n2++) {
+        const s = [n0, n1, n2], sh = periodicShiftLocal(C, n0, n1, n2);
+        unit.forEach((a, u) => {
+          meta.push({ u, s });
+          atoms.push({ Z:a.Z, xyz:[a.xyz[0]+sh[0], a.xyz[1]+sh[1], a.xyz[2]+sh[2]] });
+        });
+      }
+  const raw = detectBonds(atoms, opts || {});
+  const out = [], seen = new Set();
+  const sign = s => { for (const v of s) if (v) return v > 0 ? 1 : -1; return 0; };
+  const add = (i, j, rel) => {
+    const k = `${i},${j},${rel.join(',')}`;
+    if (seen.has(k)) return;
+    seen.add(k); out.push({ i, j, s:rel });
+  };
+  for (const [a, b] of raw) {
+    const ma = meta[a], mb = meta[b];
+    const rel = [mb.s[0]-ma.s[0], mb.s[1]-ma.s[1], mb.s[2]-ma.s[2]];
+    if (ma.u < mb.u) add(ma.u, mb.u, rel);
+    else if (ma.u > mb.u) add(mb.u, ma.u, [-rel[0], -rel[1], -rel[2]]);
+    else if (rel.some(Boolean)) {
+      const sg = sign(rel);
+      add(ma.u, mb.u, sg < 0 ? [-rel[0], -rel[1], -rel[2]] : rel);
+    }
+  }
+  return out.filter(b => b.s.some(Boolean));
 }
 
 /**

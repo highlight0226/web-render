@@ -24,7 +24,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$rootFull = [IO.Path]::GetFullPath($Root)
+$rootFull = [IO.Path]::GetFullPath($Root).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+if ([string]::IsNullOrEmpty($rootFull)) { $rootFull = [IO.Path]::GetPathRoot($Root) }
 if (-not (Test-Path -LiteralPath $rootFull -PathType Container)) {
   Write-Host "Root not found: $rootFull" -ForegroundColor Red
   exit 1
@@ -141,7 +142,7 @@ try {
       $full = [IO.Path]::GetFullPath((Join-Path $rootFull $rel))
 
       # path traversal guard: the resolved absolute path must stay inside the root
-      if (-not $full.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) {
+      if (-not ($full -eq $rootFull -or $full.StartsWith($rootFull + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase))) {
         Send-Text $stream 403 'Forbidden' 'text/plain; charset=utf-8'
         Write-Host "403 $target"
         continue

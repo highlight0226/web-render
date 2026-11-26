@@ -54,8 +54,18 @@ export function addFineTuneInline(controller, step) {
  * @param {string} label 轴标签（x/y/z）
  * @param {() => void} onChange 任一侧改动后的回调
  */
-export function addRangeRow(folder, obj, loProp, hiProp, label, onChange) {
-  const clamp = v => Math.max(-6, Math.min(6, Math.round(Number(v) || 0)));
+export function addRangeRow(folder, obj, loProp, hiProp, label, onChange, opts) {
+  const o = opts || {};
+  const includeZero = !!o.includeZero;   // 周期范围必须包含本胞 0：lo<=0、hi>=0
+  const clampOne = (v, prop) => {
+    let n = Math.max(-6, Math.min(6, Math.round(Number(v) || 0)));
+    if (includeZero) n = (prop === loProp) ? Math.min(0, n) : Math.max(0, n);
+    return n;
+  };
+  if (includeZero) {
+    obj[loProp] = clampOne(obj[loProp], loProp);
+    obj[hiProp] = clampOne(obj[hiProp], hiProp);
+  }
   const row = document.createElement('div'); row.className = 'perRow';
   const lab = document.createElement('span'); lab.className = 'perLab'; lab.textContent = label;
   row.appendChild(lab);
@@ -67,8 +77,8 @@ export function addRangeRow(folder, obj, loProp, hiProp, label, onChange) {
     const inp = document.createElement('input'); inp.type = 'text'; inp.inputMode = 'numeric'; inp.className = 'perNum'; inp.value = obj[prop]; inp.title = tip;
     const plus = document.createElement('button'); plus.type = 'button'; plus.className = 'perBtn'; plus.textContent = '＋';
     wrap.append(minus, inp, plus);
-    const set = delta => { const v = clamp(Number(inp.value || 0) + delta); inp.value = v; obj[prop] = v; if (onChange) onChange(); };
-    const commit = () => { obj[prop] = clamp(inp.value); inp.value = obj[prop]; if (onChange) onChange(); };
+    const set = delta => { const v = clampOne(Number(inp.value || 0) + delta, prop); inp.value = v; obj[prop] = v; if (onChange) onChange(); };
+    const commit = () => { obj[prop] = clampOne(inp.value, prop); inp.value = obj[prop]; if (onChange) onChange(); };
     minus.addEventListener('click', () => set(-1));
     plus.addEventListener('click', () => set(1));
     inp.addEventListener('change', commit);
@@ -80,9 +90,9 @@ export function addRangeRow(folder, obj, loProp, hiProp, label, onChange) {
   const sep = document.createElement('span'); sep.className = 'perMark'; sep.textContent = '..';
   const grp = document.createElement('span'); grp.className = 'perGroup';
   grp.append(
-    makeNum(loProp, '−x 方向下限（含 0 = 仅单元本身）'),
+    makeNum(loProp, includeZero ? `${label} 方向下限：必须 ≤0（0 = 仅单元本身）` : '−x 方向下限（含 0 = 仅单元本身）'),
     sep,
-    makeNum(hiProp, '+x 方向上限（含 0 = 仅单元本身）')
+    makeNum(hiProp, includeZero ? `${label} 方向上限：必须 ≥0（0 = 仅单元本身）` : '+x 方向上限（含 0 = 仅单元本身）')
   );
   row.append(lab, grp);
   folder.$children.appendChild(row);          // 放进文件夹的可折叠内容区

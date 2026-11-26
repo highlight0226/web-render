@@ -147,6 +147,7 @@ export function buildExportUI() {
     $('dQualityRow').style.display = (state.exportFmt === 'jpeg') ? '' : 'none';
   });
   $('dGo').addEventListener('click', () => {
+    const single = state.split === 'single';
     state.res = Number($('dRes').value) || 1600;
     state.exportFmt = $('dFmt').value;
     if (!single) savedMultiExportMode = $('dMode').value;

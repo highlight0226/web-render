@@ -153,46 +153,51 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_traj.xyz`)) {
   const inc = await ev(`(() => {
     const V = __viewer, p = V.session.active, c = p.cubes[p.molCube];
     const view = p.mol.views.get(c), mesh = view.meshByKey.get('atoms-ball-Z6');
+    const sig = bs => bs.map(b => b.i+','+b.j+','+(b.order||1)+','+(b.type||'solid')).sort().join('|');
     const before = { mesh:mesh.uuid, geo:mesh.geometry.uuid, mat:mesh.material.uuid,
-                     bonds:view.stats.bonds, z:mesh.instanceMatrix.array[14] };
+                     sig:sig(view.stats.bonds), z:mesh.instanceMatrix.array[14] };
     V.frames.goto(1);
-    const mesh2 = view.meshByKey.get('atoms-ball-Z6');
+    const view2 = p.mol.views.get(c), mesh2 = view2.meshByKey.get('atoms-ball-Z6');
     const out = { sameMesh:before.mesh === mesh2.uuid, sameGeo:before.geo === mesh2.geometry.uuid,
-             sameMat:before.mat === mesh2.material.uuid, sameBonds:before.bonds === view.stats.bonds,
-             zChanged:Math.abs(mesh2.instanceMatrix.array[14] - before.z) > 1e-6,
+             sameMat:before.mat === mesh2.material.uuid, sameBonds:before.sig === sig(view2.stats.bonds),
+             z:mesh2.instanceMatrix.array[14],
+             zChanged:Math.abs(mesh2.instanceMatrix.array[14] - 0.5) < 1e-6,
              frame:p.molDisp.get(c).frameIndex };
     V.frames.goto(0);   // 后续断言从默认第 0 帧继续
     return out;
   })()`);
-  check('goto 增量换帧：实例网格/几何/材质/键表不变，只改坐标矩阵',
-    inc.sameMesh && inc.sameGeo && inc.sameMat && inc.sameBonds && inc.zChanged && inc.frame === 1,
+  check('小体系无显式键换帧全量重建，键表正确且坐标更新',
+    !inc.sameMesh && inc.sameBonds && inc.zChanged && inc.frame === 1,
     JSON.stringify(inc));
 
   const stc = await ev(`(() => {
     const V = __viewer, p = V.session.active, c = p.cubes[p.molCube];
     V.state.bondOrderMode = 'distance'; V.buildMolecule();
     let view = p.mol.views.get(c);
-    const before = view.meshByKey.get('atoms-ball-Z6').uuid, bonds = view.stats.bonds;
+    const sig = bs => bs.map(b => b.i+','+b.j).sort().join('|');
+    const before = view.meshByKey.get('atoms-ball-Z6').uuid, sig0 = sig(view.stats.bonds);
     V.frames.goto(1);
     view = p.mol.views.get(c);
-    const same = before === view.meshByKey.get('atoms-ball-Z6').uuid && bonds === view.stats.bonds;
+    const same = before !== view.meshByKey.get('atoms-ball-Z6').uuid && sig0 === sig(view.stats.bonds);
     V.state.bondOrderMode = 'file'; V.buildMolecule(); V.frames.goto(0);
     return { same };
   })()`);
-  check('distance（静态）换帧复用键表，走增量更新', stc.same === true, JSON.stringify(stc));
+  check('无显式键的小体系多帧走全量重建，键表按当前帧刷新', stc.same === true, JSON.stringify(stc));
 
   const fb = await ev(`(() => {
     const V = __viewer, p = V.session.active, c = p.cubes[p.molCube];
     V.state.bondOrderMode = 'dynamic'; V.buildMolecule();
     let view = p.mol.views.get(c);
-    const before = view.meshByKey.get('atoms-ball-Z6').uuid;
+    const before = view.meshByKey.get('atoms-ball-Z6').uuid, bonds0 = view.stats.bonds;
     V.frames.goto(1);
     view = p.mol.views.get(c);
     const after = view.meshByKey.get('atoms-ball-Z6').uuid;
+    const recomputed = bonds0 !== view.stats.bonds;
     V.state.bondOrderMode = 'file'; V.buildMolecule(); V.frames.goto(0);
-    return { rebuilt: before !== after };
+    return { rebuilt: before !== after, recomputed };
   })()`);
-  check('dynamic 键级档每帧重算键表（回退全量重建）', fb.rebuilt === true, JSON.stringify(fb));
+  check('dynamic 键级档每帧重算键表并重建几何',
+    fb.recomputed === true && fb.rebuilt === true, JSON.stringify(fb));
 
   const vis = await ev(`__viewer.U.frameFolder.domElement.style.display`);
   check('多帧文件 → 「多帧 Frames」面板可见', vis === '', `display="${vis}"`);
@@ -491,7 +496,7 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_syn.cube`)) {
     return 1;
   })()`);
   // setCubeCell 会触发重建，等一帧再读；连续跑多脚本时偶发读不到 c.cell
-  await new Promise(res => setTimeout(res, 250));
+  await new Promise(res => setTimeout(res, 500));
   const link = await ev(`(() => {
     const c = __viewer.store.cubes[__viewer.state.molCube];
     const C = __viewer.cell.vectors(c);
@@ -986,10 +991,41 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_cross_cell.cif`)) {
     xb.bonds === 1 && xb.rods > 0, JSON.stringify(xb));
 }
 
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/_mini_cell.cif`)) {
+  const locked = await ev(`(() => {
+    const V = __viewer, p = V.session.active, c = p.cubes[p.molCube];
+    c.symState = c.symState || {};
+    c.symState.manual = { system:'cubic', pointGroup:'m-3', SG:221, locked:true };
+    const inp = V.U.cellParamCtrls[0].domElement.querySelector('input');
+    inp.value = '12.4138';
+    inp.dispatchEvent(new Event('input', { bubbles:true }));
+    inp.dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', bubbles:true, cancelable:true }));
+    return { a:c.cell.a, b:c.cell.b, c:c.cell.c };
+  })()`);
+  check('立方锁定时只改 a 会把 12.4138 精确广播给 b/c',
+    locked.a === 12.4138 && locked.b === 12.4138 && locked.c === 12.4138, JSON.stringify(locked));
+}
+
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/_mini_cell.cif`)) {
+  const lim = await ev(`(() => {
+    const V = __viewer, row = V.U.periodicRows[0], inps = row.querySelectorAll('input');
+    inps[0].value = '2'; inps[0].dispatchEvent(new Event('change', { bubbles:true }));
+    const lo = V.state.molP.xLo;
+    inps[1].value = '-3'; inps[1].dispatchEvent(new Event('change', { bubbles:true }));
+    const hi = V.state.molP.xHi;
+    inps[0].value = '0'; inps[0].dispatchEvent(new Event('change', { bubbles:true }));
+    inps[1].value = '0'; inps[1].dispatchEvent(new Event('change', { bubbles:true }));
+    return { lo, hi };
+  })()`);
+  check('周期范围下限被限制 ≤0、上限被限制 ≥0',
+    lim.lo === 0 && lim.hi === 0, JSON.stringify(lim));
+}
+
 console.log('\n' + '─'.repeat(60));
 const bad = results.filter(r => !r[1]);
 console.log(`${results.length - bad.length}/${results.length} passed`);
 if (bad.length) { console.log('失败：'); for (const b of bad) console.log('  - ' + b[0] + '  ' + (b[2] || '')); }
 await send('Target.closeTarget', { targetId });
 ws.close();
-process.exit(bad.length ? 2 : 0);
+if (!results.length) { console.log('FAIL 零断言覆盖：没有执行任何 check'); }
+process.exit((bad.length || !results.length) ? 2 : 0);

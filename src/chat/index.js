@@ -43,11 +43,11 @@ export function listChatAdapters() {
  * @param {{adapterId?:string, onDelta?:(t:string)=>void, signal?:AbortSignal}} [opts]
  */
 export async function sendChat(messages, opts = {}) {
-  const list = listChatAdapters();
-  if (!list.length) throw new Error('没有可用的对话适配器（先用 registerChatAdapter 注册）');
-  const id = opts.adapterId || list[0].id;
-  const a = ADAPTERS.find(x => x.id === id);
-  if (!a) throw new Error(`未找到对话适配器：${id}`);
+  const available = ADAPTERS.filter(a => { try { return a.available(); } catch { return false; } });
+  if (!available.length) throw new Error('没有可用的对话适配器（先用 registerChatAdapter 注册）');
+  const id = opts.adapterId || available[0].id;
+  const a = available.find(x => x.id === id);
+  if (!a) throw new Error(`未找到可用对话适配器：${id}`);
   return a.send(messages, { onDelta: opts.onDelta, signal: opts.signal });
 }
 

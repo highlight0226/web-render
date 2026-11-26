@@ -15,7 +15,6 @@ export const hooks = {
    * 否则定时器会继续引用已销毁的 cube → 永久泄漏并持续空转）。
    */
   stopAllPlay() {},
-  stopPanePlay() {},
 
   /** 停掉某个子窗口里所有分子的播放（切窗口时调，避免后台定时器改错窗口） */
   stopPanePlay() {},

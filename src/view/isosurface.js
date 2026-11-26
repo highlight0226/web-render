@@ -19,6 +19,7 @@
 import * as THREE from 'three';
 import { state, RAMPS, ISO_PRESETS, isoPresetValues, PERIODIC_CAP_ISO } from '../app/state.js';
 import { store, nextIsoId, firstGridCube } from '../app/store.js';
+import { session } from '../app/session.js';
 import { status, showBusy, hideBusy, busyYield } from '../app/status.js';
 import { hooks } from '../app/hooks.js';
 import { emit, EV } from '../app/bus.js';
@@ -44,6 +45,7 @@ export function newIso(o = {}) {
     matPreset: ISO_PRESETS[o.matPreset] ? o.matPreset : 'light',
     ...isoPresetValues(o.matPreset || 'light'),
     mesh: null, vals: null, info: null,
+    pane: session.active,        // 创建它的子窗口：异步重建时不能挂到后来切换的活动窗
     // ---- 界面相关（由 ui/gui.js 填充；这里置空是为了字段齐全、便于序列化）----
     folder: null, loCtrl: null, hiCtrl: null, isoCtrl: null,
     periodic: { xLo: 0, xHi: 0, yLo: 0, yHi: 0, zLo: 0, zHi: 0 },
@@ -53,6 +55,9 @@ export function newIso(o = {}) {
   return e;
 }
 
+/** 等值面所属子窗口的 group；旧数据没有 pane 字段时回退到当前 S.root */
+function isoGroup(e) { return (e && e.pane && e.pane.group) ? e.pane.group : S.root; }
+
 /** 数据着色时材质基色必须是白色（顶点色才是真正的颜色） */
 const isTint = (e) => e.colorMode === 'data';
 
@@ -61,11 +66,11 @@ const isTint = (e) => e.colorMode === 'data';
  * ⚠ 必须同时 dispose **材质**：主网格与周期镜像共享同一个材质，只在这里释放一次；
  *   此前只 dispose geometry，每次改阈值/来源都会新建材质而不回收 → GPU 内存持续增长。
  */
-function dropMesh(mesh) {
+function dropMesh(mesh, e) {
   if (!mesh) return;
   if (mesh.geometry) mesh.geometry.dispose();
   if (mesh.material) mesh.material.dispose();
-  S.root.remove(mesh);
+  isoGroup(e).remove(mesh);
 }
 
 /** 按 e 的材质字段造材质（预设只负责填字段，之后可逐项微调） */
@@ -130,7 +135,7 @@ export function rebuildIso(e) {
 /** 移除等值面的周期镜像克隆（共享主网格的几何/材质，故只从场景移除、不释放资源） */
 export function removeIsoClones(e) {
   if (!e.periodicClones) e.periodicClones = [];
-  for (const m of e.periodicClones) S.root.remove(m);
+  for (const m of e.periodicClones) isoGroup(e).remove(m);
   e.periodicClones = [];
 }
 
@@ -155,7 +160,7 @@ export function applyIsoPeriodic(e) {
         m.position.set(sh[0], sh[1], sh[2]);
         m.renderOrder = 2;
         m.visible = e.visible;
-        S.root.add(m);
+        isoGroup(e).add(m);
         e.periodicClones.push(m);
       }
   status(`等值面 #${e.id}：追加 ${e.periodicClones.length} 个周期镜像（与主网格对齐）`);
@@ -176,7 +181,7 @@ export function rebuildIsoNow(e) {
   if (src.hasGrid === false) {                 // 纯分子文件：没有体数据，抽不出等值面
     e.info = null; e.vals = null;
     removeIsoClones(e);
-    dropMesh(e.mesh); e.mesh = null;
+    dropMesh(e.mesh, e); e.mesh = null;
     status(`等值面 #${e.id}：数值来源「${src.name}」是纯分子文件，没有格点数据，无法绘制等值面（请改选含体数据的文件）`);
     emit(EV.ISO_CHANGED, { iso: e });
     return;
@@ -193,7 +198,7 @@ export function rebuildIsoNow(e) {
   e._wrap = wrap;
   if (e.mesh) {
     removeIsoClones(e);              // 先移除镜像克隆（共享 geometry/材质），再释放主网格
-    dropMesh(e.mesh);
+    dropMesh(e.mesh, e);
     e.mesh = null;
   }
   if (!geometry) {
@@ -205,7 +210,7 @@ export function rebuildIsoNow(e) {
   const m = new THREE.Mesh(geometry, makeIsoMat(e));
   m.renderOrder = 2;                 // 透明壳层最后画
   m.visible = e.visible;
-  S.root.add(m);
+  isoGroup(e).add(m);
   e.mesh = m; e.info = info; e.vals = info.vals;
   if (info.vals) { e.lo = info.lo; e.hi = info.hi; }
   applyIsoPeriodic(e);               // 依据 e.periodic 追加周期镜像（共享几何/材质，与主网格对齐）
@@ -238,7 +243,7 @@ export function autoRangeIso(e) {
 /** 释放一条等值面的全部资源（不动 store.isos 数组本身；folder 由 UI 侧销毁） */
 export function disposeIso(e) {
   removeIsoClones(e);
-  dropMesh(e.mesh); e.mesh = null;
+  dropMesh(e.mesh, e); e.mesh = null;
   if (e.folder) { e.folder.destroy(); e.folder = null; }
 }
 

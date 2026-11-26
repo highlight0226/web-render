@@ -18,7 +18,7 @@ import { buildCustomLookUI, setCustomVisible, atomLookOptions, bindAtomLookCtrl,
   beginCustomEdit, endCustomEdit, syncAtomLookDeleteButton } from './custom_look_ui.js';
 import {
   state, MODES, BG_MODES, BG_DIRS, BG_FITS, PROJ_MODES, ATOM_COLORS, ATOM_LOOK_NAMES,
-  RAMPS, ISO_PRESET_NAMES, ISO_PRESET_OPTIONS, CELL_MODES, BOND_ORDER_MODES, LOD_MODES,
+  RAMPS, ISO_PRESET_NAMES, ISO_PRESET_OPTIONS, CELL_MODES, BOND_ORDER_MODES, LOD_MODES, molDispFor,
 } from '../app/state.js';
 import { store, molOptions, gridOptions } from '../app/store.js';
 import { session } from '../app/session.js';
@@ -164,7 +164,9 @@ export function buildGUI() {
   // 配色：球/棍是材质着色 → 就地改色（不重建几何）；线式是顶点色 → 必须重建
   U.molFolder.add(state, 'atomColor', ATOM_COLORS).name('原子配色').onChange(() => {
     updateAtomColor();
-    if (state.molMode === 'line') buildMolecule();
+    // 线式分子的颜色烘在顶点色里；同窗其它分子为 line 时也要重建，不能只看活动分子来源
+    const anyLine = store.cubes.some(c => (molDispFor(session.active, c) || {}).molMode === 'line');
+    if (anyLine) buildMolecule();
   });
   // 成键比例：共价半径和的倍数上限。调大能补上长一点的键（金属-金属、氢键争议键），
   // 调小能去掉勉强够得着的接触。改完必须重建（键的几何要重算）。
@@ -222,7 +224,7 @@ export function buildGUI() {
   U.molPeriodicFolder = U.cellFolder;      // 兼容旧脚本：它就是合并后的同一面板
   const rebP = () => { buildMolecule(); };
   const mkR = (l, h, lab) => {
-    const row = addRangeRow(U.cellFolder, state.molP, l, h, lab, rebP);
+    const row = addRangeRow(U.cellFolder, state.molP, l, h, lab, rebP, { includeZero:true });
     U.periodicRows.push(row); return row;
   };
   mkR('xLo', 'xHi', 'x'); mkR('yLo', 'yHi', 'y'); mkR('zLo', 'zHi', 'z');
@@ -294,7 +296,7 @@ export function buildGUI() {
     const cell = addCellParamRow(U.cellFolder, label, {
       get: () => CE[key],
       set: v => { CE[key] = v; },
-      onCommit: () => applyCellEdit('params'),
+      onCommit: () => applyCellEdit('params', key),
       step, min, max, digits: 4,
       title: `${label}：输入数值后按回车才生效；两侧的 −/＋ 每次 ${step}，点击立即生效`,
     });
@@ -686,10 +688,18 @@ function atomBox(atoms) {
  * 把面板当前这一侧的输入写回 cube（另一侧由 setCubeCell → hooks.refreshCellUI 自动回填）。
  * @param {'params'|'vectors'} mode 用户正在操作的是哪一种形式
  */
-function applyCellEdit(mode) {
+function applyCellEdit(mode, editedKey) {
   const c = store.cubes[state.molCube];
   if (!c) return;
   if (!CE.enabled) { refreshCellUI(); return; }
+  // 锁定晶系时 setCubeCell 会按理想约束吸附；立方取 a/b/c 平均。
+  // 用户只改其中一条边时，先把这条边广播给受约束的其它边，否则新值会被旧值拉回均值。
+  const lock = c.symState && c.symState.manual;
+  if (mode === 'params' && lock && lock.locked && ['a','b','c'].includes(editedKey)) {
+    const v = CE[editedKey];
+    if (lock.system === 'cubic') { CE.a = CE.b = CE.c = v; }
+    else if (lock.system === 'tetragonal' && (editedKey === 'a' || editedKey === 'b')) { CE.a = CE.b = v; }
+  }
   let C = null;
   if (mode === 'vectors') {
     C = CELL_VEC_KEYS.map(ks => ks.map(k => Number(CE[k]) || 0));
@@ -1297,7 +1307,7 @@ export function makeIsoFolder(e) {
   // ---- 周期性显示：「要不要补边」变了要重跑 MC；只是镜像数量增减 → 平移克隆即可 ----
   const fp = f.addFolder('周期性显示');
   const rebP = () => { if (isoNeedsWrap(e) !== !!e._wrap) rebuildIso(e); else applyIsoPeriodic(e); };
-  const mkR = (l, h, lab) => addRangeRow(fp, e.periodic, l, h, lab, rebP);
+  const mkR = (l, h, lab) => addRangeRow(fp, e.periodic, l, h, lab, rebP, { includeZero:true });
   mkR('xLo', 'xHi', 'x'); mkR('yLo', 'yHi', 'y'); mkR('zLo', 'zHi', 'z');
   fp.close();
 

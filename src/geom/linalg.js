@@ -23,12 +23,17 @@ export function inv3(m) {
   const [g, h, i] = [m[2][0], m[2][1], m[2][2]];
   const A = (e * i - f * h), B = -(d * i - f * g), C = (d * h - e * g);
   const det = a * A + b * B + c * C;
-  // NaN/Infinity 也必须拒绝：否则返回 NaN 矩阵，调用方以为拿到了合法逆矩阵
-  if (!isFinite(det) || Math.abs(det) < 1e-12) return null;
+  // 相对判据：det 的量纲是 Å³，绝对 1e-12 会把整体缩放的小晶胞误判为奇异。
+  const n0 = Math.hypot(m[0][0], m[1][0], m[2][0]);
+  const n1 = Math.hypot(m[0][1], m[1][1], m[2][1]);
+  const n2 = Math.hypot(m[0][2], m[1][2], m[2][2]);
+  const scale = n0 * n1 * n2;
+  if (!isFinite(det) || !isFinite(scale) || scale === 0 || Math.abs(det) <= 1e-12 * scale) return null;
   const s = 1 / det;
-  return [
+  const out = [
     [A * s, (c * h - b * i) * s, (b * f - c * e) * s],
     [B * s, (a * i - c * g) * s, (c * d - a * f) * s],
     [C * s, (b * g - a * h) * s, (a * e - b * d) * s],
   ];
+  return out.every(row => row.every(Number.isFinite)) ? out : null;
 }

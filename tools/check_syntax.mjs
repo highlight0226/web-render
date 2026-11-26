@@ -50,4 +50,4 @@ for (const f of files) {
 }
 
 console.log(`ESM 语法检查：${files.length} 个文件，失败 ${bad}`);
-process.exit(bad ? 1 : 0);
+process.exit(bad ? 1 : (files.length ? 0 : 2));

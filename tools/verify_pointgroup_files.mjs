@@ -50,8 +50,8 @@ function readXYZ(path) {
 }
 
 if (!existsSync(DIR)) {
-  console.log(`（跳过：${DIR} 不存在）`);
-  process.exit(0);
+  console.error(`FAIL：${DIR} 不存在（夹具缺失，不能算通过）`);
+  process.exit(2);
 }
 
 let pass = 0, fail = 0, skip = 0;
@@ -60,12 +60,12 @@ for (const f of files) {
   const name = f.replace(/\.xyz$/i, '');
   const exp = EXPECT[name];
   const atoms = readXYZ(`${DIR}/${f}`);
-  if (!atoms) { console.log(`SKIP  ${name}（无法解析）`); skip++; continue; }
+  if (!atoms) { console.log(`FAIL  ${name}（无法解析）`); fail++; continue; }
   // 大体系（C60 60 原子）容差按原子数收紧，与 GUI 默认一致
   const tol = atoms.length > 40 ? 0.08 : 0.1;
   const r = analyzePointGroup(atoms, { tolerance: tol, maxN: 12 });
   const got = r ? r.schoenflies : 'null';
-  if (!exp) { console.log(`INFO  ${name.padEnd(22)} ${String(got).padEnd(6)} ${r?.nOps ?? '-'} ops（未登记期望值）`); skip++; continue; }
+  if (!exp) { console.log(`FAIL  ${name.padEnd(22)} 未登记期望值（got=${got}）`); fail++; continue; }
   const ok = got === exp.group;
   ok ? pass++ : fail++;
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name.padEnd(22)} got=${String(got).padEnd(6)} want=${exp.group.padEnd(6)} ops=${r?.nOps ?? '-'}  ${exp.note}`);

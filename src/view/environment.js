@@ -27,7 +27,9 @@ export const ENV = {
 /** 初始化灯光 + 环境反射贴图（在 initScene 之后调用一次） */
 export function initEnvironment() {
   ENV.pmrem = new THREE.PMREMGenerator(S.renderer);
-  ENV.envTex = ENV.pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  const room = new RoomEnvironment();
+  try { ENV.envTex = ENV.pmrem.fromScene(room, 0.04).texture; }
+  finally { room.dispose(); }
   S.scene.environment = ENV.envTex;
 
   ENV.ambLight = new THREE.AmbientLight(0xffffff, state.amb);
@@ -138,10 +140,14 @@ export function applyBackground() {
 }
 
 /** 载入背景图片（拖进来的图片 / 「背景图片…」按钮） */
+let bgLoadSeq = 0;
 export function loadBgImage(file) {
+  const seq = ++bgLoadSeq;
   const url = URL.createObjectURL(file);
   const img = new Image();
+  const done = () => URL.revokeObjectURL(url);
   img.onload = () => {
+    if (seq !== bgLoadSeq) { done(); return; }   // 已被更新的选择取代：丢弃旧图
     const t = new THREE.Texture(img);
     t.colorSpace = THREE.SRGBColorSpace;
     t.minFilter = t.magFilter = THREE.LinearFilter;
@@ -151,9 +157,9 @@ export function loadBgImage(file) {
     state.bgImage = file.name; state.bgMode = 'image';
     applyBackground();
     status(`背景图片：${file.name}（${img.width}×${img.height}）`);
-    URL.revokeObjectURL(url);
+    done();
   };
-  img.onerror = () => { URL.revokeObjectURL(url); fail('背景图片读取失败：' + file.name); };
+  img.onerror = () => { done(); if (seq === bgLoadSeq) fail('背景图片读取失败：' + file.name); };
   img.src = url;
 }
 

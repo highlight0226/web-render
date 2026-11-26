@@ -453,4 +453,5 @@ console.log(`\n${'─'.repeat(60)}\n${results.length - failed.length}/${results.
 if (failed.length) console.log('失败项：' + failed.map(([n]) => n).join('、'));
 await send('Target.closeTarget', { targetId });
 ws.close();
-process.exit(failed.length ? 2 : 0);
+if (!results.length) { console.log('FAIL 零断言覆盖：没有执行任何 check'); }
+process.exit((failed.length || !results.length) ? 2 : 0);

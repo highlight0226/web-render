@@ -68,7 +68,7 @@ function strip(src) {
 
 // 收集全项目 export 的函数名 → 这些是"跨模块可用"的候选
 const exported = new Map();
-for (const f of walk(path.resolve(root, 'src'))) {
+for (const f of dirs.flatMap(d => walk(path.resolve(root, d)))) {
   const code = strip(fs.readFileSync(f, 'utf8'));
   for (const m of code.matchAll(/\bexport\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g)) {
     if (!exported.has(m[1])) exported.set(m[1], []);
@@ -81,7 +81,7 @@ for (const f of walk(path.resolve(root, 'src'))) {
 }
 
 let bad = 0;
-for (const f of walk(path.resolve(root, 'src'))) {
+for (const f of dirs.flatMap(d => walk(path.resolve(root, d)))) {
   const raw = fs.readFileSync(f, 'utf8');
   const code = strip(raw);
   const imported = new Set();

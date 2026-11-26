@@ -155,10 +155,16 @@ export function planKPath2D(C, opts = {}) {
   const clsR = reduce ? classify2D(Cr) : cls;
   if (!clsR.key) return null;
   const d = defs2D(clsR.key, clsR.a, clsR.b, clsR.gamma);
-  const B = reciprocalVectors(Cr);            // 规划用约化胞的倒格矢
+  // crect 的常规胞是带心的，BZ 必须用**原胞**的倒格矢；否则面积只有真实值的一半。
+  const Cplan = (clsR.key === 'crect')
+    ? [[(Cr[0][0]+Cr[1][0])/2, (Cr[0][1]+Cr[1][1])/2, (Cr[0][2]+Cr[1][2])/2],
+       [(Cr[1][0]-Cr[0][0])/2, (Cr[1][1]-Cr[0][1])/2, (Cr[1][2]-Cr[0][2])/2],
+       Cr[2]]
+    : Cr;
+  const B = reciprocalVectors(Cplan);         // 规划用约化/原胞的倒格矢
   const Bcell = reciprocalVectors(C);         // 导出仍反算回**原始晶胞**的倒格矢基
   if (!B || !Bcell) return null;
-  const bz = firstBZ2D(Cr, { shell: Math.max(1, Math.min(3, Math.round(opts.shell || 2))), B });
+  const bz = firstBZ2D(Cplan, { shell: Math.max(1, Math.min(3, Math.round(opts.shell || 2))), B });
   if (!bz) return null;
   const toFracCell = makeKToFrac(Bcell);
   const points = [];

@@ -52,13 +52,17 @@ function makeLineReader(text) {
   };
 }
 
+/** 浏览器安全上限：单个体数据数组约 120 MB；CHGCAR 还会重排/降采样 */
+export const MAX_VOXELS = 3e7;
+
 /** 手写数字扫描器：支持 1.0 / .5 / -1.2E-05 / 1.0D-05，不产生临时字符串 */
 function parseVolume(text, start, count) {
   const out = new Float32Array(count);
   const len = text.length;
-  let p = start, k = 0;
+  let p = start, k = 0, invalid = 0;
   const isWS = (c) => c === 32 || c === 10 || c === 13 || c === 9;
   while (p < len && k < count) {
+    const p0 = p;
     while (p < len && isWS(text.charCodeAt(p))) p++;
     if (p >= len) break;
     // 可选符号
@@ -96,9 +100,40 @@ function parseVolume(text, start, count) {
       }
       v = v * Math.pow(10, eneg * e);
     }
+    if (p === p0) {                              // 一个字符都没消费：非法 token，跳过并留 NaN
+      invalid++; out[k++] = NaN; p++; continue;
+    }
     out[k++] = v;
   }
+  out.invalid = invalid;
   return out;
+}
+
+/** 把 x-fastest 的体数据原地重排成 z-fastest（viewer 约定），只额外用 1 bit/格点 */
+function reorderXFastToZFast(raw, nx, ny, nz) {
+  const n = raw.length;
+  const visited = new Uint8Array(n);
+  const destOf = (src) => {
+    const ix = src % nx;
+    const rest = (src - ix) / nx;
+    const iy = rest % ny;
+    const iz = (rest - iy) / ny;
+    return ix * (ny * nz) + iy * nz + iz;
+  };
+  for (let start = 0; start < n; start++) {
+    if (visited[start]) continue;
+    let cur = start, val = raw[cur];
+    for (;;) {
+      visited[cur] = 1;
+      const dest = destOf(cur);
+      if (dest === start) { raw[dest] = val; break; }
+      const tmp = raw[dest];
+      raw[dest] = val;
+      val = tmp;
+      cur = dest;
+    }
+  }
+  return raw;
 }
 
 /** 判断一行是否「nat + 原点 xyz」——用于兼容「1 行注释」(标准 Gaussian/cubegen) 与
@@ -190,6 +225,7 @@ function dataPosOf(text, lines) {
 export function readCube(text, name) {
   const c = readCubeText(text, name);
   c.vol = parseVolume(text, c.dataPos, c.n);
+  if (c.vol.invalid) c.warnings = [...(c.warnings || []), `体数据含 ${c.vol.invalid} 个非法数值，已按 NaN 跳过`];
   delete c.dataPos;
 
   // 静电势类（LOCPOT / ESP / 电位）保持原值（eV），不随密度做 e/Bohr³↔e/Å³ 换算。
@@ -418,13 +454,12 @@ export function readCHGCAR(text, name) {
   const [nx, ny, nz] = grid;
   const n = nx * ny * nz;
   if (![nx, ny, nz].every(v => v >= 1 && v <= 2000)) throw new Error(`CHGCAR 网格尺寸异常：${nx}×${ny}×${nz}`);
-  if (n > 2e8) throw new Error(`CHGCAR 格点总数 ${n} 过大（>2×10⁸）`);
+  if (n > MAX_VOXELS) throw new Error(`CHGCAR 格点总数 ${n} 过大（>3×10⁷）`);
 
   const raw = parseVolume(text, p, n);                // 第一块体数据（总电荷/势；自旋第二块忽略）
-  const vol = new Float32Array(n);
-  for (let iz = 0; iz < nz; iz++) for (let iy = 0; iy < ny; iy++) for (let ix = 0; ix < nx; ix++) {
-    vol[ix * (ny * nz) + iy * nz + iz] = raw[ix + nx * (iy + ny * iz)];   // x最内→viewer(轴2最内) 重排
-  }
+  if (raw.invalid) warnings.push(`体数据含 ${raw.invalid} 个非法数值，已按 NaN 跳过`);
+  // x 最内 → viewer 轴 2 最内。原地按置换环重排，不再额外分配一份完整 Float32Array。
+  const vol = reorderXFastToZFast(raw, nx, ny, nz);
 
   // VASP 把电荷密度写成 ρ(r)·V_cell（体数据值 × 单元体积 = 真实电荷密度），需在 viewer 里除回单元体积，
   // 得到 e/Å³（与 VESTA 一致）。LOCPOT 是静电势(eV)，保持原值（也匹配 VESTA）。
@@ -714,7 +749,7 @@ export function sniffCube(text) {
   }
   if (dims[0] < 1 || dims[1] < 1 || dims[2] < 1) return bad(`格点数异常：${dims.join('×')}`);
   const n = dims[0] * dims[1] * dims[2];
-  if (!isFinite(n) || n > 2e8) return bad(`格点总数 ${n} 过大（>2×10⁸），不像正常的 cube`);
+  if (!isFinite(n) || n > MAX_VOXELS) return bad(`格点总数 ${n} 过大（>3×10⁷），不像正常的 cube`);
 
   for (let i = 0; i < nat; i++) {
     const t = nextLine().trim().split(/\s+/);

@@ -23,6 +23,7 @@ function getWorker() {
   worker.onerror = (e) => {
     for (const p of pending.values()) p.reject(new Error(e.message || '对称性 Worker 异常'));
     pending.clear();
+    try { worker.terminate(); } catch (_) { /* 已退出 */ }
     worker = null;
   };
   return worker;

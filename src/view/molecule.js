@@ -401,6 +401,19 @@ function addAtomsTo(col, atoms, bonds, mode, opts, disp) {
       const bd = applyBondStyle(raw);
       const perp = perps ? perps.get(`${raw.i},${raw.j}`) : undefined;
       const sides = sidesMap ? sidesMap.get(`${raw.i},${raw.j}`) : undefined;
+      // 手动给无盒 XYZ 指定晶胞后，跨胞键的另一端可能写在相邻镜像里（坐标未折叠）。
+      // 有 shift 时把 j 端平移到 i 端所在胞，并补一个 ghost 原子，否则键会画成穿盒长棍。
+      if (!truncate && raw.shift && opts.C && !raw.ghostDrawn) {
+        const s = raw.shift, sh = [0,1,2].map(k =>
+          s[0]*opts.C[0][k] + s[1]*opts.C[1][k] + s[2]*opts.C[2][k]);
+        const bj = { Z: aj.Z, xyz: [aj.xyz[0]+sh[0], aj.xyz[1]+sh[1], aj.xyz[2]+sh[2]] };
+        if (mode === 'bs' || mode === 'cpk') {
+          const base = (mode === 'cpk') ? vdwOfZ(bj.Z) : ballRadius(bj.Z);
+          pushMatrix(col.spheres, bj.Z, sphereMatrix(bj.xyz, base * disp.ballScale));
+        }
+        addBondTo(col, ai, bj, bd, disp.bondRadius, sep, perp, sides);
+        continue;
+      }
       if (truncate) {
         const stubs = bondCrossStubs(ai.xyz, aj.xyz, opts.C, opts.origin);
         if (stubs) {   // 跨周期键：从每个原子沿真实键方向画到晶胞壁（A→壁、B→壁），不再穿盒相连
@@ -448,8 +461,14 @@ function addLines(atoms, bonds, opts, disp) {
   for (const raw of bonds) {
     if (raw.i >= atoms.length || raw.j >= atoms.length) continue;
     const bd = applyBondStyle(raw);
-    const ai = atoms[raw.i], aj = atoms[raw.j];
-    const ci = colorOf(ai.Z, disp.atomColor), cj = colorOf(aj.Z, disp.atomColor);
+    const ai = atoms[raw.i], aj0 = atoms[raw.j];
+    let aj = aj0;
+    if (!truncate && raw.shift && opts.C) {
+      const sh = raw.shift;
+      const d = [0,1,2].map(k => sh[0]*opts.C[0][k] + sh[1]*opts.C[1][k] + sh[2]*opts.C[2][k]);
+      aj = { Z:aj0.Z, xyz:[aj0.xyz[0]+d[0], aj0.xyz[1]+d[1], aj0.xyz[2]+d[2]] };
+    }
+    const ci = colorOf(ai.Z, disp.atomColor), cj = colorOf(aj0.Z, disp.atomColor);
     if (truncate) {
       const stubs = bondCrossStubs(ai.xyz, aj.xyz, opts.C, opts.origin);
       if (stubs) {   // 跨周期键：截断成两截（A→壁、B→壁），整截用各自原子色
@@ -512,6 +531,50 @@ function prepareFrameScene(c, disp, fi) {
     canPeriodic, plan, periodic };
 }
 
+/** 大体系才用 ghost-shell：小胞基准慢约 3×，且非折叠坐标小胞会漏键 */
+const GHOST_MIN_ATOMS = 20000;
+
+/** 按当前帧的显示原子重新构建键表（全量重建与逐帧拓扑复查共用） */
+function detectFrameBonds(c, disp, sc) {
+  const explicit = explicitOf(c, sc.unit.length);
+  const hasExplicit = !!(explicit && explicit.bonds && explicit.bonds.length);
+  let rawBonds = sc.periodic
+    ? (sc.atoms.length >= GHOST_MIN_ATOMS
+        ? periodicBonds(sc.unit, sc.atoms, { C:sc.C, origin:sc.origin, images:sc.images, explicit })
+        : bondsFor(sc.atoms, { explicit }))
+    : bondsFor(sc.atoms, { explicit });
+  const unitCross = !sc.periodic && sc.C && sc.wrapMode === 'off' && !hasExplicit;
+  if (unitCross) {
+    const seen = new Set(rawBonds.map(b => `${Math.min(b.i,b.j)},${Math.max(b.i,b.j)}`));
+    for (const b of crossCellBonds(sc.unit, sc.C, sc.origin, { explicit })) {
+      const k = `${Math.min(b.i,b.j)},${Math.max(b.i,b.j)}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      rawBonds.push({ i:b.i, j:b.j, order:1, type:'solid', cross:true, shift:b.s });
+    }
+  }
+  const boOpts = {
+    source: c.bondOrderSource, kind: c.kind,
+    aromatic: disp.bondAromatic !== false,
+    valenceCap: true,
+  };
+  const bo = applyBondOrderMode(sc.atoms, rawBonds, disp.bondOrderMode || 'file', boOpts);
+  // applyBondOrderMode 会重建 bond 对象，把跨胞平移量带回去供渲染端点使用
+  const shiftByKey = new Map(rawBonds.filter(b => b.shift)
+    .map(b => [`${Math.min(b.i,b.j)},${Math.max(b.i,b.j)}`, b.shift]));
+  const bonds = bo.bonds.map(b => {
+    const sh = shiftByKey.get(`${Math.min(b.i,b.j)},${Math.max(b.i,b.j)}`);
+    return sh ? { ...b, shift:sh } : b;
+  });
+  return { bonds, rawBonds, bo, unitCross, foldedForStubs: unitCross && isUnitFolded(sc.unit, sc.C, sc.origin) };
+}
+
+/** 键表拓扑签名（含键级/键型/跨胞平移）；换帧时用它决定增量还是全量 */
+function bondSig(bonds) {
+  return bonds.map(b => `${b.i},${b.j},${b.order || 1},${b.type || 'solid'},${(b.shift || []).join('/')}`)
+    .sort().join('|');
+}
+
 /** 几何无关的显示参数指纹：这些变了必须全量重建；帧号故意不在里面 */
 function topologyKeyFor(c, disp) {
   return JSON.stringify({
@@ -550,37 +613,11 @@ function renderOneMolecule(c, disp, pane, st, opts) {
   const sc = prepareFrameScene(c, disp, fi);
   const { base, nFrames, C, origin, wrapMode, wrapStats, plan, periodic, unit, atoms, images, canPeriodic } = sc;
 
-  const explicit = explicitOf(c, unit.length);
-  // ghost-shell 只在展开后原子多时才划算：kpath_cif 这类小晶胞基准反而慢约 3×，
-  // 且非折叠坐标的小胞会漏键；小体系直接沿用旧的全镜像判据，保证正确性与原速度。
-  const GHOST_MIN_ATOMS = 20000;
-  let rawBonds = periodic
-    ? (atoms.length >= GHOST_MIN_ATOMS
-        ? periodicBonds(unit, atoms, { C, origin, images, explicit })
-        : bondsFor(atoms, { explicit }))
-    : bondsFor(atoms, { explicit });
-  // 单胞显示（无镜像）且坐标已折叠进盒子：补最小镜像跨胞键，画成到边界的两截。
-  // 未折叠的超晶胞（如 MS 原始坐标）不适用，避免误截断本来就在胞外的结构。
-  const unitCross = !periodic && C && wrapMode === 'off' && isUnitFolded(unit, C, origin);
-  if (unitCross) {
-    const seen = new Set(rawBonds.map(b => `${Math.min(b.i,b.j)},${Math.max(b.i,b.j)}`));
-    for (const b of crossCellBonds(unit, C, origin, { explicit })) {
-      const k = `${Math.min(b.i,b.j)},${Math.max(b.i,b.j)}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      rawBonds.push({ i:b.i, j:b.j, order:1, type:'solid', cross:true });
-    }
-  }
-  const boOpts = {
-    source: c.bondOrderSource, kind: c.kind,
-    aromatic: disp.bondAromatic !== false,
-    valenceCap: true,                       // 价态约束恒开，不是显示选项
-  };
-  const bo = applyBondOrderMode(atoms, rawBonds, disp.bondOrderMode || 'file', boOpts);
-  const bonds = bo.bonds;
+  const detected = detectFrameBonds(c, disp, sc);
+  const { bonds, rawBonds, bo, foldedForStubs } = detected;
   const perps = buildBondPerps(atoms, bonds);
   const sides = aromSides(bo.aromDirs, perps);
-  const drawOpts = { truncateCross: (wrapMode === 'atom' || unitCross), C, origin, perps, sides };
+  const drawOpts = { truncateCross: (wrapMode === 'atom' || foldedForStubs), C, origin, perps, sides };
 
   // 大体系 LOD 是窗口级设置（对所有分子一致）
   const lodMode = state.atomLod || 'auto';
@@ -610,6 +647,7 @@ function renderOneMolecule(c, disp, pane, st, opts) {
     st.atomMats.push(...mats);
   } else {
     for (const m of mats) m.dispose();
+    if (lines) { lines.geometry.dispose(); lines.material.dispose(); }
   }
 
   // ---- 状态栏文案（只给活动分子打；其它分子不刷状态栏）----
@@ -729,17 +767,32 @@ export function updateMoleculeFrame(cube, opts = {}) {
   const sc = prepareFrameScene(cube, disp, fi);
   const mode = disp.bondOrderMode || 'file';
   const src = cube.bondOrderSource || 'none';
-  // 距离键级 / 仅连接表结构会随坐标重新推断键；这类帧不能复用拓扑。
-  // distance（静态）已缓存键表，可增量换帧；dynamic / connectivity 需逐帧重算
-  const dynamicBonds = (mode === 'dynamic' || (src === 'connectivity' && mode !== 'off'));
-  if (opts.force || dynamicBonds
-      || view.topologyKey !== topologyKeyFor(cube, disp)
+  if (opts.force || view.topologyKey !== topologyKeyFor(cube, disp)
       || !sameElementSig(sc.atoms, view.elements)) return false;
 
-  const bonds = view.stats.bonds;
+  // 文件无显式键时，连接本身就是按坐标推的；AIMD 反应帧必须逐帧复查拓扑。
+  // 若复查发现键表没变仍走增量；变了才回退全量重建。
+  const mayChange = (mode === 'dynamic' || (src === 'connectivity' && mode !== 'off')
+    || (src === 'none' && frameCount(cube) > 1 && mode !== 'off'));
+  // 小体系里拓扑检测本身就是瓶颈（AIMD 192 原子实测：复查+增量 9.1 ms > 全量 7.2 ms），
+  // 直接全量重建反而更快；大体系才值得复查拓扑后走增量。
+  if (mayChange && sc.atoms.length < GHOST_MIN_ATOMS) return false;
+  let bonds = view.stats.bonds;
+  let aromDirs = view.stats.aromDirs;
+  let detected = null;
+  if (mayChange) {
+    detected = detectFrameBonds(cube, disp, sc);
+    if (bondSig(detected.bonds) !== bondSig(view.stats.bonds)) return false;
+    bonds = detected.bonds;
+    aromDirs = detected.bo.aromDirs;
+    view.stats.bonds = bonds;
+    view.stats.boStats = detected.bo.boStats;
+    view.stats.aromDirs = aromDirs;
+  }
   const perps = buildBondPerps(sc.atoms, bonds);
-  const sides = aromSides(view.stats.aromDirs, perps);
-  const drawOpts = { truncateCross: (sc.wrapMode === 'atom'), C: sc.C, origin: sc.origin, perps, sides };
+  const sides = aromSides(aromDirs, perps);
+  const drawOpts = { truncateCross: (sc.wrapMode === 'atom'
+    || (detected && detected.foldedForStubs)), C: sc.C, origin: sc.origin, perps, sides };
   const col = newCollector();
   addAtomsTo(col, sc.atoms, bonds, disp.molMode, drawOpts, disp);
 
@@ -781,7 +834,7 @@ export function updateMoleculeFrame(cube, opts = {}) {
   const tag = `第 ${fi} / ${frameCount(cube) - 1} 帧${flab ? `（${flab}）` : ''}`;
   view.text = view.text.replace(/第 \d+ \/ \d+ 帧(（[^）]*）)?/, tag);
   if (cube === store.cubes[state.molCube]) {
-    st.perps = perps; st.aromSides = sides;
+    st.bonds = bonds; st.perps = perps; st.aromSides = sides;
     if (!opts.silent) status(view.text);
   }
   renderOnce();

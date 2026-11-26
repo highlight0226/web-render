@@ -17,7 +17,7 @@ import { exportPNG } from './export_png.js';
 import { gotoFrame } from './actions.js';
 import { frameCount, frameLabel } from '../geom/frames.js';
 import { pickSaveHandle, writeBlobToDisk } from '../io/save_blob.js';
-import { encodeGIF } from '../io/gif_encoder.js';
+import { encodeGIFAsync } from '../io/gif_encoder.js';
 import { createZip } from '../io/zip_writer.js';
 
 const MAX_FRAMES = 600;
@@ -199,7 +199,7 @@ export async function exportAnimationGIF(sink) {
   await busyYield();
   let blob;
   try {
-    const gif = encodeGIF(frames, { width: size, height: size, fps });
+    const gif = await encodeGIFAsync(frames, { width: size, height: size, fps });
     blob = new Blob([gif], { type: 'image/gif' });
   } catch (e) {
     fail(`GIF 编码失败：${e.message || e}`);

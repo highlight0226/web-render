@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { state } from './state.js';
 import { store } from './store.js';
-import { status } from './status.js';
+import { status, fail } from './status.js';
 import { hooks } from './hooks.js';
 import { S } from '../view/scene.js';
 import { frameCamera, setViewPreset, setProjection } from '../view/camera.js';
@@ -58,7 +58,10 @@ export function showMenu(ev) {
   const add = (label, fn) => {
     const b = document.createElement('button');
     b.textContent = label;
-    b.onclick = () => { menu.style.display = 'none'; fn(); };
+    b.onclick = () => {
+      menu.style.display = 'none';
+      Promise.resolve().then(fn).catch(e => fail(String((e && e.message) || e)));
+    };
     menu.appendChild(b);
   };
   const head = t => { const d = document.createElement('div'); d.className = 'mh'; d.textContent = t; menu.appendChild(d); };

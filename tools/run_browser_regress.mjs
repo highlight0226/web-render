@@ -43,7 +43,11 @@ async function resetPage() {
     const page = tabs.find(x => x.type === 'page' && x.webSocketDebuggerUrl);
     if (!page) return;
     const ws = new WebSocket(page.webSocketDebuggerUrl);
-    await new Promise(r => ws.addEventListener('open', r, { once: true }));
+    await new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error('CDP reset timeout')), 3000);
+      ws.addEventListener('open', () => { clearTimeout(t); res(); }, { once:true });
+      ws.addEventListener('error', e => { clearTimeout(t); rej(e); }, { once:true });
+    });
     ws.send(JSON.stringify({ id: 1, method: 'Page.enable' }));
     ws.send(JSON.stringify({ id: 2, method: 'Page.navigate', params: { url: 'about:blank' } }));
     await sleep(250);
@@ -107,8 +111,9 @@ if (await portBusy(PORT)) {
       const root=${JSON.stringify(root)};
       http.createServer((q,s)=>{
         let u=decodeURIComponent(q.url.split('?')[0]);
+        if(u.split(/[\\/]/).includes('..')){s.writeHead(403).end();return;}
         const f=p.join(root,u);
-        if(!f.startsWith(root)){s.writeHead(403).end();return;}
+        if(!(f===root || f.startsWith(root+p.sep))){s.writeHead(403).end();return;}
         fs.stat(f,(e,st)=>{
           if(e){s.writeHead(404).end();return;}
           if(st.isDirectory()){
@@ -165,7 +170,11 @@ const list = picked.length ? picked : ALL;
 const results = [];
 for (const name of list) {
   const file = path.join(here, `${name}.mjs`);
-  if (!fs.existsSync(file)) { console.log(`[miss] ${name}.mjs 不存在，跳过`); continue; }
+  if (!fs.existsSync(file)) {
+    console.log(`[miss] ${name}.mjs 不存在，计为失败`);
+    results.push({ name, code: 2, skipped:false });
+    continue;
+  }
   process.stdout.write(`\n──── ${name} ────\n`);
   await resetPage();      // 清掉上一个脚本的页面状态，避免偶发跳项
   const r = await new Promise(res => {

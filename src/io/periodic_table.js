@@ -378,6 +378,9 @@ export function colorHexOf(Z, scheme) {
 // 长金属–金属键（Fe–Fe 2.48 vs 阈值 2.89）也能覆盖。
 // 1.15 比 1.05 宽容约 10%：主要照顾「弱配位 / 氢键 / 拉长的金属–配体键」这类偏长的接触；
 // 仍未接近 vdW 接触距离（如 C···C ≈ 3.4 Å），不会把非键接触糊成键。
+/** H–H 专用成键上限 (Å)：Cordero 0.31×1.15=0.713 短于真实 H2 0.74–0.80 */
+export const H_H_BOND_MAX = 0.85;
+
 export const BOND = {
   /** 下限 (Å)：排除重合/近似重合的副本（周期镜像坐标写错时的典型症状就是一堆伪键） */
   min: 0.35,
@@ -412,7 +415,11 @@ export function shouldBond(Zi, Zj, d, opts) {
   // 避免把离子晶体中的阳离子–阳离子晶格接触画成棍（如 TbNbO4 的 Nb–Nb 3.49 Å）。
   if (o.anion && METAL_CATS.has(categoryOfZ(Zi)) && METAL_CATS.has(categoryOfZ(Zj))
       && d >= 0.98 * (rcovOfZ(Zi) + rcovOfZ(Zj))) return false;
-  return d > min && d < scale * (rcovOfZ(Zi) + rcovOfZ(Zj));
+  let cut = scale * (rcovOfZ(Zi) + rcovOfZ(Zj));
+  // H 的 Cordero 共价半径 0.31 Å ×1.15 = 0.713 Å，短于真实 H2 键长 0.74–0.80 Å；
+  // 单独给 H–H 一个 0.85 Å 下限，既覆盖 H2，又远低于水分子内/分子间 H···H（>1.4 Å）。
+  if (Zi === 1 && Zj === 1) cut = Math.max(cut, H_H_BOND_MAX);
+  return d > min && d < cut;
 }
 
 /** 两元素共价半径和 (Å) */
@@ -420,7 +427,8 @@ export function covalentSum(Zi, Zj) { return rcovOfZ(Zi) + rcovOfZ(Zj); }
 
 /** 两元素的最大成键距离 (Å) */
 export function maxBondLength(Zi, Zj, scale) {
-  return ((scale === undefined) ? BOND.scale : scale) * covalentSum(Zi, Zj);
+  const cut = ((scale === undefined) ? BOND.scale : scale) * covalentSum(Zi, Zj);
+  return (Zi === 1 && Zj === 1) ? Math.max(cut, H_H_BOND_MAX) : cut;
 }
 
 // ---------------------------------------------------------------------------

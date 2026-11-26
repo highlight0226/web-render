@@ -42,21 +42,25 @@ async function snapshotPane(pane, res, alpha, fmt, q) {
     : { a: cam.aspect };
   const oldPR = renderer.getPixelRatio();
   const oldSize = renderer.getSize(new THREE.Vector2());
-  // 输出方形图：正交把视锥改成 ±H，透视只改宽高比
-  if (ortho) { cam.left = -pane.H; cam.right = pane.H; cam.top = pane.H; cam.bottom = -pane.H; }
-  else { cam.aspect = 1; }
-  cam.updateProjectionMatrix();
-  renderer.setPixelRatio(1);
-  renderer.setSize(res, res, false);
-  renderPaneFull(pane, { transparent: alpha });
-  const blob = await canvasToBlob(renderer.domElement, fmt, q);
-  // ---- 恢复现场（相机 / 像素比 / 尺寸），再按原样重画一帧 ----
-  if (ortho) { cam.left = saved.l; cam.right = saved.r; cam.top = saved.t; cam.bottom = saved.b; }
-  else { cam.aspect = saved.a; }
-  cam.updateProjectionMatrix();
-  renderer.setPixelRatio(oldPR);
-  renderer.setSize(oldSize.x, oldSize.y, false);
-  renderAll();                                    // 分屏/背景适配都靠它恢复
+  let blob = null;
+  try {
+    // 输出方形图：正交把视锥改成 ±H，透视只改宽高比
+    if (ortho) { cam.left = -pane.H; cam.right = pane.H; cam.top = pane.H; cam.bottom = -pane.H; }
+    else { cam.aspect = 1; }
+    cam.updateProjectionMatrix();
+    renderer.setPixelRatio(1);
+    renderer.setSize(res, res, false);
+    renderPaneFull(pane, { transparent: alpha });
+    blob = await canvasToBlob(renderer.domElement, fmt, q);
+  } finally {
+    // 即使编码失败也必须恢复现场（相机 / 像素比 / 尺寸）
+    if (ortho) { cam.left = saved.l; cam.right = saved.r; cam.top = saved.t; cam.bottom = saved.b; }
+    else { cam.aspect = saved.a; }
+    cam.updateProjectionMatrix();
+    renderer.setPixelRatio(oldPR);
+    renderer.setSize(oldSize.x, oldSize.y, false);
+    renderAll();
+  }
   return blob;
 }
 
@@ -107,13 +111,17 @@ async function exportSheet(sink, res, alpha, fmt, q, base) {
     else { outH = res; outW = Math.max(1, Math.round(res * a)); }
     const oldPR = renderer.getPixelRatio();
     const oldSize = renderer.getSize(new THREE.Vector2());
-    renderer.setPixelRatio(1);
-    renderer.setSize(outW, outH, false);
-    renderAll({ hideGizmo: true });                 // 按 outW×outH 把各子窗口铺进去（refitAll 写各自视锥）
-    const blob = await canvasToBlob(renderer.domElement, fmt, q);
-    renderer.setPixelRatio(oldPR);
-    renderer.setSize(oldSize.x, oldSize.y, false);
-    renderAll();                                    // 恢复显示尺寸与分屏
+    let blob = null;
+    try {
+      renderer.setPixelRatio(1);
+      renderer.setSize(outW, outH, false);
+      renderAll({ hideGizmo: true });               // 按 outW×outH 把各子窗口铺进去（refitAll 写各自视锥）
+      blob = await canvasToBlob(renderer.domElement, fmt, q);
+    } finally {
+      renderer.setPixelRatio(oldPR);
+      renderer.setSize(oldSize.x, oldSize.y, false);
+      renderAll();                                  // 恢复显示尺寸与分屏
+    }
     if (!blob) { fail('渲染失败：画布过大或显存不足，请把「分辨率」调小后重试'); return null; }
     if (sink) { sink(blob); return blob; }
     const how = await writeBlobToDisk(pick, blob, name);

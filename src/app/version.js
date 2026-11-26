@@ -7,6 +7,7 @@
 //   1. 本文件的 VERSION
 //   2. CHANGELOG.md 顶部加对应章节
 //   3. README.md 的「版本」行
+//   4. docs/ROADMAP.md 当前版本 / docs/ARCHITECTURE.md 当前版本（概览页另标历史快照）
 //
 // 版本线规划见 docs/ROADMAP.md：
 //   v1 = 分子 / 晶体查看与渲染器（当前，已完成；MS / GROMACS / 晶系 / 布里渊区 / 周期折叠见 v1.12–v1.19）
@@ -15,7 +16,7 @@
 //   v4 = 对话式 agent
 
 /** 语义化版本号 */
-export const VERSION = '1.22.19';
+export const VERSION = '1.22.21';
 
 /** 版本线：v1 = 查看与渲染器 */
 export const LINE = 'v1';
@@ -27,7 +28,7 @@ export const APP_NAME = '分子 / 晶体 Web 查看器';
 export const TAGLINE = '交互预览 + 高清出图 + 多帧动画 + 3D/2D k-path';
 
 /** 发行日期（YYYY-MM-DD；改动发布时更新） */
-export const RELEASE_DATE = '2026-11-25';
+export const RELEASE_DATE = '2026-11-26';
 
 /** 是否为正式发行版（false 表示开发中的快照） */
 export const IS_RELEASE = true;

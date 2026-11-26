@@ -47,7 +47,7 @@ export async function createZip(entries) {
     const lh = new Uint8Array(30 + name.length);
     const lv = new DataView(lh.buffer);
     lv.setUint32(0, 0x04034b50, true);
-    lv.setUint16(4, 20, true); lv.setUint16(6, utf8Flag, true); lv.setUint16(8, utf8Flag, true);
+    lv.setUint16(4, 20, true); lv.setUint16(6, utf8Flag, true); lv.setUint16(8, 0, true);   // 压缩方法固定 store
     lv.setUint16(10, time, true); lv.setUint16(12, date, true);
     lv.setUint32(14, crc, true); lv.setUint32(18, size, true); lv.setUint32(22, size, true);
     lv.setUint16(26, name.length, true); lv.setUint16(28, 0, true);

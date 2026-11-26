@@ -221,6 +221,7 @@ function refineOrders(atoms, bonds, lens, opts = {}) {
   }
   stats.aromaticRings = ring.bonds.size;
   stats.ringCount = ring.rings;
+  stats.ringBudgetExhausted = !!ring.budgetExhausted;
   for (const b of bonds) { if (b.order > 1) stats.multi++; if (b.type === 'aromatic') stats.aromatic++; }
 
   // 价态账本：每根键先占 1 价（最低消费）。后面两步都在这本账上做贪心分配，
@@ -411,7 +412,7 @@ export function ringInfo(atoms, bonds, lens, budget, wantCycles) {
   bonds.forEach((b, k) => {
     if (isConjugatedBond(atoms[b.i].Z, atoms[b.j].Z, lens[k])) cand.add(k);
   });
-  if (cand.size < 5) return { bonds: new Set(), rings: 0, cycles: [] };
+  if (cand.size < 5) return { bonds: new Set(), rings: 0, cycles: [], budgetExhausted:false };
 
   const adj = new Map();
   for (const k of cand) {
@@ -424,7 +425,9 @@ export function ringInfo(atoms, bonds, lens, budget, wantCycles) {
   // σ 配位数（**全部**键，不只是候选键）：芳香性判据要看每个环原子还剩不剩 p 轨道
   const deg = new Uint32Array(atoms.length);
   for (const b of bonds) { if (b.i < deg.length) deg[b.i]++; if (b.j < deg.length) deg[b.j]++; }
-  let left = (budget === undefined) ? 200000 : budget;
+  // 预算随候选键规模缩放；保留硬上限，避免恶意/异常大体系无限搜索。
+  const left0 = (budget === undefined) ? Math.min(2000000, Math.max(200000, cand.size * 2000)) : budget;
+  let left = left0;
   const ringBonds = new Set();
   const cycles = [];
   const seenCycle = new Set();
@@ -476,7 +479,7 @@ export function ringInfo(atoms, bonds, lens, budget, wantCycles) {
     rec(b0.i, 0);
   }
 
-  return { bonds: ringBonds, rings: cyclomatic(ringBonds, bonds), cycles };
+  return { bonds: ringBonds, rings: cyclomatic(ringBonds, bonds), cycles, budgetExhausted: left <= 0 };
 }
 
 /**

@@ -71,10 +71,10 @@ function buildPalette(frames, w, h) {
   return table;
 }
 
-/** RGBA 帧 → 全局调色板索引帧 */
-function indexFrames(frames, palette) {
+/** RGBA 帧 → 调色板索引（逐帧处理 + 限界缓存，避免同时驻留全部索引帧） */
+function makeIndexer(palette) {
   const cache = new Map();
-  return frames.map((rgba) => {
+  return (rgba) => {
     const out = new Uint8Array(rgba.length / 4);
     for (let i = 0, j = 0; i < rgba.length; i += 4, j++) {
       const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
@@ -87,17 +87,34 @@ function indexFrames(frames, palette) {
           const d = dr * dr + dg * dg + db * db;
           if (d < bd) { bd = d; best = k; }
         }
+        if (cache.size > 65536) cache.clear();   // 限界：极多渐变色时不无限膨胀
         cache.set(key, best);
       }
       out[j] = best;
     }
     return out;
-  });
+  };
+}
+
+/** 可增长字节缓冲：避免 number[] + Uint8Array.from 的数倍内存开销 */
+function byteSink(cap = 1 << 16) {
+  let buf = new Uint8Array(cap), n = 0;
+  const need = (k) => {
+    if (n + k <= buf.length) return;
+    let c = buf.length;
+    while (c < n + k) c *= 2;
+    const nb = new Uint8Array(c); nb.set(buf.subarray(0, n)); buf = nb;
+  };
+  return {
+    push(...vals) { need(vals.length); for (const v of vals) buf[n++] = v & 0xff; },
+    pushBytes(arr) { need(arr.length); buf.set(arr, n); n += arr.length; },
+    bytes() { return buf.slice(0, n); },
+  };
 }
 
 /** GIF LZW：返回已分块的压缩字节（不含 min code size / 子块长度） */
 function lzw(indices) {
-  const bytes = [];
+  const bytes = byteSink();
   let cur = 0, bits = 0;
   let codeSize = 9, maxCode = 511, next = 258;
   let reset = false;
@@ -128,7 +145,7 @@ function lzw(indices) {
     emit(END);
   }
   if (bits > 0) bytes.push(cur & 0xff);
-  return bytes;
+  return bytes.bytes();
 }
 
 function u16(n, out) { out.push(n & 0xff, (n >>> 8) & 0xff); }
@@ -138,34 +155,55 @@ function u16(n, out) { out.push(n & 0xff, (n >>> 8) & 0xff); }
  * @param {{width:number,height:number,fps?:number}} opts
  * @returns {Uint8Array} GIF89a 文件字节
  */
+function writeGifHeader(out, w, h, palette) {
+  const ascii = (s) => { for (let i = 0; i < s.length; i++) out.push(s.charCodeAt(i)); };
+  ascii('GIF89a');
+  u16(w, out); u16(h, out);
+  out.push(0xf7, 0, 0);                                   // GCT 256 色
+  out.pushBytes(palette);
+  // NETSCAPE2.0 无限循环扩展
+  out.push(0x21, 0xff, 0x0b); ascii('NETSCAPE2.0');
+  out.push(0x03, 0x01, 0x00, 0x00, 0x00);
+}
+
+function writeGifFrame(out, ind, w, h, delay) {
+  out.push(0x21, 0xf9, 0x04, 0x08); u16(delay, out); out.push(0x00, 0x00);
+  out.push(0x2c); u16(0, out); u16(0, out); u16(w, out); u16(h, out); out.push(0x00);
+  out.push(0x08);                                         // LZW min code size
+  const packed = lzw(ind);
+  for (let i = 0; i < packed.length; i += 255) {
+    out.push(Math.min(255, packed.length - i));
+    out.pushBytes(packed.subarray(i, i + 255));
+  }
+  out.push(0x00);                                         // 数据块终止
+}
+
 export function encodeGIF(frames, opts) {
   const w = opts.width, h = opts.height;
   if (!frames.length || !w || !h) throw new Error('GIF 编码需要至少一帧和非零尺寸');
   const delay = Math.max(2, Math.round(100 / (opts.fps || 12)));
   const palette = buildPalette(frames, w, h);
-  const indexed = indexFrames(frames, palette);
+  const indexOne = makeIndexer(palette);
+  const out = byteSink();
+  writeGifHeader(out, w, h, palette);
+  for (const rgba of frames) writeGifFrame(out, indexOne(rgba), w, h, delay);
+  out.push(0x3b);
+  return out.bytes();
+}
 
-  const out = [];
-  const ascii = (s) => { for (let i = 0; i < s.length; i++) out.push(s.charCodeAt(i)); };
-  ascii('GIF89a');
-  u16(w, out); u16(h, out);
-  out.push(0xf7, 0, 0);                                   // GCT 256 色
-  for (let i = 0; i < 768; i++) out.push(palette[i]);
-  // NETSCAPE2.0 无限循环扩展
-  out.push(0x21, 0xff, 0x0b); ascii('NETSCAPE2.0');
-  out.push(0x03, 0x01, 0x00, 0x00, 0x00);
-
-  for (const ind of indexed) {
-    out.push(0x21, 0xf9, 0x04, 0x08); u16(delay, out); out.push(0x00, 0x00);
-    out.push(0x2c); u16(0, out); u16(0, out); u16(w, out); u16(h, out); out.push(0x00);
-    out.push(0x08);                                       // LZW min code size
-    const packed = lzw(ind);
-    for (let i = 0; i < packed.length; i += 255) {
-      const part = packed.slice(i, i + 255);
-      out.push(part.length); for (const b of part) out.push(b);
-    }
-    out.push(0x00);                                       // 数据块终止
+/** 异步版：每 yieldEvery 帧让出主线程，编码逻辑与 encodeGIF 完全一致 */
+export async function encodeGIFAsync(frames, opts, yieldEvery = 8) {
+  const w = opts.width, h = opts.height;
+  if (!frames.length || !w || !h) throw new Error('GIF 编码需要至少一帧和非零尺寸');
+  const delay = Math.max(2, Math.round(100 / (opts.fps || 12)));
+  const palette = buildPalette(frames, w, h);
+  const indexOne = makeIndexer(palette);
+  const out = byteSink();
+  writeGifHeader(out, w, h, palette);
+  for (let i = 0; i < frames.length; i++) {
+    writeGifFrame(out, indexOne(frames[i]), w, h, delay);
+    if ((i + 1) % Math.max(1, yieldEvery) === 0) await new Promise(r => setTimeout(r, 0));
   }
   out.push(0x3b);
-  return Uint8Array.from(out);
+  return out.bytes();
 }

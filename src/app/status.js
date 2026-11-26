@@ -42,9 +42,11 @@ export function hideBusy() {
 
 /** 让出主线程：等两帧 + 一次 macrotask，确保遮罩已绘制，再开始重活 */
 export function busyYield() {
-  return new Promise(res => {
-    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(res, 0)));
-  });
+  if (typeof document !== 'undefined' && document.hidden) return Promise.resolve();
+  return Promise.race([
+    new Promise(res => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(res, 0)))),
+    new Promise(res => setTimeout(res, 300)),   // rAF 被节流/低帧率时的兜底
+  ]);
 }
 
 /**

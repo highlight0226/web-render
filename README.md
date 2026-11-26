@@ -7,7 +7,7 @@
 
 ![技术栈](https://img.shields.io/badge/three.js-0.169-blue) ![WebGL2](https://img.shields.io/badge/WebGL2-required-green) ![no build](https://img.shields.io/badge/build-none-lightgrey) ![离线](https://img.shields.io/badge/offline-ready-brightgreen)
 
-> **当前版本 `v1.22.19`（2026-11-25）** —— 倒空间改为独立浮动子窗口（活动窗左上角约 1/3、独立坐标轴可旋转），
+> **当前版本 `v1.22.21`（2026-11-26）** —— 倒空间改为独立浮动子窗口（活动窗左上角约 1/3、独立坐标轴可旋转），
 > 三维/二维统一默认不显示；二维仍提示并保留「按【2D / 3D】生成 BZ/k-path」两档开关。
 > 前版：修复 hR 菱方结构高对称点越出第一布里渊区（漏传 moyo 标准常规胞、
 > 未识别 spglib 的 `oS` 居中格）、二维材料测试集（73/80 layer group）、层群判定前端可行性调研。
@@ -119,10 +119,12 @@ cube 的负格点数表示 Å、PDB 的 altLoc 过滤…… 逐条写在 `src/io
 - 元素表：**118 种元素**（H–Og），每种带符号/序数/相对原子质量/范德华半径/共价半径/价电子数与构型/电负性/族周期区/分类
 - 原子配色：两套可选 —— **VMD Name**（碳=青，默认，历史出图不变）与 **CPK / Jmol**（碳=灰，与 PyMOL/Chimera 一致）
 - 成键：默认 `0.35 Å < d < 1.15 × (共价半径和)` 且排除碱/碱土金属（Na⁺…O 不画成棍）；面板可调「成键比例」。
+  周期镜像范围每个轴的下限必须 ≤0、上限必须 ≥0（区间始终包含本胞）。
   周期镜像用 **ghost-shell**：只在单元 + 边界邻胞上检测一次跨胞键，再按平移量映射到全部镜像，
   不再对 3×3×3 的每份副本各跑一遍成键检测。
-  单胞显示（未开多重周期镜像）且坐标已折叠进盒子时，也会检测最小镜像跨胞键并画到晶胞壁截断；
-  未折叠的超晶胞（如 MS 原始坐标）不套用该规则。
+  单胞显示（未开多重周期镜像）但手动指定了晶胞时，也会检测最小镜像跨胞键：
+  已折叠坐标画到晶胞壁截断，未折叠的 AIMD 坐标把键端平移到同一胞并补 ghost 原子。
+  H–H 判据有 0.85 Å 下限，避免把真实 H₂（0.74–0.80 Å）漏掉。
 - **成键方式**：`分子 Molecule → 成键方式`，决定**连接与键级从哪来**，共四档
   （v1.21.17 起不再提供「键型」全局强制覆盖：键型一律按文件/距离判据来）：
   - `全单键`：所有键画成单实线。
@@ -346,8 +348,8 @@ web-render/
 │  ├─ compute/             ★ 计算输入生成 / 输出解析注册表（含 Gaussian 参考实现）
 │  └─ chat/index.js        ★ 对话适配层 + 场景摘要
 ├─ tools/
-│  ├─ regress.mjs          端到端冒烟回归（无头 Edge + CDP，50 项）
-│  ├─ regress_features.mjs 晶胞参数 / 键型 / 成键方式 / 芳香环 / 多帧 / 导入方式定向回归（102 项，夹具自合成）
+│  ├─ regress.mjs          端到端冒烟回归（无头 Edge + CDP，72 项）
+│  ├─ regress_features.mjs 晶胞参数 / 键型 / 成键方式 / 芳香环 / 多帧 / 导入方式定向回归（105 项，夹具自合成）
 │  ├─ regress_ms_crystal.mjs  MS 格式 + moyo 对称性判定回归（51 项）
 │  ├─ regress_bz_kpath.mjs 布里渊区 / k-path 回归（60 项；含 29 个真实 3D CIF 全量扫描「点不越界」）
 │  ├─ regress_2d_cif.mjs  ★ 二维材料 / 维度显示回归（22 项；73 个真实单层 + 载入策略）
@@ -356,9 +358,9 @@ web-render/
 │  ├─ regress_animation.mjs 多帧动画导出回归（WebM / GIF / PNG 序列，6 项）
 │  ├─ make_bond_fixtures.mjs ★ 生成 atest/_tmp 键级/芳香环验证文件集
 │  ├─ geom_fixtures.mjs    ★ 上述夹具的理想化几何（与 selftest 共用同一份）
-│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，698 项）
+│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，753 项）
 │  ├─ verify_geometry.mjs  ★ 3D/2D k-path + BZ + 真空检测的纯 Node 功能核对（13 项，无需浏览器）
-│  ├─ check_syntax.mjs     ★ 全源码按 ES 模块语法校验（85 文件；node --check 会把 .js 当 CJS 漏错）
+│  ├─ check_syntax.mjs     ★ 全源码按 ES 模块语法校验（93 文件；node --check 会把 .js 当 CJS 漏错）
 │  ├─ check_refs.mjs       ★ 静态查跨模块调用是否漏 import（补语法检查抓不到的运行时错）
 │  ├─ verify_bz_bounds.mjs ★ 全部 2D/3D CIF 规划越界检查（102 个夹具；3D hR 需 stdBasis 跳过）
 │  ├─ verify_bz_fold.mjs   ★ 绘制折叠后全部高分点在 BZ 内（1089 点：34 越界 → 0）
@@ -382,7 +384,7 @@ web-render/
 **单元自检（纯 Node，不需要浏览器，几秒钟）**
 
 ```bash
-node tools/selftest.mjs      # 741 项：元素表 / 成键 / ghost-shell 与单胞跨胞键 / 成键方式 / 大文本嗅探 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
+node tools/selftest.mjs      # 753 项：元素表 / 成键 / ghost-shell 与单胞跨胞键 / H2 / 成键方式 / 大文本嗅探 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
 node tools/tif_test.mjs      # TIFF 产物校验（tiffinfo 解析 + 像素回读）
 node tools/verify_geometry.mjs  # 3D/2D k-path + BZ 不变量核对（13 项）
 node tools/check_syntax.mjs     # 按 **ES 模块** 语法校验全部 src/tools（改动后必跑）
@@ -394,10 +396,10 @@ node tools/verify_group_theory.mjs # 特征表自洽 + 程序生成 + 子群选�
 node tools/verify_pointgroup_files.mjs # 真实结构文件点群回归（atest/pointgroup，12 项）
 ```
 
-浏览器（CDP）回归共 **288 项**：`regress.mjs` 50 + `regress_features.mjs` 96 +
+浏览器（CDP）回归共 **319 项**：`regress.mjs` 72 + `regress_features.mjs` 105 +
 `regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 61 + `regress_2d_cif.mjs` 24 +
 `regress_animation.mjs` 6（都连同一个 CDP 端口，顺次运行；夹具由脚本现场合成到 `atest/_tmp/`）。
-`regress_wrap_perf.mjs` 另有 33 项，需要 6.3 MB 的 `atest/_tmp/System_27.xtd`（不入库），
+`regress_wrap_perf.mjs` 另有 33 项，需要 6.3 MB 的 `atest/System_27.xtd`（不入库），
 缺失时打印 `SKIP` 并以 0 退出（与「有失败」的 2 区分）。
 
 **一键跑全部**（自动起静态服务器 + 无头浏览器，跑完自动关闭）：
@@ -411,7 +413,7 @@ node tools/run_browser_regress.mjs --port 8000 --cdp 9282
 
 前置：本机有 Edge 或 Chrome（找不到时用 `BROWSER_PATH` 指定）、python（没有则自动改用
 node 内置静态服务器）。端口已被占用时直接复用现成服务。
-加上 `selftest.mjs` 的 698 项，全套共 **989 项**（含 wrap_perf 则 1022 项），全部通过。
+加上 `selftest.mjs` 的 753 项，全套共 **1072 项**（含 wrap_perf 则 1105 项），全部通过。
 
 **夹具目录 `atest/`**（`.gitignore` 忽略整目录；只有两个"资产"需要保留，其余都是运行时产物）：
 
@@ -445,7 +447,7 @@ node tools/regress_wrap_perf.mjs --shots   # 真实 6.3 MB xtd：折叠三模式
 
 **调试钩子**（控制台可用，无副作用）
 ```js
-__viewer.version               // "v1.21.0"（唯一来源：src/app/version.js）
+__viewer.version               // "v1.22.21"（唯一来源：src/app/version.js）
 __viewer.appInfo               // { name, version, versionString, line, tagline, releaseDate, isRelease }
 __viewer.state                 // 全部可调参数（含 atomWrap / atomLod）
 __viewer.store                 // cubes / isos
