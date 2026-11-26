@@ -7,7 +7,7 @@
 
 ![技术栈](https://img.shields.io/badge/three.js-0.169-blue) ![WebGL2](https://img.shields.io/badge/WebGL2-required-green) ![no build](https://img.shields.io/badge/build-none-lightgrey) ![离线](https://img.shields.io/badge/offline-ready-brightgreen)
 
-> **当前版本 `v1.22.21`（2026-11-26）** —— 倒空间改为独立浮动子窗口（活动窗左上角约 1/3、独立坐标轴可旋转），
+> **当前版本 `v1.22.22`（2026-11-26）** —— 倒空间改为独立浮动子窗口（活动窗左上角约 1/3、独立坐标轴可旋转），
 > 三维/二维统一默认不显示；二维仍提示并保留「按【2D / 3D】生成 BZ/k-path」两档开关。
 > 前版：修复 hR 菱方结构高对称点越出第一布里渊区（漏传 moyo 标准常规胞、
 > 未识别 spglib 的 `oS` 居中格）、二维材料测试集（73/80 layer group）、层群判定前端可行性调研。
@@ -396,7 +396,7 @@ node tools/verify_group_theory.mjs # 特征表自洽 + 程序生成 + 子群选�
 node tools/verify_pointgroup_files.mjs # 真实结构文件点群回归（atest/pointgroup，12 项）
 ```
 
-浏览器（CDP）回归共 **319 项**：`regress.mjs` 72 + `regress_features.mjs` 105 +
+浏览器（CDP）回归共 **320 项**：`regress.mjs` 72 + `regress_features.mjs` 106 +
 `regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 61 + `regress_2d_cif.mjs` 24 +
 `regress_animation.mjs` 6（都连同一个 CDP 端口，顺次运行；夹具由脚本现场合成到 `atest/_tmp/`）。
 `regress_wrap_perf.mjs` 另有 33 项，需要 6.3 MB 的 `atest/System_27.xtd`（不入库），

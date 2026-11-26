@@ -16,7 +16,7 @@
 //   v4 = 对话式 agent
 
 /** 语义化版本号 */
-export const VERSION = '1.22.21';
+export const VERSION = '1.22.22';
 
 /** 版本线：v1 = 查看与渲染器 */
 export const LINE = 'v1';

@@ -523,12 +523,12 @@ export function buildGUI() {
   U.envFolder.add(state, 'bgDir', BG_DIRS).name('渐变方向').onChange(() => applyBackground());
   U.envFolder.add({ a: () => document.getElementById('bgfile').click() }, 'a').name('背景图片…');
   U.envFolder.add(state, 'bgFit', BG_FITS).name('图片适配').onChange(() => { fitUV(); hooks.refreshEnvUI(); });
-  addFineTuneInline(U.envFolder.add(state, 'amb', 0, 2, 0.01).name('环境光').onChange(applyLights), 0.02);
-  addFineTuneInline(U.envFolder.add(state, 'keyL', 0, 6, 0.05).name('主光强度').onChange(applyLights), 0.1);
-  addFineTuneInline(U.envFolder.add(state, 'fillL', 0, 4, 0.05).name('补光强度').onChange(applyLights), 0.05);
-  addFineTuneInline(U.envFolder.add(state, 'rimL', 0, 4, 0.05).name('轮廓光强度').onChange(applyLights), 0.05);
-  addFineTuneInline(U.envFolder.add(state, 'keyAz', -180, 180, 1).name('主光方位角°').onChange(applyLights), 1);
-  addFineTuneInline(U.envFolder.add(state, 'keyEl', -80, 80, 1).name('主光高度角°').onChange(applyLights), 1);
+  addFineTuneInline(U.envFolder.add(state, 'amb', 0, 2, 0.01).name('环境光').onChange(() => applyLights()), 0.02);
+  addFineTuneInline(U.envFolder.add(state, 'keyL', 0, 6, 0.05).name('主光强度').onChange(() => applyLights()), 0.1);
+  addFineTuneInline(U.envFolder.add(state, 'fillL', 0, 4, 0.05).name('补光强度').onChange(() => applyLights()), 0.05);
+  addFineTuneInline(U.envFolder.add(state, 'rimL', 0, 4, 0.05).name('轮廓光强度').onChange(() => applyLights()), 0.05);
+  addFineTuneInline(U.envFolder.add(state, 'keyAz', -180, 180, 1).name('主光方位角°').onChange(() => applyLights()), 1);
+  addFineTuneInline(U.envFolder.add(state, 'keyEl', -80, 80, 1).name('主光高度角°').onChange(() => applyLights()), 1);
   addFineTuneInline(U.envFolder.add(state, 'envI', 0, 3, 0.05).name('环境反射强度').onChange(applyEnvIntensity), 0.05);
   U.envFolder.add(state, 'proj', PROJ_MODES).name('投影方式').onChange(setProjection);
   addFineTuneInline(U.envFolder.add(state, 'fov', 10, 90, 1).name('视场角 FOV°').onChange(() => { updateFrustum(); frameCamera(); }), 1);

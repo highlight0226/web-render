@@ -1021,6 +1021,35 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_mini_cell.cif`)) {
     lim.lo === 0 && lim.hi === 0, JSON.stringify(lim));
 }
 
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/_mini_cell.cif`)) {
+  const lit = await ev(`(() => {
+    const V=__viewer, S=V.S, cam=S.camera, lights=[];
+    S.scene.traverse(o => { if (o.isDirectionalLight) lights.push(o); });
+    if (!lights.length || !S.lightForCamera) return { n:lights.length, ok:false };
+    const local = () => {
+      const inv = cam.quaternion.clone().invert();
+      return lights.map(l => l.position.clone().sub(l.target.position).normalize().applyQuaternion(inv));
+    };
+    S.lightForCamera(cam);
+    const d0 = local(), p0 = cam.position.clone();
+    V.orbitBy(140, 0);
+    S.lightForCamera(cam);
+    const d1 = local();
+    const dots = d0.map((d,i) => d.dot(d1[i]));
+    const ambCtrl = V.U.envFolder.controllers.find(c => c.property === 'amb');
+    const oldAmb = V.state.amb;
+    ambCtrl.setValue(1.23);
+    let ambInt = null;
+    S.scene.traverse(o => { if (o.isAmbientLight) ambInt = o.intensity; });
+    ambCtrl.setValue(oldAmb);
+    return { n:lights.length, moved:cam.position.distanceTo(p0)>1e-6, dots, ambInt };
+  })()`);
+  check('灯光相对视角固定 + 环境光控件仍能改强度',
+    lit.ok !== false && lit.n === 3 && lit.moved && lit.dots.every(d => d > 0.999999)
+      && Math.abs(lit.ambInt - 1.23) < 1e-9,
+    JSON.stringify(lit));
+}
+
 console.log('\n' + '─'.repeat(60));
 const bad = results.filter(r => !r[1]);
 console.log(`${results.length - bad.length}/${results.length} passed`);

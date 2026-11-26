@@ -36,25 +36,42 @@ export function initEnvironment() {
   ENV.keyLight = new THREE.DirectionalLight(0xffffff, state.keyL);
   ENV.fillLight = new THREE.DirectionalLight(0xffffff, state.fillL);
   ENV.rimLight = new THREE.DirectionalLight(0xffffff, state.rimL);
+  for (const l of [ENV.keyLight, ENV.fillLight, ENV.rimLight]) {
+    S.scene.add(l, l.target);              // target 必须在场景里，方向才会随 updateMatrixWorld 生效
+  }
+  S.scene.add(ENV.ambLight);
   applyLights();
-  S.scene.add(ENV.ambLight, ENV.keyLight, ENV.fillLight, ENV.rimLight);
+  // 每个子窗口渲染前用自己的相机重设灯光参考系（scene.js 不反向 import environment）
+  S.lightForCamera = (camera) => applyLights(camera);
 }
 
-// 方位角绕「上方向」+Z 转（0° = +Y 方向，向 +X 增加），高度角从 XY 平面起算 —— 与 Z-up 约定一致。
-// ⚠ 别用 Y 当极轴：那样「高度角 30°」实际是把灯放在水平方向，物体会被侧面打光。
-function dirFromAngles(light, azDeg, elDeg) {
+const _lightDir = new THREE.Vector3();
+const _lightOrigin = new THREE.Vector3();
+
+// 方位角绕相机「上方向」转，高度角从相机水平面起算；方向再乘相机旋转 →
+// 灯光相对视角固定，旋转视角时物体上的受光关系不变。
+function dirFromAngles(light, camera, azDeg, elDeg, origin) {
   const az = THREE.MathUtils.degToRad(azDeg), el = THREE.MathUtils.degToRad(elDeg);
-  light.position.set(100 * Math.cos(el) * Math.sin(az), 100 * Math.cos(el) * Math.cos(az), 100 * Math.sin(el));
+  _lightDir.set(Math.cos(el) * Math.sin(az), Math.cos(el) * Math.cos(az), Math.sin(el));
+  if (camera) _lightDir.applyQuaternion(camera.quaternion);
+  _lightOrigin.copy(origin || (camera && camera.position) || new THREE.Vector3());
+  light.position.copy(_lightOrigin).addScaledVector(_lightDir, 100);
+  if (light.target) {
+    light.target.position.copy(_lightOrigin);
+    light.target.updateMatrixWorld();
+  }
 }
 
-/** 按 state 的强度/角度重设四盏灯 */
-export function applyLights() {
+/** 按 state 的强度/角度重设四盏灯；camera 决定灯光的视角参考系 */
+export function applyLights(camera) {
   const { ambLight, keyLight, fillLight, rimLight } = ENV;
   if (!ambLight) return;
+  // GUI 的 onChange 会把数值作为第一个参数传进来；只接受真正的相机对象。
+  const cam = (camera && camera.isCamera) ? camera : ((session.active && session.active.camera) || null);
   ambLight.intensity = state.amb;
-  keyLight.intensity = state.keyL;  dirFromAngles(keyLight, state.keyAz, state.keyEl);
-  fillLight.intensity = state.fillL; dirFromAngles(fillLight, state.keyAz + 120, state.keyEl - 25);
-  rimLight.intensity = state.rimL;  dirFromAngles(rimLight, state.keyAz - 130, 55);
+  keyLight.intensity = state.keyL;  dirFromAngles(keyLight, cam, state.keyAz, state.keyEl);
+  fillLight.intensity = state.fillL; dirFromAngles(fillLight, cam, state.keyAz + 120, state.keyEl - 25);
+  rimLight.intensity = state.rimL;  dirFromAngles(rimLight, cam, state.keyAz - 130, 55);
 }
 
 /** 环境反射强度：统一乘到所有材质（**所有子窗口**的原子 + 等值面）的 envMapIntensity 上 */

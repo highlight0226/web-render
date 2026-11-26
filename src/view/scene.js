@@ -279,6 +279,7 @@ export function renderAll(opts = {}) {
       if (S.bgFitFor) S.bgFitFor(r.w / Math.max(1, r.h));   // 背景图片按这一块的宽高比适配
       renderer.render(S.bgScene, S.bgCam);
     }
+    if (S.lightForCamera) S.lightForCamera(r.pane.camera);
     renderer.render(S.scene, r.pane.camera);
   }
 
@@ -298,6 +299,7 @@ export function renderAll(opts = {}) {
         renderer.clear(true, true, false);            // 小窗自己的底色，盖住底下主画面
         if (S.bgFitFor) S.bgFitFor(o.w / Math.max(1, o.h));
         renderer.render(S.bgScene, S.bgCam);
+        if (S.lightForCamera) S.lightForCamera(ov.camera);
         renderer.render(S.scene, ov.camera);
         ov.group.visible = false;
       }
@@ -341,6 +343,7 @@ export function renderPaneFull(pane, opts = {}) {
     if (S.bgFitFor) S.bgFitFor(1);          // 出图固定正方形
     renderer.render(S.bgScene, S.bgCam);
   }
+  if (S.lightForCamera) S.lightForCamera(p.camera);
   renderer.render(S.scene, p.camera);
   for (const q of session.panes) q.group.visible = true;
   renderer.autoClear = prevAuto;
