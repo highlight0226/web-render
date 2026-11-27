@@ -6,7 +6,7 @@
 // 只报**明确是函数调用**的未知名，误报少；白名单放全局对象（window/document/Math/THREE...）。
 //
 // 用法：node tools/check_refs.mjs [目录...]   默认 src
-// 退出码：0 无问题；1 有可疑未定义调用
+// 退出码：0 无问题；1 有可疑未定义调用；2 零覆盖（目录不存在/无 .js 文件）
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -68,7 +68,8 @@ function strip(src) {
 
 // 收集全项目 export 的函数名 → 这些是"跨模块可用"的候选
 const exported = new Map();
-for (const f of dirs.flatMap(d => walk(path.resolve(root, d)))) {
+const allFiles = dirs.flatMap(d => walk(path.resolve(root, d)));
+for (const f of allFiles) {
   const code = strip(fs.readFileSync(f, 'utf8'));
   for (const m of code.matchAll(/\bexport\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g)) {
     if (!exported.has(m[1])) exported.set(m[1], []);
@@ -81,7 +82,7 @@ for (const f of dirs.flatMap(d => walk(path.resolve(root, d)))) {
 }
 
 let bad = 0;
-for (const f of dirs.flatMap(d => walk(path.resolve(root, d)))) {
+for (const f of allFiles) {
   const raw = fs.readFileSync(f, 'utf8');
   const code = strip(raw);
   const imported = new Set();
@@ -117,5 +118,5 @@ for (const f of dirs.flatMap(d => walk(path.resolve(root, d)))) {
     }
   }
 }
-console.log(`未定义调用检查：${bad} 个可疑`);
-process.exit(bad ? 1 : 0);
+console.log(`未定义调用检查：${bad} 个可疑（扫描 ${allFiles.length} 文件）`);
+process.exit(bad ? 1 : (allFiles.length ? 0 : 2));

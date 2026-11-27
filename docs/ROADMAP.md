@@ -101,7 +101,7 @@ Hinuma et al. 2017（*Comp. Mater. Sci.* 128, 140，SeeK-path 依据）的标准
   F/I/C/R 常规胞按 Table 3 转原胞，VASP 导出再反算回当前胞的倒格矢基。
   只有用户显式选「几何推荐」或晶胞无法判定时才用 Γ→各 BZ 面心，并明确标为非标准。
 - 新增 `hooks.refreshBZUI`（晶胞/来源/子窗口变化时统一重算重画）、`__viewer.bz` / `__viewer.kpath`，
-  验证脚本 `tools/regress_bz_kpath.mjs`（54 项）+ selftest 全格型检查。
+  验证脚本 `tools/regress_bz_kpath.mjs`（61 项）+ selftest 全格型检查。
 
 **仍需的能力边界**：点群 / 空间群不能只靠晶胞参数判定 —— 现在通过本地 `moyo-wasm` +
 Module Worker 从原子坐标判定；文件空间群符号（MS `SpaceGroup@LongName` /

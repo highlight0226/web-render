@@ -68,7 +68,7 @@ console.log('\n=== 载入时按维度自动设置 BZ 显示 ===');
 const loadPolicy = await ev(`(async () => {
   const V = __viewer;
   const out = {};
-  for (const [key, url] of [['3d', '/atest/kpath_cif/aP2_COD1000072.cif'],
+  for (const [key, url] of [['3d', '/atest/kpath_cif/aP3_COD1000072.cif'],
                             ['2d', '/atest/layer_cif/LG080_C_2dm3993.cif']]) {
     V.clearAll();
     const txt = await (await fetch(url)).text();

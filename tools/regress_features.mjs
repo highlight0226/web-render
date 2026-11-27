@@ -132,8 +132,20 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail]); consol
 
 async function boot(url) {
   await send('Page.navigate', { url }, sessionId);
-  for (let i = 0; i < 120; i++) { if (await ev('!!window.__viewer')) break; await sleep(250); }
-  for (let i = 0; i < 120; i++) { const n = await ev('__viewer.store.cubes.length'); if (n > 0) break; await sleep(200); }
+  await sleep(350);   // 等旧页面 context 销毁，避免把上一页的 __viewer 当成新页面
+  for (let i = 0; i < 120; i++) {
+    const ok = await ev(`document.readyState === 'complete' && !!window.__viewer`);
+    if (ok) break;
+    await sleep(250);
+  }
+  for (let i = 0; i < 120; i++) {
+    const ready = await ev(`(() => {
+      const V = __viewer, p = V.session.active;
+      return !!(p && p.cubes.length && p.mol && p.mol.views.size && V.U && V.U.atomLookCtrl);
+    })()`);
+    if (ready) break;
+    await sleep(200);
+  }
   return (await ev('__viewer.store.cubes.length')) > 0;
 }
 
@@ -1023,31 +1035,79 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_mini_cell.cif`)) {
 
 if (await boot(`${BASE}/index.html?load=/atest/_tmp/_mini_cell.cif`)) {
   const lit = await ev(`(() => {
-    const V=__viewer, S=V.S, cam=S.camera, lights=[];
+    const V=__viewer, S=V.S, p=V.session.active, cam=S.camera, lights=[];
     S.scene.traverse(o => { if (o.isDirectionalLight) lights.push(o); });
-    if (!lights.length || !S.lightForCamera) return { n:lights.length, ok:false };
-    const local = () => {
-      const inv = cam.quaternion.clone().invert();
-      return lights.map(l => l.position.clone().sub(l.target.position).normalize().applyQuaternion(inv));
-    };
-    S.lightForCamera(cam);
-    const d0 = local(), p0 = cam.position.clone();
+    if (!lights.length) return { n:0, ok:false };
+    const pos0 = lights.map(l => l.position.clone()), tar0 = lights.map(l => l.target.position.clone());
+    const p0 = cam.position.clone();
     V.orbitBy(140, 0);
-    S.lightForCamera(cam);
-    const d1 = local();
-    const dots = d0.map((d,i) => d.dot(d1[i]));
+    const posSame = lights.every((l,i) => l.position.distanceTo(pos0[i]) < 1e-9);
+    const tarSame = lights.every((l,i) => l.target.position.distanceTo(tar0[i]) < 1e-9);
     const ambCtrl = V.U.envFolder.controllers.find(c => c.property === 'amb');
     const oldAmb = V.state.amb;
     ambCtrl.setValue(1.23);
     let ambInt = null;
     S.scene.traverse(o => { if (o.isAmbientLight) ambInt = o.intensity; });
     ambCtrl.setValue(oldAmb);
-    return { n:lights.length, moved:cam.position.distanceTo(p0)>1e-6, dots, ambInt };
+    const lookCtrl = V.U.atomLookCtrl, oldLook = V.state.atomLook;
+    lookCtrl.setValue('plastic');
+    const pm = p.mol.views.get(p.cubes[0]).mats[0];
+    const plastic = { ei:pm.emissiveIntensity, type:pm.type, flat:pm.flatShading, low:pm.userData.simple };
+    lookCtrl.setValue('glow');
+    const gm = p.mol.views.get(p.cubes[0]).mats[0];
+    const glow = { ei:gm.emissiveIntensity, em:gm.emissive.getHexString(), color:gm.color.getHexString() };
+    lookCtrl.setValue(oldLook);
+    // 灯光跟随视角开关：默认关，打开后灯位/目标随相机旋转，关闭后恢复世界固定
+    const followCtrl = V.U.envFolder.controllers.find(c => c.property === 'lightFollowView');
+    const defaultOff = V.state.lightFollowView === false && !!followCtrl;
+    const worldDir = () => lights[0].position.clone().sub(lights[0].target.position).normalize();
+    const w0 = worldDir();
+    followCtrl.setValue(true);
+    const w1 = worldDir();              // 打开那一刻：世界方向应与切换前一致
+    const openDot = w0.dot(w1);
+    const light0 = lights[0];
+    const local = () => light0.position.clone().sub(light0.target.position).normalize()
+      .applyQuaternion(cam.quaternion.clone().invert());
+    S.lightForCamera(cam);
+    const ld0 = local(), cam0 = cam.position.clone(), lp0 = light0.position.clone();
+    V.orbitBy(150, 0);
+    S.lightForCamera(cam);              // 模拟渲染前的灯光更新
+    const ld1 = local(), followDot = ld0.dot(ld1);
+    const followMoved = cam.position.distanceTo(cam0) > 1e-6
+      && light0.target.position.distanceTo(cam.position) < 1e-6
+      && light0.position.distanceTo(lp0) > 1e-6;
+    const w2 = worldDir();
+    followCtrl.setValue(false);
+    const w3 = worldDir();              // 关闭那一刻：世界方向应与切换前一致
+    const closeDot = w2.dot(w3);
+    const posBack = lights.map(l => l.position.clone());
+    V.orbitBy(20, 0);
+    const backFixed = lights.every((l,i) => l.position.distanceTo(posBack[i]) < 1e-9);
+    // 关闭后角度控件必须与真实世界光向一致（无隐藏补偿残留）
+    const az = V.state.keyAz * Math.PI / 180, el = V.state.keyEl * Math.PI / 180;
+    const expect = [Math.cos(el)*Math.sin(az), Math.cos(el)*Math.cos(az), Math.sin(el)];
+    const wNow = worldDir(), angleDot = expect[0]*wNow.x + expect[1]*wNow.y + expect[2]*wNow.z;
+    return { n:lights.length, moved:cam.position.distanceTo(p0)>1e-6, posSame, tarSame, ambInt,
+             plastic, glow, defaultOff, followMoved, followDot, openDot, closeDot, backFixed, angleDot };
   })()`);
-  check('灯光相对视角固定 + 环境光控件仍能改强度',
-    lit.ok !== false && lit.n === 3 && lit.moved && lit.dots.every(d => d > 0.999999)
+  check('灯光世界固定：旋转视角后灯位/目标不变 + 环境光控件仍能改强度',
+    lit.ok !== false && lit.n === 3 && lit.moved && lit.posSame && lit.tarSame
       && Math.abs(lit.ambInt - 1.23) < 1e-9,
     JSON.stringify(lit));
+  check('灯光跟随视角开关：默认关，打开后灯位/目标随相机转，关闭后恢复世界固定',
+    lit.defaultOff === true && lit.followMoved === true && lit.followDot > 0.999999
+      && lit.backFixed === true,
+    JSON.stringify({ defaultOff:lit.defaultOff, followMoved:lit.followMoved,
+      followDot:lit.followDot, backFixed:lit.backFixed }));
+  check('切换灯光跟随视角开关那一刻世界光向不跳变',
+    lit.openDot > 0.999999 && lit.closeDot > 0.999999,
+    JSON.stringify({ openDot:lit.openDot, closeDot:lit.closeDot }));
+  check('切回世界固定后角度控件与真实光向一致（无隐藏补偿残留）',
+    lit.angleDot > 0.999999, JSON.stringify({ angleDot:lit.angleDot }));
+  check('塑料为无自发光平滑 Lambert，荧光档 emissive 跟随颜色',
+    lit.plastic.ei === 0 && lit.plastic.type === 'MeshLambertMaterial' && lit.plastic.flat === false
+      && lit.glow.ei > 0 && lit.glow.em === lit.glow.color,
+    JSON.stringify({ plastic:lit.plastic, glow:lit.glow }));
 }
 
 console.log('\n' + '─'.repeat(60));

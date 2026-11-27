@@ -41,37 +41,54 @@ export function initEnvironment() {
   }
   S.scene.add(ENV.ambLight);
   applyLights();
-  // 每个子窗口渲染前用自己的相机重设灯光参考系（scene.js 不反向 import environment）
-  S.lightForCamera = (camera) => applyLights(camera);
 }
 
 const _lightDir = new THREE.Vector3();
-const _lightOrigin = new THREE.Vector3();
+let _lastFollow = null;
 
-// 方位角绕相机「上方向」转，高度角从相机水平面起算；方向再乘相机旋转 →
-// 灯光相对视角固定，旋转视角时物体上的受光关系不变。
-function dirFromAngles(light, camera, azDeg, elDeg, origin) {
+// 方位角绕「上方向」+Z 转（0° = +Y 方向，向 +X 增加），高度角从 XY 平面起算。
+// camera 传入时把方向乘相机旋转、target 跟随相机位置 → 灯光相对视角固定，受光关系不随视角变；
+// camera 不传时固定在世界坐标（默认，渲染更快、高光稳定）。
+function dirFromAngles(light, camera, azDeg, elDeg) {
   const az = THREE.MathUtils.degToRad(azDeg), el = THREE.MathUtils.degToRad(elDeg);
   _lightDir.set(Math.cos(el) * Math.sin(az), Math.cos(el) * Math.cos(az), Math.sin(el));
   if (camera) _lightDir.applyQuaternion(camera.quaternion);
-  _lightOrigin.copy(origin || (camera && camera.position) || new THREE.Vector3());
-  light.position.copy(_lightOrigin).addScaledVector(_lightDir, 100);
+  const ox = camera ? camera.position.x : 0, oy = camera ? camera.position.y : 0, oz = camera ? camera.position.z : 0;
+  light.position.set(ox + 100 * _lightDir.x, oy + 100 * _lightDir.y, oz + 100 * _lightDir.z);
   if (light.target) {
-    light.target.position.copy(_lightOrigin);
+    light.target.position.set(ox, oy, oz);
     light.target.updateMatrixWorld();
   }
 }
 
-/** 按 state 的强度/角度重设四盏灯；camera 决定灯光的视角参考系 */
+/** 按 state 的强度/角度重设四盏灯；camera 为视角参考系（跟随模式） */
 export function applyLights(camera) {
   const { ambLight, keyLight, fillLight, rimLight } = ENV;
   if (!ambLight) return;
-  // GUI 的 onChange 会把数值作为第一个参数传进来；只接受真正的相机对象。
-  const cam = (camera && camera.isCamera) ? camera : ((session.active && session.active.camera) || null);
+  const follow = !!state.lightFollowView;
+  // GUI 的 onChange 会把数值作为第一个参数传进来，只接受真正的相机对象。
+  const camArg = (camera && camera.isCamera) ? camera : ((session.active && session.active.camera) || null);
+  // 开关切换瞬间：把「当前世界光向」反解成新的方位角/高度角，让光向连续且角度控件始终对应真实方向。
+  // 光向从灯光对象本身读（position−target），天然是最后渲染的那一窗 —— 分屏下不会用错相机。
+  //   关闭跟随：f(角) = 当前世界光向
+  //   打开跟随：R_cam·f(角) = 当前世界光向 → f(角) = R_cam⁻¹·世界光向
+  if (_lastFollow !== null && _lastFollow !== follow) {
+    const l = keyLight, t = l && l.target;
+    if (l && t) {
+      const w = l.position.clone().sub(t.position).normalize();
+      const local = (follow && camArg) ? w.applyQuaternion(camArg.quaternion.clone().invert()) : w;
+      state.keyAz = THREE.MathUtils.radToDeg(Math.atan2(local.x, local.y));
+      state.keyEl = THREE.MathUtils.radToDeg(Math.asin(Math.max(-1, Math.min(1, local.z))));
+    }
+  }
+  _lastFollow = follow;
+  const cam = follow ? camArg : null;
   ambLight.intensity = state.amb;
   keyLight.intensity = state.keyL;  dirFromAngles(keyLight, cam, state.keyAz, state.keyEl);
   fillLight.intensity = state.fillL; dirFromAngles(fillLight, cam, state.keyAz + 120, state.keyEl - 25);
   rimLight.intensity = state.rimL;  dirFromAngles(rimLight, cam, state.keyAz - 130, 55);
+  // 仅跟随模式挂每帧更新回调；世界固定模式完全不挂，scene.js 直接跳过（零额外开销）
+  S.lightForCamera = follow ? (c) => applyLights(c) : null;
 }
 
 /** 环境反射强度：统一乘到所有材质（**所有子窗口**的原子 + 等值面）的 envMapIntensity 上 */

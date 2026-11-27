@@ -62,7 +62,8 @@ export const LOD_ATOMS = 1500;
  */
 function lookFor(disp) {
   const key = disp && disp.atomLook;
-  if (key === 'custom') return state.lookDraftActive ? state.lookDraft : ATOM_LOOKS.plastic;
+  if (key === 'custom') return state.lookDraftActive ? state.lookDraft : ATOM_LOOKS.custom;
+  if (key === 'matte') return ATOM_LOOKS.plastic;     // 兼容旧会话：哑光已并入塑料
   if (key && Object.prototype.hasOwnProperty.call(state.customSlots, key)) {
     // 草稿只作用于它正在编辑的槽位；新建草稿的 atomLook 是 'custom'，不会覆盖别的已保存材质
     if (state.lookDraftActive && state.activeSlot === key) return state.lookDraft;
@@ -120,6 +121,7 @@ function makeAtomMat(Z, bag, simple, disp) {
   if (simple || L.lambert) {
     m = new THREE.MeshLambertMaterial({ color });
     if (simple) m.userData.simple = true;
+    applyLookToMat(m, L);          // 塑料=0 自发光；陶土=0.06 + flatShading
   } else {
     m = new THREE.MeshPhysicalMaterial({
       color,
@@ -135,7 +137,7 @@ function makeAtomMat(Z, bag, simple, disp) {
 }
 
 /**
- * 哑光档要换到 MeshLambertMaterial（纯漫反射），其它档是 MeshPhysicalMaterial。
+ * 塑料档用 MeshLambertMaterial（纯漫反射），其它档是 MeshPhysicalMaterial。
  * 不重建几何：按旧材质逐个换网格上的 material 引用，并同步 view.mats。
  * LOD（userData.simple）本来就是 Lambert，保持不动。
  */
@@ -222,6 +224,8 @@ export function updateAtomColor() {
       const ac = molDispFor(p, cube).atomColor;
       for (const m of (view.mats || [])) {
         m.color.copy(col(colorOf(m.userData.Z, ac)));
+        // 荧光档的 emissive 也按元素色更新，否则切换 VMD/CPK 后仍残留旧色。
+        if (m.emissive && m.emissiveIntensity > 0) m.emissive.copy(m.color);
         m.needsUpdate = true;
       }
     }

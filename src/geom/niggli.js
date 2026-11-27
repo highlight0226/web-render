@@ -118,7 +118,10 @@ function step8(p, eps) {
 export function niggliReduce(lattice, eps = EPS_DEFAULT) {
   if (!Array.isArray(lattice) || lattice.length !== 3
     || lattice.some(r => !Array.isArray(r) || r.length !== 3 || r.some(v => !Number.isFinite(v)))) return null;
-  let L = lattice.map(r => r.slice());
+  // spglib 的 C 实现按「列=晶格矢量」约定算 metric = Mᵀ·M，Python 包装传入前先 transpose。
+  // 本项目对外一律用行向量晶格，这里入口转置、出口转回，8 个 step 的矩阵方向不用改。
+  // 直接把行向量喂给 metric 会算成列点积，导致 aP 约化选错变体（高分点越出 BZ）。
+  let L = transpose(lattice);
   let p = params(L);
   setAngleTypes(p, eps);
   const steps = [step1, step2, step3, step4, step5, step6, step7, step8];
@@ -133,7 +136,7 @@ export function niggliReduce(lattice, eps = EPS_DEFAULT) {
       // 与 spglib 相同：这些步骤改变了度量，回到 step1 重新扫
       if (j === 1 || j === 4 || j === 5 || j === 6 || j === 7) break;
     }
-    if (j === 8) return L;
+    if (j === 8) return transpose(L);   // 转回行向量约定（与入口对应）
   }
   return null;
 }

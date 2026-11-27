@@ -7,10 +7,11 @@
 
 ![技术栈](https://img.shields.io/badge/three.js-0.169-blue) ![WebGL2](https://img.shields.io/badge/WebGL2-required-green) ![no build](https://img.shields.io/badge/build-none-lightgrey) ![离线](https://img.shields.io/badge/offline-ready-brightgreen)
 
-> **当前版本 `v1.22.22`（2026-11-26）** —— 倒空间改为独立浮动子窗口（活动窗左上角约 1/3、独立坐标轴可旋转），
-> 三维/二维统一默认不显示；二维仍提示并保留「按【2D / 3D】生成 BZ/k-path」两档开关。
-> 前版：修复 hR 菱方结构高对称点越出第一布里渊区（漏传 moyo 标准常规胞、
-> 未识别 spglib 的 `oS` 居中格）、二维材料测试集（73/80 layer group）、层群判定前端可行性调研。
+> **当前版本 `v1.22.24`（2026-11-27）** —— 环境面板新增「灯光跟随视角」开关（默认关，世界固定渲染更快；
+> 打开后灯位随各子窗口相机旋转、切换瞬间光向连续）；原子材质「塑料」=原哑光 Lambert 且为默认；
+> 等值面材质标签调整为「轻玻璃/玻璃/半透明/塑料/金属/荧光」。
+> 前版：倒空间改为独立浮动子窗口、三维/二维统一默认不显示，二维保留「按【2D / 3D】生成 BZ/k-path」开关。
+> 更早：hR 菱方高对称点越界修复、二维材料测试集（73/80 layer group）、层群判定可行性调研。
 > 更早：2D 真空层检测与二维/三维 k-path 切换、HPKOT 全 14 Bravais 标准 k-path、原胞小盒、多帧动画。
 > 前几版：VESTA 式对称性分级显示、晶系/点群/空间群手动覆盖与锁定、「周期性与对称性」三面板重组、
 > GROMACS `.gro` 坐标与 `.top/.itp` 拓扑键、右键菜单/手势抑制。
@@ -73,12 +74,12 @@ cube 的负格点数表示 Å、PDB 的 altLoc 过滤…… 逐条写在 `src/io
 
 ### 看什么
 - 分子：球棍 / 空间填充(CPK) / 棍式 / 线式；**原子质感**下拉初始只有
-    **塑料** / **金属** / **玻璃**（晶莹真透射：transmission=1、roughness=0、IOR 1.7、厚度 2、
-    清漆粗糙度 0、环境反射 1.6×）/ **哑光**（MeshLambertMaterial 纯漫反射、无高光，粉质平实，适合大体系与论文图）
-    / **陶土**（Lambert + flatShading + 低模球/键，平面切面的陶坯感，与光滑塑料明显不同）
+    **塑料**（默认；原「哑光」改为塑料：MeshLambertMaterial 纯漫反射、无高光、无自发光，粉质平实，
+    适合大体系与论文图）/ **金属** / **玻璃**（晶莹真透射：transmission=1、roughness=0、IOR 1.7、厚度 2、
+    清漆粗糙度 0、环境反射 1.6×）/ **陶土**（Lambert + flatShading + 低模球/键，平面切面的陶坯感）
     / **荧光**（按元素颜色自发光，emissiveIntensity 0.85；**没有 bloom 后期，所以是自亮、不带外部光晕**）
     / **自定义**。
-    点「自定义」在其下方展开面板（参考方案=塑料/金属/玻璃/哑光/陶土、名称、10 个材质参数滑块（含自发光）、
+    点「自定义」在其下方展开面板（参考方案=塑料/金属/玻璃/陶土/荧光、名称、10 个材质参数滑块（含自发光）、
     「重置（按参考方案）」与「保存」）：拖滑块只预览、改参考方案自动重置草稿，
     **点「保存」才把新材质插入原子质感下拉**（默认名 自定义1/2/3，保存前可改）；
     已保存自定义材质的选项条**右端有 ✕**，点它删除该材质（同步清掉所有子窗口/分子的引用）。
@@ -237,7 +238,7 @@ cube 的负格点数表示 Å、PDB 的 altLoc 过滤…… 逐条写在 `src/io
     `verify_bz_fold.mjs` 对 2D/3D × 两个目录共 1089 个高分点断言：折叠前 34 个越界 → 折叠后 **0 个**。
     `verify_bz_bounds.mjs` 另检查规划层越界（mP/2D 约定适配已修，剩 2 个 aP 与 11 个微小越界均为 ① 类）。
     spglib 判定 + 标准胞（moyo 的 stdBasis）若可用，则优先按它规划，可消除大部分约定类越界。
-- 等值面材质（按原子材质的粒度重写）：**轻玻璃/玻璃/塑料/哑光/金属/荧光** 六档预设；`材质细节` 子面板可继续微调透射、折射率、厚度、金属度、清漆、
+- 等值面材质（按原子材质的粒度重写）：**轻玻璃/玻璃/半透明/塑料/金属/荧光** 六档预设（「塑料」=内部 `matte` 不透明粗糙，与原子材质对应；「半透明」=内部 `plastic`）；`材质细节` 子面板可继续微调透射、折射率、厚度、金属度、清漆、
    清漆粗糙度、自发光。数据着色（ESP）时自发光自动禁用，避免盖掉色标；陶土、金属玻璃、珍珠因不适合
    大面积 marching-cubes 表面或与已有档重复，未纳入。
 - 等值面：一条面 = 来源 cube + 等值面值 + 着色方式 + 材质 + 周期镜像。载入文件**不会自动建面**；在「等值面」面板用 `＋ 添加等值面` 自己建立并设定来源、值与着色
@@ -384,7 +385,7 @@ web-render/
 **单元自检（纯 Node，不需要浏览器，几秒钟）**
 
 ```bash
-node tools/selftest.mjs      # 753 项：元素表 / 成键 / ghost-shell 与单胞跨胞键 / H2 / 成键方式 / 大文本嗅探 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
+node tools/selftest.mjs      # 754 项：元素表 / 成键 / ghost-shell 与单胞跨胞键 / H2 / 成键方式 / 大文本嗅探 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
 node tools/tif_test.mjs      # TIFF 产物校验（tiffinfo 解析 + 像素回读）
 node tools/verify_geometry.mjs  # 3D/2D k-path + BZ 不变量核对（13 项）
 node tools/check_syntax.mjs     # 按 **ES 模块** 语法校验全部 src/tools（改动后必跑）
@@ -396,7 +397,7 @@ node tools/verify_group_theory.mjs # 特征表自洽 + 程序生成 + 子群选�
 node tools/verify_pointgroup_files.mjs # 真实结构文件点群回归（atest/pointgroup，12 项）
 ```
 
-浏览器（CDP）回归共 **320 项**：`regress.mjs` 72 + `regress_features.mjs` 106 +
+浏览器（CDP）回归共 **358 项**：`regress.mjs` 72 + `regress_features.mjs` 110 +
 `regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 61 + `regress_2d_cif.mjs` 24 +
 `regress_animation.mjs` 6（都连同一个 CDP 端口，顺次运行；夹具由脚本现场合成到 `atest/_tmp/`）。
 `regress_wrap_perf.mjs` 另有 33 项，需要 6.3 MB 的 `atest/System_27.xtd`（不入库），
@@ -413,14 +414,16 @@ node tools/run_browser_regress.mjs --port 8000 --cdp 9282
 
 前置：本机有 Edge 或 Chrome（找不到时用 `BROWSER_PATH` 指定）、python（没有则自动改用
 node 内置静态服务器）。端口已被占用时直接复用现成服务。
-加上 `selftest.mjs` 的 753 项，全套共 **1072 项**（含 wrap_perf 则 1105 项），全部通过。
+加上 `selftest.mjs` 的 759 项，全套共 **1117 项**（含 wrap_perf 则 1150 项），全部通过。
 
-**夹具目录 `atest/`**（`.gitignore` 忽略整目录；只有两个"资产"需要保留，其余都是运行时产物）：
+**夹具目录 `atest/`**（`.gitignore` 忽略整目录；下列是需要保留的资产，其余都是运行时产物）：
 
 | 路径 | 内容 |
 |---|---|
 | `atest/kpath_cif/` | 三维 k-path 夹具：29 个 COD CIF（覆盖 24/29 个 HPKOT 扩展变体）+ 3 个 VBiO4 POSCAR + README 实测表 |
 | `atest/layer_cif/` | 二维夹具：73 个 2DMatPedia 单层 CIF（覆盖 73/80 个 layer group）+ `index.json` + README |
+| `atest/pointgroup/` | 点群验证夹具：12 个 XYZ + README（`verify_pointgroup_files.mjs` 用） |
+| `atest/System_27.xtd` | 6.3 MB 大体系夹具（12693 原子，`wrap_perf` 回归用） |
 | `atest/_tmp/` | 运行时空目录：各回归脚本现场合成的夹具（`_bz_*.cif`、`_benzene.*`、`bond_*`、`_syn.cube`、`_ms_*.xsd`…），删掉会自动重建 |
 ⚠ 跑无头回归前确认静态服务器存活、脚本会 `Page.bringToFront`：服务器挂掉 / 后台标签 rAF 被节流
 都会把「载入」测成几十秒的假慢。
@@ -447,7 +450,7 @@ node tools/regress_wrap_perf.mjs --shots   # 真实 6.3 MB xtd：折叠三模式
 
 **调试钩子**（控制台可用，无副作用）
 ```js
-__viewer.version               // "v1.22.21"（唯一来源：src/app/version.js）
+__viewer.version               // "v1.22.24"（唯一来源：src/app/version.js）
 __viewer.appInfo               // { name, version, versionString, line, tagline, releaseDate, isRelease }
 __viewer.state                 // 全部可调参数（含 atomWrap / atomLod）
 __viewer.store                 // cubes / isos

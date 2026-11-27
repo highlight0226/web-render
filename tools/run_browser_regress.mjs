@@ -192,7 +192,7 @@ for (const name of list) {
 // ---- 4. 汇总 ----
 console.log('\n════════ 汇总 ════════');
 for (const r of results) {
-  // 0 = 全过；2 = 有失败项；其它（多为 1）= 缺夹具/前置，属跳过而非失败
+  // 0 = 全过；2 = 有失败项；其它非 0 退出码 = 失败（含缺夹具/脚本崩溃）
   // 只有「显式打印 SKIP 且退出码 0」算跳过；崩溃/未捕获异常(code 1)一律算失败
   const skipped = r.code === 0 && r.skipped;
   const tag = r.code === 2 || (r.code !== 0 && !skipped) ? 'FAIL' : skipped ? 'SKIP' : 'PASS';

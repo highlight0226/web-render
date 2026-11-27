@@ -1,6 +1,8 @@
 // tif_test.mjs -- 用真实 encodeTIFF 生成 .tif，再用 libtiff(tiffinfo) 校验能否被正确解析。
 import { encodeTIFF } from '../src/io/image_codec.js';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 // 造一张 64×48 的渐变 RGBA（带一些边界值，确保不是纯色）
@@ -15,11 +17,10 @@ for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
 }
 
 const buf = encodeTIFF(data, w, h);
-const out = '/tmp/test_enc.tif';
-fs.writeFileSync(out, Buffer.from(buf));
-
+const out = path.join(os.tmpdir(), 'test_enc.tif');
 let ok = true;
 try {
+  fs.writeFileSync(out, Buffer.from(buf));
   const info = execFileSync('tiffinfo', [out], { encoding: 'utf8' });
   console.log('---- tiffinfo ----');
   console.log(info);

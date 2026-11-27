@@ -145,7 +145,7 @@ export function buildGUI() {
   });
   addFineTuneInline(U.molFolder.add(state, 'ballScale', 0.1, 3.0, 0.01).name('球大小').onFinishChange(buildMolecule).listen(), 0.05);
   addFineTuneInline(U.molFolder.add(state, 'bondRadius', 0.02, 0.5, 0.005).name('棍粗细').onFinishChange(buildMolecule).listen(), 0.01);
-  // 原子质感：预设（塑料/金属/玻璃/哑光/陶土）+ 自定义（选中即展开就地编辑面板）
+  // 原子质感：预设（塑料/金属/玻璃/陶土/荧光）+ 自定义（选中即展开就地编辑面板）
   const atomLookCtrl = U.molFolder.add(state, 'atomLook', atomLookOptions())
     .name('原子质感').onChange(v => {
       if (Object.values(ATOM_LOOK_NAMES).includes(v)) {
@@ -523,12 +523,20 @@ export function buildGUI() {
   U.envFolder.add(state, 'bgDir', BG_DIRS).name('渐变方向').onChange(() => applyBackground());
   U.envFolder.add({ a: () => document.getElementById('bgfile').click() }, 'a').name('背景图片…');
   U.envFolder.add(state, 'bgFit', BG_FITS).name('图片适配').onChange(() => { fitUV(); hooks.refreshEnvUI(); });
+  U.envFolder.add(state, 'lightFollowView').name('灯光跟随视角').onChange(() => {
+    applyLights();
+    // 切换会把当前光向反解成角度，控件必须跟着回填（自绘行不在 controllers 的 updateDisplay 里自动同步）
+    if (U.keyAzCtrl) U.keyAzCtrl.updateDisplay();
+    if (U.keyElCtrl) U.keyElCtrl.updateDisplay();
+  });
   addFineTuneInline(U.envFolder.add(state, 'amb', 0, 2, 0.01).name('环境光').onChange(() => applyLights()), 0.02);
   addFineTuneInline(U.envFolder.add(state, 'keyL', 0, 6, 0.05).name('主光强度').onChange(() => applyLights()), 0.1);
   addFineTuneInline(U.envFolder.add(state, 'fillL', 0, 4, 0.05).name('补光强度').onChange(() => applyLights()), 0.05);
   addFineTuneInline(U.envFolder.add(state, 'rimL', 0, 4, 0.05).name('轮廓光强度').onChange(() => applyLights()), 0.05);
-  addFineTuneInline(U.envFolder.add(state, 'keyAz', -180, 180, 1).name('主光方位角°').onChange(() => applyLights()), 1);
-  addFineTuneInline(U.envFolder.add(state, 'keyEl', -80, 80, 1).name('主光高度角°').onChange(() => applyLights()), 1);
+  U.keyAzCtrl = U.envFolder.add(state, 'keyAz', -180, 180, 1).name('主光方位角°').onChange(() => applyLights());
+  addFineTuneInline(U.keyAzCtrl, 1);
+  U.keyElCtrl = U.envFolder.add(state, 'keyEl', -80, 80, 1).name('主光高度角°').onChange(() => applyLights());
+  addFineTuneInline(U.keyElCtrl, 1);
   addFineTuneInline(U.envFolder.add(state, 'envI', 0, 3, 0.05).name('环境反射强度').onChange(applyEnvIntensity), 0.05);
   U.envFolder.add(state, 'proj', PROJ_MODES).name('投影方式').onChange(setProjection);
   addFineTuneInline(U.envFolder.add(state, 'fov', 10, 90, 1).name('视场角 FOV°').onChange(() => { updateFrustum(); frameCamera(); }), 1);
@@ -1270,15 +1278,15 @@ export function makeIsoFolder(e) {
 
   const matCtrl = f.add(e, 'matPreset', ISO_PRESET_OPTIONS).name('材质预设')
     .onChange(v => { applyIsoPreset(e, v); refreshIsoCtrlUI(e); });
-  matCtrl.domElement.title = '等值面材质：轻玻璃/玻璃适合看内部；哑光适合不透明密度面；'
-    + '金属主要给费米面；荧光只对固定色（MO 正负相位）有意义，数据着色时不发光。';
+  matCtrl.domElement.title = '等值面材质：轻玻璃/玻璃适合看内部；塑料适合不透明密度面；'
+    + '半透明介于两者之间；金属主要给费米面；荧光只对固定色（MO 正负相位）有意义，数据着色时不发光。';
   const opacityCtrl = f.add(e, 'opacity', 0.02, 1.0, 0.01).name('不透明度')
     .onChange(() => refreshIsoMat(e)).listen();
   opacityCtrl.domElement.title = 'alpha 半透明；与透射是两条独立通路，玻璃档可保持 1';
   addFineTuneInline(opacityCtrl, 0.02);
   const roughCtrl = f.add(e, 'roughness', 0.0, 1.0, 0.01).name('粗糙度')
     .onChange(() => refreshIsoMat(e)).listen();
-  roughCtrl.domElement.title = '表面粗糙度；哑光拉到 1，玻璃拉到 0';
+  roughCtrl.domElement.title = '表面粗糙度；塑料拉到 1，玻璃拉到 0';
   addFineTuneInline(roughCtrl, 0.02);
   const reflectCtrl = f.add(e, 'reflect', 0.0, 1.0, 0.01).name('反光度')
     .onChange(() => refreshIsoMat(e)).listen();

@@ -175,8 +175,8 @@ export function planKPath(C, opts = {}) {
     warnings.push(`未知格型 ${requested}，按自动判定 ${det.key || '几何推荐'} 处理`);
     key = det.key;
   }
-  const def = key ? KPATH_LATTICES[key] : null;
-  const mode = def ? 'standard' : 'geometric';
+  let def = key ? KPATH_LATTICES[key] : null;
+  let mode = def ? 'standard' : 'geometric';
   if (!def && det.reason) warnings.push(`自动判定失败：${det.reason} → 回落几何推荐`);
 
   // ⚠ mP（P 格单斜）约定适配（v1.21.0 修 LG005/006/007/018/022/047 的 C 点越界）：
@@ -201,6 +201,29 @@ export function planKPath(C, opts = {}) {
         warnings.push('单斜胞 γ<90°（unique axis c）：已按 (a,b,c)→(a,c,−b) 换轴使 β 为钝角，适配 HPKOT 约定。');
       }
       warnings.push('BZ 形状不变，VASP 导出的分数坐标已反算回原晶胞。');
+    }
+  }
+
+  // ⚠ hR（菱方）约定适配（无 stdBasis 时）：
+  //   detectLattice 对「菱方轴」的 a=b=c、α=β=γ≠90° 判为 trigonal，但格心按 P 记 → key=hex/hP；
+  //   即使显式指定 hr，用户给的也常是菱方原胞而非六方常规胞。
+  //   HPKOT 的 hR1/hR2 变体公式期望**六方常规胞**的 (a,c)，直接拿菱方原胞会选错变体。
+  //   用整数变换 (r1,r2,r3) → (r1−r2, r2−r3, r1+r2+r3) 重建六方常规胞（det=3，体积×3），
+  //   primitiveCell() 再用 HPKOT_P.hR 把它转回菱方原胞 → BZ 仍是原胞、导出反算回原始 C。
+  //   有 stdBasis 时 moyo 已给标准常规胞，不再变换。
+  if (!cs && (key === 'hex' || key === 'hr') && det.info && det.info.system === 'trigonal') {
+    const p0 = paramsFromVectors(Cbase);
+    const eqLen = p0 && Math.abs(p0.a - p0.b) < 1e-3 && Math.abs(p0.b - p0.c) < 1e-3;
+    const eqAng = p0 && Math.abs(p0.alpha - p0.beta) < 1 && Math.abs(p0.beta - p0.gamma) < 1;
+    if (eqLen && eqAng && p0.alpha > 1 && p0.alpha < 120) {
+      const [r1, r2, r3] = Cbase;
+      const sub = (a, b) => a.map((v, i) => v - b[i]);
+      const add3 = (...vs) => vs[0].map((_, i) => vs.reduce((t, v) => t + v[i], 0));
+      Cbase = [sub(r1, r2), sub(r2, r3), add3(r1, r2, r3)];
+      key = 'hr';
+      const def2 = KPATH_LATTICES[key];
+      if (def2) { def = def2; mode = 'standard'; }
+      warnings.push('菱方轴原胞（三方 P）：已用整数变换重建六方常规胞，按 hR 标准路径生成（而非 hP）；BZ 仍为菱方原胞，导出反算回原晶胞。');
     }
   }
 

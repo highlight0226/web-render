@@ -62,9 +62,9 @@ function parseVolume(text, start, count) {
   let p = start, k = 0, invalid = 0;
   const isWS = (c) => c === 32 || c === 10 || c === 13 || c === 9;
   while (p < len && k < count) {
-    const p0 = p;
     while (p < len && isWS(text.charCodeAt(p))) p++;
     if (p >= len) break;
+    const tokenStart = p;              // 跳过空白后的 token 起点，用于识别非法 token
     // 可选符号
     let neg = 1;
     const c0 = text.charCodeAt(p);
@@ -100,7 +100,7 @@ function parseVolume(text, start, count) {
       }
       v = v * Math.pow(10, eneg * e);
     }
-    if (p === p0) {                              // 一个字符都没消费：非法 token，跳过并留 NaN
+    if (p === tokenStart) {                      // token 一个字符都没解析：非法值，跳过并留 NaN
       invalid++; out[k++] = NaN; p++; continue;
     }
     out[k++] = v;
@@ -457,7 +457,7 @@ export function readCHGCAR(text, name) {
   if (n > MAX_VOXELS) throw new Error(`CHGCAR 格点总数 ${n} 过大（>3×10⁷）`);
 
   const raw = parseVolume(text, p, n);                // 第一块体数据（总电荷/势；自旋第二块忽略）
-  if (raw.invalid) warnings.push(`体数据含 ${raw.invalid} 个非法数值，已按 NaN 跳过`);
+  if (raw.invalid) h.warnings.push(`体数据含 ${raw.invalid} 个非法数值，已按 NaN 跳过`);
   // x 最内 → viewer 轴 2 最内。原地按置换环重排，不再额外分配一份完整 Float32Array。
   const vol = reorderXFastToZFast(raw, nx, ny, nz);
 

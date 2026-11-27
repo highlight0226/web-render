@@ -96,6 +96,7 @@ export function resetOverlayView() {
     : DEFAULT_DIR).multiplyScalar(3);
   ov.camOrtho.zoom = 1; ov.camOrtho.updateProjectionMatrix();
   ov.camPersp.zoom = 1; ov.camPersp.updateProjectionMatrix();
+  state.bzScale = 1;                    // 与缩放控件绑定值同步，避免 refreshBZUI 又把 zoom 设回去
   ov.planarSpin = 0;                    // 复位时清掉平面内转角
   if (ov.bz && ov.bz.group) ov.bz.group.rotation.set(0, 0, 0);
   if (ov.controls) { ov.controls.target.copy(ov.center); ov.controls.update(); }
