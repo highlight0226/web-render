@@ -11,6 +11,7 @@
 
 import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { sampleTrilinear } from './sample_trilinear.js';
 import { marchingCubes } from './marching_cubes.js';
 import { inv3, axisMatrix } from './linalg.js';
 
@@ -66,50 +67,6 @@ function clipToUnitCell(P, cells, Minv, dims, o) {
     for (let i = 1; i + 1 < poly.length; i++) outCells.push([base, base + i, base + i + 1]);
   }
   return { P: new Float32Array(outP), cells: outCells };
-}
-
-/** 三线性采样。
- *  wrap=false：索引越界夹紧（单分子 cube 的常规做法）。
- *  wrap=true ：索引按 n 回绕。**周期体系必须用这个**：格点是「N 个点的周期采样」，
- *  裸夹紧会把 k ∈ [n−1, n] 整层都夹成常数 f[n−1]，而正确值是插值到 f[n] ≡ f[0]。
- *  后果就是等值面最后/最前一个体素层的**颜色错误且不连续**（双极色标下看起来"两侧颜色反了"）。 */
-function sampleTrilinear(cube, k0, k1, k2, wrap) {
-  const [n0, n1, n2] = cube.dims;
-  const v = cube.vol;
-  const idx = (a, b, c) => a * (n1 * n2) + b * n2 + c;
-
-  // 拆整数/小数；返回两个采样索引（wrap 时按 n 回绕，否则夹紧）
-  const prep = (k, n) => {
-    if (wrap) {
-      const i = Math.floor(k);
-      const f = k - i;
-      const a = ((i % n) + n) % n;
-      const b = (((i + 1) % n) + n) % n;
-      return [a, b, f];
-    }
-    if (k < 0) k = 0; else if (k > n - 1) k = n - 1;
-    let i = Math.floor(k);
-    let f = k - i;
-    if (i >= n - 1) { i = n - 2 < 0 ? 0 : n - 2; f = 1; }
-    if (i < 0) { i = 0; f = 0; }
-    return [i, i + 1, f];
-  };
-  const [a0, b0, f0] = prep(k0, n0);
-  const [a1, b1, f1] = prep(k1, n1);
-  const [a2, b2, f2] = prep(k2, n2);
-
-  const c000 = v[idx(a0, a1, a2)], c100 = v[idx(b0, a1, a2)];
-  const c010 = v[idx(a0, b1, a2)], c110 = v[idx(b0, b1, a2)];
-  const c001 = v[idx(a0, a1, b2)], c101 = v[idx(b0, a1, b2)];
-  const c011 = v[idx(a0, b1, b2)], c111 = v[idx(b0, b1, b2)];
-
-  const x00 = c000 + (c100 - c000) * f0;
-  const x10 = c010 + (c110 - c010) * f0;
-  const x01 = c001 + (c101 - c001) * f0;
-  const x11 = c011 + (c111 - c011) * f0;
-  const y0 = x00 + (x10 - x00) * f1;
-  const y1 = x01 + (x11 - x01) * f1;
-  return y0 + (y1 - y0) * f2;
 }
 
 /** low → mid → high 三段渐变（t∈[0,1]） */

@@ -224,7 +224,10 @@ export function rebuildIsoNow(e) {
 export function recolorIso(e) {
   if (!e.mesh || !e.vals) return;
   if (e.autoRange) { e.lo = percentile(e.vals, 0.25); e.hi = percentile(e.vals, 0.75); }
-  if (e.hi - e.lo < 1e-12) e.hi = e.lo + 1e-12;
+  if (e.hi - e.lo < 1e-12) {
+    e.hi = e.lo + 1e-12;
+    if (hooks.refreshRangeUI) hooks.refreshRangeUI(e);   // lo>hi 被夹紧后输入框必须回写，否则色标显示错位
+  }
   applyVertexColors(e.mesh.geometry, e.vals, e.lo, e.hi, e.ramp);
   status(`等值面 #${e.id} 重着色 lo=${e.lo.toFixed(4)} hi=${e.hi.toFixed(4)}`);
   emit(EV.ISO_CHANGED, { iso: e });
@@ -275,10 +278,9 @@ export function addIso() {
   const ci = requireGridSource(); if (ci < 0) return;
   const e = newIso({ cubeIdx: ci, iso: 0.05 });
   store.isos.push(e);
-  rebuildIso(e);
   hooks.makeIsoFolder(e);
   emit(EV.ISO_ADDED, { iso: e });
-  frameCamera();
+  return rebuildIso(e).then(() => frameCamera());   // 必须等几何建成再取景，否则新面不入画
 }
 
 /** 添加 MO 双相位（+v 粉 / −v 蓝），LUMO 用更小的默认值 */
@@ -290,10 +292,9 @@ export function addMODual() {
   const a = newIso({ cubeIdx: ci, iso: v, color: '#ff80bf' });
   const b = newIso({ cubeIdx: ci, iso: -v, color: '#0000ff' });
   store.isos.push(a, b);
-  rebuildIso(a); rebuildIso(b);
   hooks.makeIsoFolder(a); hooks.makeIsoFolder(b);
   emit(EV.ISO_ADDED, { iso: a }); emit(EV.ISO_ADDED, { iso: b });
-  frameCamera();
+  return Promise.all([rebuildIso(a), rebuildIso(b)]).then(() => frameCamera());
 }
 
 /** 添加 ESP 表面（ρ=0.001；若能配对到 _totesp 就直接按数据着色） */
@@ -312,8 +313,7 @@ export function addESP() {
     e = newIso({ cubeIdx: ci, iso: 0.001, colorMode: 'fixed', color: '#8fd0ff' });
   }
   store.isos.push(e);
-  rebuildIso(e);
   hooks.makeIsoFolder(e);
   emit(EV.ISO_ADDED, { iso: e });
-  frameCamera();
+  return rebuildIso(e).then(() => frameCamera());
 }

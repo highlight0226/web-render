@@ -17,7 +17,6 @@ export function addFineTuneInline(controller, step) {
   if (!controller || !controller.$widget) return;
   const w = controller.$widget;
   const obj = controller.object, prop = controller.property;
-  const min = controller._min, max = controller._max;
   const mk = (delta, ch, where) => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'finebtn'; b.textContent = ch;
@@ -28,6 +27,8 @@ export function addFineTuneInline(controller, step) {
     b.addEventListener('click', ev => {
       stop(ev);
       let v = obj[prop] + delta;
+      // 范围可能被后续逻辑改写（如 updateIsoRange 按 absmax 扩范围），必须实时读而非闭包缓存
+      const min = controller._min, max = controller._max;
       if (min !== null && min !== undefined && v < min) v = min;
       if (max !== null && max !== undefined && v > max) v = max;
       controller.setValue(v);              // setValue 会触发 onChange

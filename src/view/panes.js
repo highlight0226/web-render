@@ -20,6 +20,7 @@ import { state, currentDisp, currentMolDisp } from '../app/state.js';
 import { hooks } from '../app/hooks.js';
 import { updateFrustumFor, refitAll } from './camera.js';
 import { disposePrimitiveCell } from './reciprocal_view.js';
+import { disposeSymmetry } from './symmetry_view.js';
 
 /** 子窗口自增 id（只用于日志/调试，不参与业务） */
 let seq = 0;
@@ -96,6 +97,7 @@ export function resetOverlayView() {
     : DEFAULT_DIR).multiplyScalar(3);
   ov.camOrtho.zoom = 1; ov.camOrtho.updateProjectionMatrix();
   ov.camPersp.zoom = 1; ov.camPersp.updateProjectionMatrix();
+  state.bzScale = 1;                    // 与缩放控件绑定值同步，避免 refreshBZUI 又把 zoom 设回去
   ov.planarSpin = 0;                    // 复位时清掉平面内转角
   if (ov.bz && ov.bz.group) ov.bz.group.rotation.set(0, 0, 0);
   if (ov.controls) { ov.controls.target.copy(ov.center); ov.controls.update(); }
@@ -231,6 +233,7 @@ export function dropPane(pane) {
   const i = paneIndex(pane);
   if (i < 0) return;
   if (pane.controls) { pane.controls.dispose(); pane.controls = null; }
+  disposeSymmetry(pane);   // 对称元素的几何/材质/标签纹理，关窗兜底释放（否则 GPU 资源泄漏）
   S.scene.remove(pane.camOrtho, pane.camPersp);
   S.paneRoot.remove(pane.group);
   session.panes.splice(i, 1);

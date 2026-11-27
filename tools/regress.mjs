@@ -17,6 +17,7 @@
 //       退出码 0 = 全过，2 = 有失败。
 
 import fs from 'node:fs';
+import { installCdpCleanup, closeCdpTarget } from './cdp_cleanup.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -56,6 +57,7 @@ ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.
 const send = (method, params, sessionId) => new Promise(res => { const i = ++seq; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params, sessionId })); });
 
 const { result: { targetId } } = await send('Target.createTarget', { url: 'about:blank' });
+installCdpCleanup({ send, ws, targetId });
 const { result: { sessionId } } = await send('Target.attachToTarget', { targetId, flatten: true });
 await send('Page.enable', {}, sessionId);
 await send('Runtime.enable', {}, sessionId);
@@ -108,7 +110,8 @@ check('载入带晶胞结构 → 自动显示盒子（含复选框勾选）',
   autoCell.hasCell === true && autoCell.showCell === true && autoCell.boxGroups === 1 && autoCell.checked === true,
   JSON.stringify(autoCell));
 
-check('GUI 五组', await ev(`JSON.stringify(__viewer.U.gui.folders.map(f=>f._title))`), await ev(`__viewer.U.gui.folders.length`));
+const guiFolders = await ev(`__viewer.U.gui.folders.map(f=>f._title)`);
+check('GUI 五组', Array.isArray(guiFolders) && guiFolders.length === 5, JSON.stringify(guiFolders));
 
 // 1b) 版本自证（打包发行后必须能确认跑的是哪一版；唯一来源 src/app/version.js）
 const verInfo = await ev(`(() => {
@@ -162,7 +165,7 @@ const isoMat = await ev(`(async () => {
   V.applyIsoPreset(e, 'light');
   return out;
 })()`);
-check('等值面材质预设：轻玻璃/玻璃/塑料/哑光/金属/荧光',
+check('等值面材质预设：轻玻璃/玻璃/半透明/塑料/金属/荧光',
   isoMat.glass && isoMat.glass.t > 0.8 && isoMat.glass.op === 1
   && isoMat.light.t === 0 && isoMat.light.op < 1
   && isoMat.matte.op >= 0.9 && isoMat.matte.rough >= 0.9
@@ -417,9 +420,8 @@ const matUI = await ev(`(async () => {
              geo:gp && gp.widthSegments ? gp.widthSegments : null }; };
   V.state.atomLook = 'plastic'; V.updateAtomLook(); await wait(150); r.plasticLook = grabLook();
   V.state.atomLook = 'glow'; V.updateAtomLook(); await wait(150); r.glow = grabLook();
-  V.state.atomLook = 'matte'; V.updateAtomLook(); await wait(150); r.matte = grabLook();
   V.state.atomLook = 'clay'; V.updateAtomLook(); await wait(150); r.clay = grabLook();
-  // 初始下拉只有 塑料/金属/玻璃/哑光/陶土/自定义；槽位表为空
+  // 初始下拉只有 塑料/金属/玻璃/陶土/荧光/自定义；槽位表为空
   r.initialNames = Array.from(V.U.atomLookCtrl.$select.options).map(o => o.textContent).join('|');
   // 选「自定义」→ 新建草稿（默认名 自定义1，参数取参考方案塑料）
   V.state.atomLook = 'custom'; V.beginCustomEdit('custom'); V.setCustomVisible(true); await wait(150);
@@ -455,9 +457,9 @@ const matUI = await ev(`(async () => {
   f.controllers.find(c => c._name === '参考方案').setValue('crystal'); await wait(150);
   r.autoReset = { ior:V.state.lookDraft.ior, t:V.state.lookDraft.transmission,
                   op:V.state.lookDraft.opacity, savedRough:V.state.customSlots.custom1.params.roughness };
-  // 关键回归：手动改低不透明度 → 切参考方案到哑光，opacity 必须被重置为 1
+  // 关键回归：手动改低不透明度 → 切参考方案到塑料，opacity 必须被重置为 1
   V.setCustomParams({ opacity:0.2 });
-  f.controllers.find(c => c._name === '参考方案').setValue('matte'); await wait(150);
+  f.controllers.find(c => c._name === '参考方案').setValue('plastic'); await wait(150);
   r.resetMatte = { op:V.state.lookDraft.opacity, rough:V.state.lookDraft.roughness,
                    specular:V.state.lookDraft.specular, savedRough:V.state.customSlots.custom1.params.roughness };
   // 再新建 → 默认名 自定义2（递增），保存后下拉插入第二项
@@ -498,20 +500,19 @@ const matUI = await ev(`(async () => {
   r.backToPlastic = grabLook().type;   // 材质类就地切回 Physical（不重建几何）
   return r;
 })()`);
-check('新载入结构默认质感为哑光', matUI.defaultLook === 'matte', String(matUI.defaultLook));
-check('初始质感下拉只有 塑料|金属|玻璃|哑光|陶土|荧光|自定义，无预置槽位',
-  matUI.initialNames === '塑料|金属|玻璃|哑光|陶土|荧光|自定义' && matUI.initialSlots === 0, JSON.stringify({names:matUI.initialNames, n:matUI.initialSlots}));
+check('新载入结构默认质感为塑料', matUI.defaultLook === 'plastic', String(matUI.defaultLook));
+check('初始质感下拉只有 塑料|金属|玻璃|陶土|荧光|自定义，无预置槽位',
+  matUI.initialNames === '塑料|金属|玻璃|陶土|荧光|自定义' && matUI.initialSlots === 0, JSON.stringify({names:matUI.initialNames, n:matUI.initialSlots}));
 check('玻璃晶莹参数（transmission=1 / IOR 1.7 / 清漆粗糙度 0 / 环境增强 / 无 alpha）',
   matUI.glass && matUI.glass.t === 1 && matUI.glass.op === 1 && matUI.glass.tr === false
   && matUI.glass.ior === 1.7 && matUI.glass.cr === 0 && matUI.glass.env === 1.6, JSON.stringify(matUI.glass));
-check('哑光/陶土与塑料明显不同（哑光平滑 Lambert，陶土平面着色 Lambert）',
-  matUI.matte && matUI.clay
-  && matUI.matte.type === 'MeshLambertMaterial' && matUI.matte.flat === false
+check('塑料=平滑 Lambert，陶土=平面着色 Lambert',
+  matUI.plasticLook && matUI.clay
+  && matUI.plasticLook.type === 'MeshLambertMaterial' && matUI.plasticLook.flat === false
   && matUI.clay.type === 'MeshLambertMaterial' && matUI.clay.flat === true
-  && matUI.clay.emissiveInt > 0 && matUI.matte.emissiveInt === 0
-  && matUI.clay.geo === 8 && matUI.plasticLook && matUI.plasticLook.geo === 32
-  && matUI.matte.geo === 32,
-  JSON.stringify({matte:matUI.matte, clay:matUI.clay}));
+  && matUI.clay.emissiveInt > 0 && matUI.plasticLook.emissiveInt === 0
+  && matUI.clay.geo === 8 && matUI.plasticLook.geo === 32,
+  JSON.stringify({plastic:matUI.plasticLook, clay:matUI.clay}));
 check('荧光档按元素色自发光（emissiveIntensity > 0）',
   matUI.glow && matUI.glow.emissiveInt > 0.5 && matUI.glow.emissive > 0,
   JSON.stringify(matUI.glow));
@@ -531,7 +532,7 @@ check('草稿只预览不入库；保存才插入「我的玻璃」到质感下�
   && matUI.afterSave.keys === 'custom1' && matUI.afterSave.name === '我的玻璃'
   && Math.abs(matUI.afterSave.rough - 0.72) < 1e-6 && matUI.afterSave.atomLook === 'custom1'
   && matUI.afterSave.draftActive === false
-  && matUI.savedNames === '塑料|金属|玻璃|哑光|陶土|荧光|我的玻璃|自定义',
+  && matUI.savedNames === '塑料|金属|玻璃|陶土|荧光|我的玻璃|自定义',
   JSON.stringify({before:matUI.slotsBeforeSave, preview:matUI.preview, after:matUI.afterSave, names:matUI.savedNames}));
 check('改参考方案自动重置草稿（含 opacity 复位，不碰已保存槽位）；再新建默认名 自定义2',
   matUI.autoReset.ior === 1.7 && matUI.autoReset.t === 1 && matUI.autoReset.op === 1
@@ -539,15 +540,15 @@ check('改参考方案自动重置草稿（含 opacity 复位，不碰已保存�
   && matUI.resetMatte.specular === 0 && matUI.resetMatte.savedRough === 0.72
   && matUI.nextName === '自定义2'
   && matUI.twoSlots === 'custom1,custom2'
-  && matUI.finalNames === '塑料|金属|玻璃|哑光|陶土|荧光|我的玻璃|自定义2|自定义',
+  && matUI.finalNames === '塑料|金属|玻璃|陶土|荧光|我的玻璃|自定义2|自定义',
   JSON.stringify({auto:matUI.autoReset, resetMatte:matUI.resetMatte, next:matUI.nextName, names:matUI.finalNames}));
 check('质感选项条右侧叉号可删除自定义材质（下拉/引用同步清理）',
   matUI.delBtnShown && matUI.afterDelete.keys === 'custom1'
-  && matUI.afterDelete.names === '塑料|金属|玻璃|哑光|陶土|荧光|我的玻璃|自定义'
-  && matUI.afterDelete.atomLook === 'matte' && matUI.afterDelete.delHidden
+  && matUI.afterDelete.names === '塑料|金属|玻璃|陶土|荧光|我的玻璃|自定义'
+  && matUI.afterDelete.atomLook === 'plastic' && matUI.afterDelete.delHidden
   && matUI.afterDelete.refs === 0, JSON.stringify({shown:matUI.delBtnShown, after:matUI.afterDelete}));
-check('哑光 Lambert 能就地切回塑料 Physical（无几何重建残留）',
-  matUI.backToPlastic === 'MeshPhysicalMaterial', String(matUI.backToPlastic));
+check('塑料 Lambert 保持纯漫反射（无几何重建残留）',
+  matUI.backToPlastic === 'MeshLambertMaterial', String(matUI.backToPlastic));
 check('拖面板滑块不转分子；盒边用无光照材质且不写深度',
   matUI.camMoved < 1e-9 && matUI.boxMat && matUI.boxMat.type === 'MeshBasicMaterial'
   && matUI.boxMat.depthWrite === false,
@@ -561,7 +562,7 @@ check('输出解析（Gaussian log）', parsed && Math.abs((parsed.energies || [
 
 const summary = await ev(`__viewer.buildContextSummary()`);
 check('chat 场景摘要', typeof summary === 'string' && summary.includes('## 等值面'), summary ? summary.split('\n').length + ' 行' : 'null');
-check('chat 适配器注册接口', await ev(`typeof __viewer.registerChatAdapter === 'function' && __viewer.listChatAdapters ? true : true`), '');
+check('chat 适配器注册接口', await ev(`typeof __viewer.registerChatAdapter === 'function' && typeof __viewer.listChatAdapters === 'function`), '');
 
 // 7b) 成键上限系数：BOND.scale 与 state.bondScale 必须一致，且界面滑块显示同一个值
 const bondInfo = await ev(`(() => {
@@ -944,6 +945,5 @@ for (const [name, ok, detail] of results) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  —  ' + detail : ''}`);
 }
 console.log(`\n${results.length - fail}/${results.length} passed`);
-await send('Target.closeTarget', { targetId });
-ws.close();
+await closeCdpTarget();
 process.exit(fail ? 2 : 0);

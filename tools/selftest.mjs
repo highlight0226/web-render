@@ -18,10 +18,10 @@ import {
 } from '../src/io/periodic_table.js';
 import { elementFromToken, elementStrict, speciesToZ } from '../src/io/elements.js';
 import { inv3 } from '../src/geom/linalg.js';
-import { readCubeAuto, sniffCube, extOf, volStats } from '../src/io/cube_reader.js';
+import { readCube, readCHGCAR, readCubeAuto, sniffCube, extOf, volStats, downsampleCube } from '../src/io/cube_reader.js';
 import { listWriters } from '../src/io/writers.js';
 import { ATOM_LOOKS, ATOM_LOOK_NAMES, lookParamsFrom, MOL_DISP_DEFAULTS,
-  CUSTOM_LOOK_DEFAULTS, state, ISO_PRESETS, ISO_PRESET_NAMES, isoPresetValues } from '../src/app/state.js';
+  CUSTOM_LOOK_DEFAULTS, state, ISO_PRESETS, ISO_PRESET_NAMES, ISO_PRESET_OPTIONS, isoPresetValues } from '../src/app/state.js';
 import { registerChatAdapter, listChatAdapters, sendChat } from '../src/chat/index.js';
 import { detectBonds, bondsFor, periodicBonds, crossCellBonds, isUnitFolded, bondStrands, bondSegments, dashSpans, perpBasis, applyBondStyle,
   AROM_INSET,
@@ -47,6 +47,8 @@ import {
 import { encodeTIFF } from '../src/io/image_codec.js';
 import { firstBZ, reciprocalVectors, reciprocalVolume, fracToK, kToFrac,
   geometricHighPoints, bzSummary } from '../src/geom/brillouin.js';
+import { applyPrimitiveTransform } from '../src/geom/hpkot.js';
+import { sampleTrilinear } from '../src/geom/sample_trilinear.js';
 import { planKPath, parseKPath, pointLabel, centeringFromMeta, detectLattice,
   primitiveCell, kpathVASP, kpathText, kpathJSON, KPATH_LATTICES, LATTICE_OPTIONS } from '../src/geom/kpath.js';
 import { BRAVAIS_VARIANTS, variantPoints } from '../src/geom/hpkot.js';
@@ -1227,6 +1229,12 @@ sec('Y) 能带 k-path 规划 / Setyawan 2010 表 / 导出');
   const nR = niggliReduce(nL);
   ok('Niggli 约化保持体积且幂等', !!nR && Math.abs(cellVolume(nR) - cellVolume(nL)) < 1e-9
     && JSON.stringify(niggliReduce(nR)) === JSON.stringify(nR), nR && JSON.stringify(nR));
+  // 行向量晶格：metric 必须是 a·a/b·b/c·c，不能算成列点积（spglib C 用列向量约定，入口需转置）
+  const lg = niggliReduce([[1.7734,0,0],[0.2,1.0232,0],[0.1,-0.3,0.3947]]);
+  const lens = lg ? [0,1,2].map(i => Math.hypot(...lg[i])) : [];
+  const asc = lens.every((v,i) => i === 0 || lens[i-1] <= v + 1e-6);
+  ok('Niggli 约化按行向量晶格算度量（约化后边长升序）',
+    !!lg && asc && lens[0] < 0.6 && lens[2] > 1.5, JSON.stringify(lens.map(v => +v.toFixed(4))));
   const layerC = [[2.46,0,0],[-1.23,2.1304,0],[0,0,20]];
   const layerAtoms = [{ xyz: [0,0,10] }, { xyz: [0,0,10] }];
   eq('二维检测：单原子层 + 20 Å 真空 → is2D', detectLayer(layerC, layerAtoms).is2D, true);
@@ -2197,24 +2205,24 @@ ok('含阴离子时，过长的金属–金属接触不判键（Nb–Nb 3.49 Å�
   `long=${shouldBond(41,41,3.49,{anion:true})} short=${shouldBond(41,41,3.20,{anion:true})}`);
 
 // ---------------------------------------------------------------- 原子材质预设
-sec('原子材质预设（v1.22.8：5 预设 + 自定义，玻璃走真透射）');
-ok('原子预设含塑料/金属/玻璃/哑光/陶土 + 自定义',
-  Object.keys(ATOM_LOOKS).join(',') === 'plastic,metal,crystal,matte,clay,glow,custom', Object.keys(ATOM_LOOKS).join(','));
-ok('选项名涵盖哑光/陶土，供原子质感与参考方案共用',
-  JSON.stringify(ATOM_LOOK_NAMES) === JSON.stringify({'塑料':'plastic','金属':'metal','玻璃':'crystal','哑光':'matte','陶土':'clay','荧光':'glow'}),
+sec('原子材质预设（塑料=缎面 Lambert；金属/玻璃/陶土/荧光 + 自定义）');
+ok('原子预设含塑料/金属/玻璃/陶土/荧光 + 自定义',
+  Object.keys(ATOM_LOOKS).join(',') === 'plastic,metal,crystal,clay,glow,custom', Object.keys(ATOM_LOOKS).join(','));
+ok('选项名不含哑光，塑料即原哑光预设',
+  JSON.stringify(ATOM_LOOK_NAMES) === JSON.stringify({'塑料':'plastic','金属':'metal','玻璃':'crystal','陶土':'clay','荧光':'glow'}),
   JSON.stringify(ATOM_LOOK_NAMES));
-ok('哑光/陶土与塑料明显不同（哑光平滑 Lambert，陶土平面着色 Lambert）',
-  ATOM_LOOKS.matte.lambert === true && ATOM_LOOKS.matte.flatShading !== true
+ok('塑料=平滑 Lambert，陶土=平面着色 Lambert',
+  ATOM_LOOKS.plastic.lambert === true && ATOM_LOOKS.plastic.flatShading !== true
   && ATOM_LOOKS.clay.lambert === true && ATOM_LOOKS.clay.flatShading === true
   && ATOM_LOOKS.clay.emissive > 0 && ATOM_LOOKS.clay.lowGeo === true
-  && !ATOM_LOOKS.plastic.lambert && !ATOM_LOOKS.plastic.lowGeo,
-  `matte=${JSON.stringify(ATOM_LOOKS.matte)} clay=${JSON.stringify(ATOM_LOOKS.clay)}`);
+  && ATOM_LOOKS.plastic.lowGeo !== true,
+  `plastic=${JSON.stringify(ATOM_LOOKS.plastic)} clay=${JSON.stringify(ATOM_LOOKS.clay)}`);
 ok('lookParamsFrom 补齐预设未写出的字段（重置不会残留 opacity）',
   lookParamsFrom(ATOM_LOOKS.crystal).opacity === 1
-  && lookParamsFrom(ATOM_LOOKS.matte).opacity === 1
+  && lookParamsFrom(ATOM_LOOKS.plastic).opacity === 1
   && lookParamsFrom(ATOM_LOOKS.crystal).ior === 1.7
-  && lookParamsFrom(ATOM_LOOKS.matte).roughness === 1.00,
-  JSON.stringify(lookParamsFrom(ATOM_LOOKS.matte)));
+  && lookParamsFrom(ATOM_LOOKS.plastic).roughness === 1.00,
+  JSON.stringify(lookParamsFrom(ATOM_LOOKS.plastic)));
 ok('玻璃档是真透射（transmission=1、低 roughness、IOR≈1.5、不叠加 alpha）',
   ATOM_LOOKS.crystal.transmission === 1 && ATOM_LOOKS.crystal.roughness <= 0.05
   && ATOM_LOOKS.crystal.ior >= 1.4 && ATOM_LOOKS.crystal.opacity == null,
@@ -2223,7 +2231,7 @@ ok('实心档（塑料/金属）没有透射参数（切换时 transmission 会�
   !ATOM_LOOKS.plastic.transmission && !ATOM_LOOKS.metal.transmission, '');
 ok('自定义默认参数齐全（13 项：含自发光/材质类型）', Object.keys(CUSTOM_LOOK_DEFAULTS).length === 13,
   Object.keys(CUSTOM_LOOK_DEFAULTS).join(','));
-ok('默认质感 matte（哑光）', MOL_DISP_DEFAULTS.atomLook === 'matte', MOL_DISP_DEFAULTS.atomLook);
+ok('默认质感 plastic（塑料）', MOL_DISP_DEFAULTS.atomLook === 'plastic', MOL_DISP_DEFAULTS.atomLook);
 ok('初始无自定义槽位（质感下拉只有 自定义 入口）',
   state.lookDraftActive === false && Object.keys(state.customSlots).length === 0
   && state.customSeq === 0 && state.lookDraftName === '自定义1', JSON.stringify(state.customSlots));
@@ -2241,11 +2249,15 @@ ok('等值面预设为 light/glass/plastic/matte/metal/glow',
   Object.keys(ISO_PRESETS).join(',') === 'light,glass,plastic,matte,metal,glow', Object.keys(ISO_PRESETS).join(','));
 ok('剔除不适合等值面的陶土/金属玻璃/珍珠',
   !ISO_PRESETS.clay && !ISO_PRESETS.metglass && !ISO_PRESETS.pearl, Object.keys(ISO_PRESETS).join(','));
-ok('轻玻璃=alpha、玻璃=真透射、哑光不透明、荧光自发光',
+ok('轻玻璃=alpha、玻璃=真透射、塑料(matte)不透明、荧光自发光',
   ISO_PRESETS.light.transmission === 0 && ISO_PRESETS.light.opacity < 1
   && ISO_PRESETS.glass.transmission > 0.8 && ISO_PRESETS.matte.opacity >= 0.9
   && ISO_PRESETS.matte.roughness >= 0.9 && ISO_PRESETS.glow.emissive > 0.5,
   JSON.stringify({light:ISO_PRESETS.light, glass:ISO_PRESETS.glass, matte:ISO_PRESETS.matte, glow:ISO_PRESETS.glow}));
+ok('等值面显示名：塑料=matte（对应原子材质）、半透明=plastic，内部键不变',
+  ISO_PRESET_NAMES.matte === '塑料' && ISO_PRESET_NAMES.plastic === '半透明'
+  && ISO_PRESET_OPTIONS['塑料'] === 'matte' && ISO_PRESET_OPTIONS['半透明'] === 'plastic',
+  JSON.stringify(ISO_PRESET_NAMES));
 ok('未知预设回退到轻玻璃，字段完整',
   isoPresetValues('nope').transmission === 0 && isoPresetValues('nope').opacity === ISO_PRESETS.light.opacity
   && Object.keys(isoPresetValues('glass')).length === 10,
@@ -2278,6 +2290,63 @@ ok('未知预设回退到轻玻璃，字段完整',
   ok('2D crect BZ 用原胞倒格矢：面积=2×常规胞倒格面积且点不越界',
     !!plan && plan.bz.valid && Math.abs(plan.bz.volume / areaConv - 2) < 1e-6 && out === 0,
     JSON.stringify({ area:plan && plan.bz && plan.bz.volume, conv:areaConv, out }));
+  // 高分点必须用常规胞倒格矢换算（ASE 约定）；只查 BZ 顶点会漏掉 A₁ 越界。
+  const a1 = plan && plan.points.find(p => p.key === 'A1');
+  const dA1 = a1 ? Math.max(...plan.bz.planes.map(G =>
+    a1.cart[0]*G[0] + a1.cart[1]*G[1] - (G[0]*G[0] + G[1]*G[1])/2)) : Infinity;
+  ok('2D crect 高分点 cart 落在 BZ 内（A₁ 用常规胞倒格矢换算）',
+    dA1 <= 0.05, `A1 d=${dA1.toFixed(4)} cart=${JSON.stringify(a1 && a1.cart)}`);
+}
+
+// ---------------------------------------------------------------- 一维网格三线性采样
+{
+  const cube = { dims:[1,4,4], vol:new Float32Array(16) };
+  for (let i = 0; i < cube.vol.length; i++) cube.vol[i] = i + 1;
+  const s0 = sampleTrilinear(cube, 0.5, 1.5, 2.5, false);
+  const s1 = sampleTrilinear(cube, 0.5, 1.5, 2.5, true);
+  ok('一维网格（某维=1）三线性采样不越界，夹紧/wrap 都返回有限值',
+    Number.isFinite(s0) && s0 > 0 && Number.isFinite(s1) && s1 > 0,
+    `clamp=${s0} wrap=${s1}`);
+  // 正常三维网格的角点值应精确等于采样点值
+  const c3 = { dims:[2,2,2], vol:new Float32Array([1,2,3,4,5,6,7,8]) };
+  ok('正常三维网格三线性采样角点值精确',
+    sampleTrilinear(c3, 0, 0, 0, false) === 1 && sampleTrilinear(c3, 1, 1, 1, false) === 8,
+    `${sampleTrilinear(c3,0,0,0,false)}/${sampleTrilinear(c3,1,1,1,false)}`);
+}
+
+// ---------------------------------------------------------------- 解析边界：跳行后键错位 / 一维网格 / NaN 降采样
+{
+  const t = ['@<TRIPOS>MOLECULE','x',' 4 1','SMALL','USER_CHARGES','@<TRIPOS>ATOM',
+    ' 1 C1 0.0 0.0 0.0 C.3 1 RES 0.0',
+    ' 2 H1 nan 0.0 0.0 H 1 RES 0.0',
+    ' 3 O1 2.0 0.0 0.0 O.3 1 RES 0.0',
+    ' 4 H2 3.0 0.0 0.0 H 1 RES 0.0',
+    '@<TRIPOS>BOND',' 1 1 3 1'].join('\n');
+  const m = readMOL2(t, 'skip.mol2');
+  ok('MOL2 跳过无效原子行后键按原始序号重映射（1–3 连 C–O 而非 C–H）',
+    m.atoms.length === 3 && m.bonds.length === 1 && m.bonds[0].i === 0 && m.bonds[0].j === 1,
+    JSON.stringify({ atoms:m.atoms.map(a=>a.Z), bonds:m.bonds }));
+  const ds = downsampleCube({ dims:[16,4,4], axes:[[1,0,0],[0,1,0],[0,0,1]],
+    vol: (() => { const v = new Float32Array(16*4*4); v[0] = NaN; for (let i=1;i<v.length;i++) v[i]=i; return v; })() }, 2);
+  const nanCount = Array.from(ds.cube.vol).filter(Number.isNaN).length;
+  ok('降采样跳过非法体素，NaN 不污染整块', nanCount === 0
+    && Number.isFinite(ds.cube.vol[0]) && ds.cube.vol[0] > 0,
+    `NaN=${nanCount} dims=${ds.cube.dims.join('x')} first=${ds.cube.vol[0]}`);
+}
+
+// ---------------------------------------------------------------- hR 菱方原胞适配
+{
+  // 菱方原胞：a=b=c=7.31，α=β=γ≈57.43°（六方常规胞 a=7.31,c=17.9 经 P_hR 变换）
+  const H = [[7.31,0,0],[-3.655,6.333,0],[0,0,17.9]];   // γ=120°（HPKOT hR 常规胞约定）
+  const primitives = applyPrimitiveTransform(H, 'hR');
+  const plan = planKPath(primitives, { name:'rhombohedral' });
+  const worst = !plan ? Infinity : Math.max(...plan.points.map(pt =>
+    Math.max(...plan.bz.planes.map(G =>
+      pt.cart[0]*G[0] + pt.cart[1]*G[1] + pt.cart[2]*G[2]
+        - (G[0]**2 + G[1]**2 + G[2]**2)/2))));
+  ok('菱方原胞 auto 按 hR 生成标准路径且高分点不越界',
+    !!plan && plan.lattice === 'hr' && plan.variant === 'hR1' && worst <= 0.05,
+    JSON.stringify({ lattice:plan && plan.lattice, variant:plan && plan.variant, worst }));
 }
 
 // ---------------------------------------------------------------- CHGCAR 原地重排
@@ -2299,6 +2368,21 @@ ok('未知预设回退到轻玻璃，字段完整',
     !!big && !!small && Math.abs(big[0][0] - 1/3) < 1e-12 && Math.abs(small[0][0] - 1/3e-6) < 1e-6,
     `big=${JSON.stringify(big)} small=${JSON.stringify(small)}`);
   ok('inv3 严格共面矩阵返回 null', flat === null, String(flat));
+}
+
+// ---------------------------------------------------------------- CHGCAR 非法体数据与空白非法 token
+{
+  const txt = ['test comment padding padding padding padding','1.0','10 0 0','0 10 0',
+    '0 0 10','O','1','Direct','0 0 0','2 1 1','1.0X2.0'].join('\n');
+  const r = readCHGCAR(txt, 'bad.chgcar');
+  ok('CHGCAR 非法体数据不抛 ReferenceError，记警告并留 NaN',
+    Array.from(r.vol).some(Number.isNaN) && (r.warnings || []).some(w => /非法数值/.test(w)),
+    JSON.stringify(r.warnings));
+  const ct = ['test','1 0 0 0','2 1 0 0','1 0 1 0','1 0 0 1','1 0 0 0 0'].join('\n') + '\n' + '1.0 ***** 2.0';
+  const c = readCube(ct, 'bad2.cube');
+  ok('parseVolume 空白分隔的非法 token 被识别（不再静默写 0）',
+    c.vol.invalid === 1 && Number.isNaN(c.vol[1]) && (c.warnings || []).some(w => /非法数值/.test(w)),
+    `invalid=${c.vol.invalid} warnings=${JSON.stringify(c.warnings)}`);
 }
 
 // ---------------------------------------------------------------- 体数据非法 token

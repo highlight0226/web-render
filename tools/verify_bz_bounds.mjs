@@ -28,9 +28,10 @@ const dirs=[
   ['3D/kpath', 'atest/kpath_cif', false],
   ['3D/layer', 'atest/layer_cif', false],
 ];
-let failed = 0;
+let failed = 0, totalFiles = 0;
 for(const [label,dir,is2D] of dirs){
   const files=fs.readdirSync(dir).filter(f=>f.endsWith('.cif')).sort();
+  totalFiles += files.length;
   const bad=[],tiny=[];let ok=0;
   for(const fn of files){
     const cell=parse(fs.readFileSync(path.join(dir,fn),'utf8'));if(!cell){bad.push([fn,'parse']);continue;}
@@ -43,14 +44,11 @@ for(const [label,dir,is2D] of dirs){
       (r.worst > 0.05 ? bad : tiny).push(row);
     } else ok++;
   }
-  // hR 族无 stdBasis 时跳过（纯 Node 拿不到 moyo 判定结果，浏览器回归已覆盖）
-  const skipped = (label === '3D/kpath') ? bad.filter(x => String(x[1]).includes('hR') || String(x[0]).startsWith('hR')) : [];
-  const real = bad.filter(x => !skipped.includes(x));
-  console.log(`${label}: ${ok}/${files.length} 通过，显著越界 ${real.length}，微小 ${tiny.length}${skipped.length ? `（跳过 hR ${skipped.length}：需 stdBasis）` : ''}`);
-  const known = real.filter(x => /LG010|LG011/.test(x[0]));
-  const hard = real.filter(x => !known.includes(x));
-  known.forEach(x=>console.log('  ⚠ KNOWN(aP约化)',x.join(' | ')));
-  hard.forEach(x=>console.log('  ✗',x.join(' | ')));
+  // v1.22.24：hR 无 stdBasis 时已在 planKPath 用整数变换重建六方常规胞，不再跳过。
+  const real = bad;
+  console.log(`${label}: ${ok}/${files.length} 通过，显著越界 ${real.length}，微小 ${tiny.length}`);
+  real.forEach(x=>console.log('  ✗',x.join(' | ')));
   if (tiny.length) console.log('  微小(<=0.05，理想点 vs 畸变胞)：', tiny.map(x=>x[0]).join(', '));
-  if (hard.length) { failed += hard.length; process.exitCode = 2; }
+  if (real.length) { failed += real.length; process.exitCode = 2; }
 }
+if (!totalFiles) { console.error('零覆盖：未扫描到任何 CIF 夹具'); process.exitCode = 2; }

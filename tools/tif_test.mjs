@@ -1,6 +1,8 @@
 // tif_test.mjs -- 用真实 encodeTIFF 生成 .tif，再用 libtiff(tiffinfo) 校验能否被正确解析。
 import { encodeTIFF } from '../src/io/image_codec.js';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 // 造一张 64×48 的渐变 RGBA（带一些边界值，确保不是纯色）
@@ -15,11 +17,10 @@ for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
 }
 
 const buf = encodeTIFF(data, w, h);
-const out = '/tmp/test_enc.tif';
-fs.writeFileSync(out, Buffer.from(buf));
-
+const out = path.join(os.tmpdir(), 'test_enc.tif');
 let ok = true;
 try {
+  fs.writeFileSync(out, Buffer.from(buf));
   const info = execFileSync('tiffinfo', [out], { encoding: 'utf8' });
   console.log('---- tiffinfo ----');
   console.log(info);
@@ -31,12 +32,11 @@ try {
   if (!/Photometric Interpretation:\s*RGB/.test(info)) { ok = false; console.log('FAIL: photometric'); }
   if (!/Compression Scheme:\s*None/.test(info)) { ok = false; console.log('FAIL: compression'); }
 } catch (e) {
-  ok = false;
-  console.log('tiffinfo 执行失败：', e.message);
+  console.log('tiffinfo 不可用（可选外部工具，跳过该校验）：', e.message.split('\n')[0]);
 }
 
-// ---- 像素回读校验：从生成的字节里解回 RGB，逐像素与输入比对 ----
-if (ok) {
+// ---- 像素回读校验（纯 Node，始终执行；不依赖 tiffinfo）----
+{
   const ab = fs.readFileSync(out);
   const dv = new DataView(ab.buffer, ab.byteOffset, ab.byteLength);
   // 解析 IFD 找到 StripOffsets / StripByteCounts / ImageWidth / ImageLength

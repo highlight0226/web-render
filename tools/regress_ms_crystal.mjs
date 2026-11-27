@@ -14,6 +14,7 @@
 // 夹具（4 个 MS 文档）由本脚本现场合成到 atest/_tmp/；退出码 0 = 全过，2 = 有失败。
 
 import fs from 'node:fs';
+import { installCdpCleanup, closeCdpTarget } from './cdp_cleanup.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -75,6 +76,7 @@ const send = (method, params, sessionId) => new Promise(res => {
 });
 
 const { result: { targetId } } = await send('Target.createTarget', { url: 'about:blank' });
+installCdpCleanup({ send, ws, targetId });
 const { result: { sessionId } } = await send('Target.attachToTarget', { targetId, flatten: true });
 await send('Page.enable', {}, sessionId);
 await send('Runtime.enable', {}, sessionId);
@@ -389,7 +391,6 @@ if (await boot('_ms_hex.xsd')) {
 const failed = results.filter(([, ok]) => !ok);
 console.log(`\n${'─'.repeat(60)}\n${results.length - failed.length}/${results.length} passed`);
 if (failed.length) console.log('失败项：' + failed.map(([n]) => n).join('、'));
-await send('Target.closeTarget', { targetId });
-ws.close();
+await closeCdpTarget();
 if (!results.length) { console.log('FAIL 零断言覆盖：没有执行任何 check'); }
 process.exit((failed.length || !results.length) ? 2 : 0);

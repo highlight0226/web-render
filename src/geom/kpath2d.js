@@ -161,16 +161,19 @@ export function planKPath2D(C, opts = {}) {
        [(Cr[1][0]-Cr[0][0])/2, (Cr[1][1]-Cr[0][1])/2, (Cr[1][2]-Cr[0][2])/2],
        Cr[2]]
     : Cr;
-  const B = reciprocalVectors(Cplan);         // 规划用约化/原胞的倒格矢
+  const B = reciprocalVectors(Cplan);         // BZ 几何用约化/原胞的倒格矢（crect 原胞面积=常规胞一半 → BZ 面积 2×）
   const Bcell = reciprocalVectors(C);         // 导出仍反算回**原始晶胞**的倒格矢基
-  if (!B || !Bcell) return null;
+  // crect 的 A₁/X/Y 分数坐标是 ASE 按**常规胞倒格矢**定义的，不能乘原胞 B（会跑出 BZ）。
+  // 其它 5 档常规胞=原胞，Bconv 与 B 相同。
+  const Bconv = (clsR.key === 'crect') ? reciprocalVectors(Cr) : B;
+  if (!B || !Bcell || !Bconv) return null;
   const bz = firstBZ2D(Cplan, { shell: Math.max(1, Math.min(3, Math.round(opts.shell || 2))), B });
   if (!bz) return null;
   const toFracCell = makeKToFrac(Bcell);
   const points = [];
   for (const [key, xy] of Object.entries(d.points)) {
     const fracPrim = [xy[0], xy[1], 0];
-    const cart = fracToK(B, fracPrim);
+    const cart = fracToK(Bconv, fracPrim);
     const f = toFracCell(cart);
     if (!f) return null;             // fracCell 必须反算回原晶胞，失败不静默回退
     points.push({ key, fracPrim, cart, fracCell: f });

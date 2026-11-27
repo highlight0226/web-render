@@ -15,7 +15,7 @@
 // 代价：翻过头顶后画面会倾斜（"上"真的翻了）—— 这是翻滚固有的观感，不是 bug。
 // 重新取景（frameCamera）会把 up 复位成世界 +Z。
 
-import * as THREE from '../../lib/three.module.js';
+import * as THREE from 'three';
 
 const _right = new THREE.Vector3();
 const _upv = new THREE.Vector3();

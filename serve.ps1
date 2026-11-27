@@ -36,6 +36,7 @@ if (-not (Test-Path -LiteralPath $rootFull -PathType Container)) {
 $MIME = @{
   '.html' = 'text/html; charset=utf-8'
   '.htm'  = 'text/html; charset=utf-8'
+  '.wasm' = 'application/wasm'
   '.js'   = 'text/javascript; charset=utf-8'
   '.mjs'  = 'text/javascript; charset=utf-8'
   '.css'  = 'text/css; charset=utf-8'
@@ -102,7 +103,10 @@ Write-Host "  serving : $rootFull"
 Write-Host "  open    : $url"
 Write-Host "  stop    : Ctrl+C"
 Write-Host ''
-if (-not $NoOpen) { Start-Process $url | Out-Null }
+if (-not $NoOpen) {
+  try { Start-Process $url | Out-Null }
+  catch { Write-Host "无法自动打开浏览器，请手动访问 $url" -ForegroundColor Yellow }
+}
 
 $buffer = New-Object byte[] 65536
 
@@ -145,6 +149,21 @@ try {
       if (-not ($full -eq $rootFull -or $full.StartsWith($rootFull + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase))) {
         Send-Text $stream 403 'Forbidden' 'text/plain; charset=utf-8'
         Write-Host "403 $target"
+        continue
+      }
+      if (Test-Path -LiteralPath $full -PathType Container) {
+        # 目录列表：regress_2d_cif / regress_bz_kpath 会 fetch 目录页提取 .cif 链接
+        $items = Get-ChildItem -LiteralPath $full | Sort-Object Name
+        $body = New-Object System.Text.StringBuilder
+        [void]$body.Append('<!doctype html><meta charset="utf-8"><h1>Index of ').Append($path).Append('</h1><ul>')
+        foreach ($it in $items) {
+          $href = [uri]::EscapeDataString($it.Name)
+          if ($it.PSIsContainer) { $href += '/' }
+          [void]$body.Append('<li><a href="').Append($href).Append('">').Append([System.Net.WebUtility]::HtmlEncode($it.Name)).Append('</a></li>')
+        }
+        [void]$body.Append('</ul>')
+        Send-Text $stream 200 $body.ToString() 'text/html; charset=utf-8'
+        Write-Host "200 $target (dir)"
         continue
       }
       if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
