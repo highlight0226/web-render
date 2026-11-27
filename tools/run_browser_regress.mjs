@@ -68,12 +68,26 @@ function portBusy(port) {
 function findBrowser() {
   const cands = [
     process.env.BROWSER_PATH,
+    // Windows
     'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
     'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
     'C:/Program Files/Google/Chrome/Application/chrome.exe',
     'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    // macOS
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    // Linux
+    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
   ].filter(Boolean);
   for (const p of cands) { try { if (fs.existsSync(p)) return p; } catch { } }
+  // PATH 兜底（不依赖 which/command -v 外部命令）
+  for (const name of ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge']) {
+    try {
+      const hits = (process.env.PATH || '').split(path.delimiter)
+        .map(d => path.join(d, name)).filter(p => { try { return fs.existsSync(p); } catch { return false; } });
+      if (hits.length) return hits[0];
+    } catch { }
+  }
   return null;
 }
 

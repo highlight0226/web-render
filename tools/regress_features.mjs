@@ -17,6 +17,7 @@
 // 退出码 0 = 全过，2 = 有失败。
 
 import fs from 'node:fs';
+import { installCdpCleanup, closeCdpTarget } from './cdp_cleanup.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -112,6 +113,7 @@ ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.
 const send = (method, params, sessionId) => new Promise(res => { const i = ++seq; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params, sessionId })); });
 
 const { result: { targetId } } = await send('Target.createTarget', { url: 'about:blank' });
+installCdpCleanup({ send, ws, targetId });
 const { result: { sessionId } } = await send('Target.attachToTarget', { targetId, flatten: true });
 await send('Page.enable', {}, sessionId);
 await send('Runtime.enable', {}, sessionId);
@@ -1114,7 +1116,6 @@ console.log('\n' + '─'.repeat(60));
 const bad = results.filter(r => !r[1]);
 console.log(`${results.length - bad.length}/${results.length} passed`);
 if (bad.length) { console.log('失败：'); for (const b of bad) console.log('  - ' + b[0] + '  ' + (b[2] || '')); }
-await send('Target.closeTarget', { targetId });
-ws.close();
+await closeCdpTarget();
 if (!results.length) { console.log('FAIL 零断言覆盖：没有执行任何 check'); }
 process.exit((bad.length || !results.length) ? 2 : 0);

@@ -7,6 +7,23 @@
 
 ---
 
+## [1.22.25] — 2026-11-27
+
+- 第六轮全仓审查（不改变功能、不升版本）：
+  - `iso_builder` 一维网格（某维=1）采样越界导致着色 NaN，`n===1` 直接取该点。
+  - MOL2 / MDL V2000 原子行被跳过时，显式键按原始序号重映射，不再连错原子。
+  - 降采样跳过非法体素（NaN 不再污染整块）；等值面微调按钮实时读 `_min/_max`（不再被旧 ±2 钳住）。
+  - `recolorIso` 在 lo>hi 夹紧后回写范围控件；关闭子窗口兜底释放对称元素 GPU 资源。
+  - 测试工具：`verify_bz_bounds` 零覆盖 exit 2；`tif_test` 像素回读不依赖 tiffinfo；
+    `regress_2d_cif` 去掉重复的「切自动」恒真断言；`findBrowser` 支持 macOS/Linux/PATH。
+  - 落地此前 CHANGELOG 声称但未写入的 `.wasm` MIME（serve.ps1 + 内置 server）；
+    `serve.ps1` 补目录列表（回归脚本依赖）与自动开浏览器失败兜底。
+  - 同步 docs 版本与 README 测试计数。
+  - 两个遗留修完：`sampleTrilinear` 抽到零依赖 `geom/sample_trilinear.js` 并补一维网格回归；
+    新增 `tools/cdp_cleanup.mjs`，7 个 regress 脚本统一在 boot 失败/未捕获异常/信号时关闭 CDP target
+    （异常路径实测 exit 2 且 target 不残留）。
+- 验证：selftest 763、浏览器 358、verify_bz_bounds 29/29 等 5 个几何脚本全过。
+
 ## [1.22.24] — 2026-11-27
 
 - 环境面板新增**「灯光跟随视角」开关**（默认关）：

@@ -20,6 +20,7 @@ import { state, currentDisp, currentMolDisp } from '../app/state.js';
 import { hooks } from '../app/hooks.js';
 import { updateFrustumFor, refitAll } from './camera.js';
 import { disposePrimitiveCell } from './reciprocal_view.js';
+import { disposeSymmetry } from './symmetry_view.js';
 
 /** 子窗口自增 id（只用于日志/调试，不参与业务） */
 let seq = 0;
@@ -232,6 +233,7 @@ export function dropPane(pane) {
   const i = paneIndex(pane);
   if (i < 0) return;
   if (pane.controls) { pane.controls.dispose(); pane.controls = null; }
+  disposeSymmetry(pane);   // 对称元素的几何/材质/标签纹理，关窗兜底释放（否则 GPU 资源泄漏）
   S.scene.remove(pane.camOrtho, pane.camPersp);
   S.paneRoot.remove(pane.group);
   session.panes.splice(i, 1);

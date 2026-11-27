@@ -69,14 +69,15 @@ const MOL2_BOND = {
  * MOL2：@<TRIPOS>BOND 段，每行「键id 起点 终点 类型 [状态]」（原子序号**从 1 起**）。
  * @returns {{i,j,order,type}[]|null}
  */
-function readMOL2Bonds(text, nat) {
+function readMOL2Bonds(text, nat, idxMap) {
   const m = text.match(/@<TRIPOS>BOND\b[^\n]*\n([\s\S]*?)(?=@<TRIPOS>|$)/i);
   if (!m) return null;
   const out = [];
   for (const R of m[1].split(/\r?\n/)) {
     const t = R.trim().split(/\s+/);
     if (t.length < 4) continue;
-    const i = parseInt(t[1], 10) - 1, j = parseInt(t[2], 10) - 1;
+    let i = parseInt(t[1], 10) - 1, j = parseInt(t[2], 10) - 1;
+    if (idxMap) { i = idxMap[i]; j = idxMap[j]; }   // 跳过无效原子行后，原始序号 → 压缩下标
     if (!(i >= 0 && j >= 0 && i < nat && j < nat && i !== j)) continue;
     const map = MOL2_BOND[String(t[3]).toLowerCase()];
     if (!map) continue;
@@ -94,14 +95,15 @@ const MDL_BOND_TYPE = {
   8: [1, 'solid'],    // 任意
 };
 
-function readMDLV2000Bonds(lines, na, nb) {
+function readMDLV2000Bonds(lines, na, nb, idxMap) {
   const out = [];
   for (let k = 0; k < nb; k++) {
     const L = lines[4 + na + k];
     if (L == null) break;
-    const i = parseInt(L.slice(0, 3), 10) - 1;
-    const j = parseInt(L.slice(3, 6), 10) - 1;
+    let i = parseInt(L.slice(0, 3), 10) - 1;
+    let j = parseInt(L.slice(3, 6), 10) - 1;
     const ty = parseInt(L.slice(6, 9), 10);
+    if (idxMap) { i = idxMap[i]; j = idxMap[j]; }
     if (!(i >= 0 && j >= 0 && i < na && j < na && i !== j)) continue;
     const map = MDL_BOND_TYPE[ty] || MDL_BOND_TYPE[1];
     out.push(bondRec(i, j, map[0], map[1]));
@@ -536,17 +538,18 @@ export function readMOL2(text, name) {
   if (!s.ok) throw new Error(`MOL2 解析失败：${s.reason}`);
   const m = text.match(/@<TRIPOS>ATOM\b[^\n]*\n([\s\S]*?)(?=@<TRIPOS>|$)/i);
   const rows = m[1].split(/\r?\n/).filter(x => x.trim() !== '');
-  const atoms = [];
-  for (const R of rows) {
-    const t = R.trim().split(/\s+/);
+  const atoms = [], idxMap = [];
+  for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+    const t = rows[rowIdx].trim().split(/\s+/);
     if (t.length < 6) continue;
     const x = parseFloat(t[2]), y = parseFloat(t[3]), z = parseFloat(t[4]);
     if (![x, y, z].every(isFinite)) continue;
     const Z = elementFromToken(t[5]) || elementFromToken(t[1]);   // type 优先，其次 name
+    idxMap[rowIdx] = atoms.length;
     atoms.push({ Z, xyz: [x, y, z] });
   }
   if (!atoms.length) throw new Error('MOL2 解析失败：@<TRIPOS>ATOM 段没有有效原子');
-  const bonds = readMOL2Bonds(text, atoms.length);   // 键级 / 键型（双键 / 三键 / 芳香）
+  const bonds = readMOL2Bonds(text, atoms.length, idxMap);   // 键级 / 键型（双键 / 三键 / 芳香）
   // MOL2 可用 @<TRIPOS>CRYSIN 携带晶胞（我们的样本没有）
   const cm = text.match(/@<TRIPOS>CRYSIN\b[^\n]*\n\s*([^\n]+)/i);
   let hasCell = false, cellVec = null, cellParams = null;
@@ -669,14 +672,16 @@ export function readMDL(text, name) {
     const cnt = lines[3] || '';
     const { na, nb } = parseV2000Counts(cnt);   // 固定列取数（≥100 原子时行内无空格）
     atoms = [];
+    const idxMap = [];
     for (let i = 0; i < na; i++) {
       const t = (lines[4 + i] || '').trim().split(/\s+/);
       if (t.length < 4) continue;
       const x = parseFloat(t[0]), y = parseFloat(t[1]), z = parseFloat(t[2]);
       if (![x, y, z].every(isFinite)) continue;
+      idxMap[i] = atoms.length;
       atoms.push({ Z: elementFromToken(t[3]), xyz: [x, y, z] });
     }
-    bonds = readMDLV2000Bonds(lines, na, nb);
+    bonds = readMDLV2000Bonds(lines, na, nb, idxMap);
   }
   if (!atoms.length) throw new Error('MDL molfile 解析失败：原子块没有有效原子');
   return molResult(name, atoms, false, null, null,

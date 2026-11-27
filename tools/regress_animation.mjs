@@ -7,6 +7,8 @@
 // 前置条件同 regress_features.mjs：静态服务器 + CDP 无头浏览器。
 // 退出码 0 = 全过，2 = 有失败。
 
+import { installCdpCleanup, closeCdpTarget } from './cdp_cleanup.mjs';
+
 const argv = process.argv.slice(2);
 const argOf = (k, d) => { const i = argv.indexOf(k); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
 const PORT = Number(argOf('--cdp', process.env.CDP_PORT || 9282));
@@ -25,6 +27,7 @@ ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.
 const send = (method, params, sessionId) => new Promise(res => { const i = ++seq; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params, sessionId })); });
 
 const { result: { targetId } } = await send('Target.createTarget', { url: 'about:blank' });
+installCdpCleanup({ send, ws, targetId });
 const { result: { sessionId } } = await send('Target.attachToTarget', { targetId, flatten: true });
 await send('Page.enable', {}, sessionId);
 await send('Runtime.enable', {}, sessionId);
@@ -98,6 +101,5 @@ else {
 const failed = results.filter(([, ok]) => !ok);
 console.log(`\n${'─'.repeat(60)}\n${results.length - failed.length}/${results.length} passed`);
 if (failed.length) console.log('失败项：' + failed.map(([n]) => n).join('、'));
-await send('Target.closeTarget', { targetId });
-ws.close();
+await closeCdpTarget();
 process.exit(failed.length ? 2 : 0);

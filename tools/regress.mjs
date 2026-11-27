@@ -17,6 +17,7 @@
 //       退出码 0 = 全过，2 = 有失败。
 
 import fs from 'node:fs';
+import { installCdpCleanup, closeCdpTarget } from './cdp_cleanup.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -56,6 +57,7 @@ ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.
 const send = (method, params, sessionId) => new Promise(res => { const i = ++seq; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params, sessionId })); });
 
 const { result: { targetId } } = await send('Target.createTarget', { url: 'about:blank' });
+installCdpCleanup({ send, ws, targetId });
 const { result: { sessionId } } = await send('Target.attachToTarget', { targetId, flatten: true });
 await send('Page.enable', {}, sessionId);
 await send('Runtime.enable', {}, sessionId);
@@ -943,6 +945,5 @@ for (const [name, ok, detail] of results) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  —  ' + detail : ''}`);
 }
 console.log(`\n${results.length - fail}/${results.length} passed`);
-await send('Target.closeTarget', { targetId });
-ws.close();
+await closeCdpTarget();
 process.exit(fail ? 2 : 0);

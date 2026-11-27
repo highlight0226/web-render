@@ -28,9 +28,10 @@ const dirs=[
   ['3D/kpath', 'atest/kpath_cif', false],
   ['3D/layer', 'atest/layer_cif', false],
 ];
-let failed = 0;
+let failed = 0, totalFiles = 0;
 for(const [label,dir,is2D] of dirs){
   const files=fs.readdirSync(dir).filter(f=>f.endsWith('.cif')).sort();
+  totalFiles += files.length;
   const bad=[],tiny=[];let ok=0;
   for(const fn of files){
     const cell=parse(fs.readFileSync(path.join(dir,fn),'utf8'));if(!cell){bad.push([fn,'parse']);continue;}
@@ -50,3 +51,4 @@ for(const [label,dir,is2D] of dirs){
   if (tiny.length) console.log('  微小(<=0.05，理想点 vs 畸变胞)：', tiny.map(x=>x[0]).join(', '));
   if (real.length) { failed += real.length; process.exitCode = 2; }
 }
+if (!totalFiles) { console.error('零覆盖：未扫描到任何 CIF 夹具'); process.exitCode = 2; }

@@ -18,7 +18,7 @@ import {
 } from '../src/io/periodic_table.js';
 import { elementFromToken, elementStrict, speciesToZ } from '../src/io/elements.js';
 import { inv3 } from '../src/geom/linalg.js';
-import { readCube, readCHGCAR, readCubeAuto, sniffCube, extOf, volStats } from '../src/io/cube_reader.js';
+import { readCube, readCHGCAR, readCubeAuto, sniffCube, extOf, volStats, downsampleCube } from '../src/io/cube_reader.js';
 import { listWriters } from '../src/io/writers.js';
 import { ATOM_LOOKS, ATOM_LOOK_NAMES, lookParamsFrom, MOL_DISP_DEFAULTS,
   CUSTOM_LOOK_DEFAULTS, state, ISO_PRESETS, ISO_PRESET_NAMES, ISO_PRESET_OPTIONS, isoPresetValues } from '../src/app/state.js';
@@ -48,6 +48,7 @@ import { encodeTIFF } from '../src/io/image_codec.js';
 import { firstBZ, reciprocalVectors, reciprocalVolume, fracToK, kToFrac,
   geometricHighPoints, bzSummary } from '../src/geom/brillouin.js';
 import { applyPrimitiveTransform } from '../src/geom/hpkot.js';
+import { sampleTrilinear } from '../src/geom/sample_trilinear.js';
 import { planKPath, parseKPath, pointLabel, centeringFromMeta, detectLattice,
   primitiveCell, kpathVASP, kpathText, kpathJSON, KPATH_LATTICES, LATTICE_OPTIONS } from '../src/geom/kpath.js';
 import { BRAVAIS_VARIANTS, variantPoints } from '../src/geom/hpkot.js';
@@ -2295,6 +2296,42 @@ ok('未知预设回退到轻玻璃，字段完整',
     a1.cart[0]*G[0] + a1.cart[1]*G[1] - (G[0]*G[0] + G[1]*G[1])/2)) : Infinity;
   ok('2D crect 高分点 cart 落在 BZ 内（A₁ 用常规胞倒格矢换算）',
     dA1 <= 0.05, `A1 d=${dA1.toFixed(4)} cart=${JSON.stringify(a1 && a1.cart)}`);
+}
+
+// ---------------------------------------------------------------- 一维网格三线性采样
+{
+  const cube = { dims:[1,4,4], vol:new Float32Array(16) };
+  for (let i = 0; i < cube.vol.length; i++) cube.vol[i] = i + 1;
+  const s0 = sampleTrilinear(cube, 0.5, 1.5, 2.5, false);
+  const s1 = sampleTrilinear(cube, 0.5, 1.5, 2.5, true);
+  ok('一维网格（某维=1）三线性采样不越界，夹紧/wrap 都返回有限值',
+    Number.isFinite(s0) && s0 > 0 && Number.isFinite(s1) && s1 > 0,
+    `clamp=${s0} wrap=${s1}`);
+  // 正常三维网格的角点值应精确等于采样点值
+  const c3 = { dims:[2,2,2], vol:new Float32Array([1,2,3,4,5,6,7,8]) };
+  ok('正常三维网格三线性采样角点值精确',
+    sampleTrilinear(c3, 0, 0, 0, false) === 1 && sampleTrilinear(c3, 1, 1, 1, false) === 8,
+    `${sampleTrilinear(c3,0,0,0,false)}/${sampleTrilinear(c3,1,1,1,false)}`);
+}
+
+// ---------------------------------------------------------------- 解析边界：跳行后键错位 / 一维网格 / NaN 降采样
+{
+  const t = ['@<TRIPOS>MOLECULE','x',' 4 1','SMALL','USER_CHARGES','@<TRIPOS>ATOM',
+    ' 1 C1 0.0 0.0 0.0 C.3 1 RES 0.0',
+    ' 2 H1 nan 0.0 0.0 H 1 RES 0.0',
+    ' 3 O1 2.0 0.0 0.0 O.3 1 RES 0.0',
+    ' 4 H2 3.0 0.0 0.0 H 1 RES 0.0',
+    '@<TRIPOS>BOND',' 1 1 3 1'].join('\n');
+  const m = readMOL2(t, 'skip.mol2');
+  ok('MOL2 跳过无效原子行后键按原始序号重映射（1–3 连 C–O 而非 C–H）',
+    m.atoms.length === 3 && m.bonds.length === 1 && m.bonds[0].i === 0 && m.bonds[0].j === 1,
+    JSON.stringify({ atoms:m.atoms.map(a=>a.Z), bonds:m.bonds }));
+  const ds = downsampleCube({ dims:[16,4,4], axes:[[1,0,0],[0,1,0],[0,0,1]],
+    vol: (() => { const v = new Float32Array(16*4*4); v[0] = NaN; for (let i=1;i<v.length;i++) v[i]=i; return v; })() }, 2);
+  const nanCount = Array.from(ds.cube.vol).filter(Number.isNaN).length;
+  ok('降采样跳过非法体素，NaN 不污染整块', nanCount === 0
+    && Number.isFinite(ds.cube.vol[0]) && ds.cube.vol[0] > 0,
+    `NaN=${nanCount} dims=${ds.cube.dims.join('x')} first=${ds.cube.vol[0]}`);
 }
 
 // ---------------------------------------------------------------- hR 菱方原胞适配

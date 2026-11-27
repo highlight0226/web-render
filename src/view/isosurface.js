@@ -224,7 +224,10 @@ export function rebuildIsoNow(e) {
 export function recolorIso(e) {
   if (!e.mesh || !e.vals) return;
   if (e.autoRange) { e.lo = percentile(e.vals, 0.25); e.hi = percentile(e.vals, 0.75); }
-  if (e.hi - e.lo < 1e-12) e.hi = e.lo + 1e-12;
+  if (e.hi - e.lo < 1e-12) {
+    e.hi = e.lo + 1e-12;
+    if (hooks.refreshRangeUI) hooks.refreshRangeUI(e);   // lo>hi 被夹紧后输入框必须回写，否则色标显示错位
+  }
   applyVertexColors(e.mesh.geometry, e.vals, e.lo, e.hi, e.ramp);
   status(`等值面 #${e.id} 重着色 lo=${e.lo.toFixed(4)} hi=${e.hi.toFixed(4)}`);
   emit(EV.ISO_CHANGED, { iso: e });

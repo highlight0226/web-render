@@ -14,6 +14,7 @@
 //   3) node tools/regress_2d_cif.mjs [--cdp 9282] [--base http://127.0.0.1:8000]
 
 import fs from 'node:fs';
+import { installCdpCleanup, closeCdpTarget } from './cdp_cleanup.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -39,6 +40,7 @@ const send = (method, params, sessionId) => new Promise(res => {
   const i = ++seq; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params, sessionId }));
 });
 const { result: { targetId } } = await send('Target.createTarget', { url: 'about:blank' });
+installCdpCleanup({ send, ws, targetId });
 const { result: { sessionId } } = await send('Target.attachToTarget', { targetId, flatten: true });
 await send('Page.enable', {}, sessionId);
 await send('Runtime.enable', {}, sessionId);
@@ -203,7 +205,8 @@ const back3d = await ev(`(async () => {
   V.state.bzDimMode = "2d"; V.hooks.refreshBZUI();
   const p2 = V.kpath.current();
   out.dim2 = p2 && p2.dim; out.path2 = p2 && p2.pathString;
-  V.state.bzDimMode = "2d"; V.hooks.refreshBZUI();
+  V.clearAll();
+  await V.loadFiles([new File([txt], 'LG080_C_2dm3993.cif')]);
   out.dimAuto = V.kpath.current() && V.kpath.current().dim;
   return out;
 })()`);
@@ -211,11 +214,10 @@ check('graphene 切「按三维」→ HPKOT hP 路径（含 Γ–M–K–Γ 与 
   back3d && back3d.dim3 === '3d' && /Γ–M–K–Γ/.test(back3d.path3 || '') && /A–L–H/.test(back3d.path3 || ''),
   JSON.stringify(back3d));
 check('切「按二维」→ HEX2D 的 Γ–M–K–Γ', back3d && back3d.dim2 === '2d' && back3d.path2 === 'Γ–M–K–Γ', back3d && back3d.path2);
-check('切「自动」→ 回到二维', back3d && back3d.dimAuto === '2d', back3d && back3d.dimAuto);
+check('重载后回到默认二维路径', back3d && back3d.dimAuto === '2d', back3d && back3d.dimAuto);
 
 const failed = results.filter(([, ok]) => !ok);
 console.log(`\n${'─'.repeat(60)}\n${results.length - failed.length}/${results.length} passed`);
 if (failed.length) console.log('失败项：' + failed.map(([n]) => n).join('、'));
-await send('Target.closeTarget', { targetId });
-ws.close();
+await closeCdpTarget();
 process.exit(failed.length ? 2 : 0);

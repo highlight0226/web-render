@@ -902,8 +902,8 @@ export function downsampleCube(cube, maxDim = 160) {
       for (let i2 = 0; i2 < n2; i2++) {
         const o2 = Math.min((i2 / f) | 0, m2 - 1);
         const oi = o0 * o12 + o1 * m2 + o2;
-        acc[oi] += vol[i0 * s12 + i1 * n2 + i2];
-        cnt[oi]++;
+        const v = vol[i0 * s12 + i1 * n2 + i2];
+        if (Number.isFinite(v)) { acc[oi] += v; cnt[oi]++; }   // 单个非法体素不应靠 NaN 污染整个输出块
       }
     }
   }
