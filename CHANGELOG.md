@@ -7,6 +7,13 @@
 
 ---
 
+## [1.22.26] — 2026-11-27
+
+- 新增 `tools/push_via_api.mjs`：通过 GitHub Git Data API 推送（blob → tree → commit → ref），
+  绕开本机 `git push` 会触发网络重置的问题；支持 `--probe` / `--dry-run` / `--tag` / `--branch` / `--force`，
+  内置连接重置检测（探测失败或 ECONNRESET/ETIMEDOUT 立即中止，不重试）。
+- 实测：临时分支完整推送成功，远端 commit SHA 与本地一致。
+
 ## [1.22.25] — 2026-11-27
 
 - 第六轮全仓审查（不改变功能、不升版本）：

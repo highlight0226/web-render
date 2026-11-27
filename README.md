@@ -7,7 +7,7 @@
 
 ![技术栈](https://img.shields.io/badge/three.js-0.169-blue) ![WebGL2](https://img.shields.io/badge/WebGL2-required-green) ![no build](https://img.shields.io/badge/build-none-lightgrey) ![离线](https://img.shields.io/badge/offline-ready-brightgreen)
 
-> **当前版本 `v1.22.25`（2026-11-27）** —— 全仓审查修复：等值面一维网格着色 NaN、MOL2/MDL 跳行后键错位、
+> **当前版本 `v1.22.26`（2026-11-27）** —— 全仓审查修复：等值面一维网格着色 NaN、MOL2/MDL 跳行后键错位、
 > 降采样 NaN 扩散、关闭子窗口的对称元素 GPU 泄漏；测试工具与静态服务器健壮性（零覆盖退出码、CDP target 收尾、
 > 目录列表、wasm MIME）。
 > 前版：环境面板「灯光跟随视角」开关、原子材质塑料=原哑光 Lambert、等值面材质标签调整（半透明/塑料）。
@@ -397,6 +397,19 @@ node tools/verify_group_theory.mjs # 特征表自洽 + 程序生成 + 子群选�
 node tools/verify_pointgroup_files.mjs # 真实结构文件点群回归（atest/pointgroup，12 项）
 ```
 
+**推送到远端（不用 git push）**
+
+```bash
+node tools/push_via_api.mjs --probe        # 只探 API 连通（判断是否被重置）
+node tools/push_via_api.mjs --dry-run      # 只算差异，不写远端
+node tools/push_via_api.mjs                # 推送当前 HEAD 到 origin/main（Git Data API）
+node tools/push_via_api.mjs --tag v1.22.26 # 推送并创建/更新 tag
+```
+
+本机 `git push` 走 `github.com:443` 会触发网络重置（连浏览器都受影响），而 `api.github.com` 稳定。
+该脚本用 Git Data API 完成推送（blob → tree → commit → ref），并内置重置检测：
+探测失败或任一请求出现 `ECONNRESET/ETIMEDOUT` 就**立即中止、不重试**。退出码 0 成功 / 2 网络问题 / 3 需 `--force` / 4 凭证。
+
 浏览器（CDP）回归共 **358 项**（含 `wrap_perf` 33 项）：`regress.mjs` 72 + `regress_features.mjs` 110 +
 `regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 61 + `regress_2d_cif.mjs` 24 +
 `regress_animation.mjs` 6（都连同一个 CDP 端口，顺次运行；夹具由脚本现场合成到 `atest/_tmp/`）。
@@ -450,7 +463,7 @@ node tools/regress_wrap_perf.mjs --shots   # 真实 6.3 MB xtd：折叠三模式
 
 **调试钩子**（控制台可用，无副作用）
 ```js
-__viewer.version               // "v1.22.25"（唯一来源：src/app/version.js）
+__viewer.version               // "v1.22.26"（唯一来源：src/app/version.js）
 __viewer.appInfo               // { name, version, versionString, line, tagline, releaseDate, isRelease }
 __viewer.state                 // 全部可调参数（含 atomWrap / atomLod）
 __viewer.store                 // cubes / isos
