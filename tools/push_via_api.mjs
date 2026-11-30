@@ -16,7 +16,7 @@
 //
 // 凭证：优先 env GITHUB_TOKEN / GH_TOKEN，否则用 `git credential fill` 取。
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 const API = (process.env.GITHUB_API_BASE || 'https://api.github.com').replace(/\/$/, '');
 const ARGS = process.argv.slice(2);
@@ -54,33 +54,52 @@ function getRepo() {
 }
 
 let TOKEN = null;
-/** 单次 API 调用；网络异常返回 {net:true, code} 而不是抛出，便于统一判定"被重置" */
-async function api(method, p, body) {
-  const headers = {
-    Accept: 'application/vnd.github+json',
-    'Content-Type': 'application/json',
-    'User-Agent': 'viewer-push-script',
-  };
-  if (TOKEN) headers.Authorization = `Bearer ${TOKEN}`;   // --probe 无凭证时走未认证请求
-  const init = { method, headers };
-  if (body !== undefined) init.body = JSON.stringify(body);
-  let res;
-  try {
-    res = await fetch(API + p, init);
-  } catch (e) {
-    const c = e?.cause;
-    const code = c?.code || c?.errors?.[0]?.code || e?.code || 'UNKNOWN';
-    return { net: true, code, message: c?.message || e?.message || String(e) };
+/** 单次 API 调用；网络异常返回 {net:true, code} 而不是抛出，便于统一判定"被重置"。
+ *  用 curl 子进程而非 Node fetch：本机 fetch 偶发 ECONNRESET（TLS 握手前），curl 稳定。 */
+function api(method, p, body) {
+  const curlEnv = { ...process.env };
+  for (const k of Object.keys(curlEnv)) {
+    if (/^(http|https|all|no)_proxy$/i.test(k)) delete curlEnv[k];   // 直连 api.github.com
   }
-  let data = null;
-  const text = await res.text().catch(() => '');
-  if (text) { try { data = JSON.parse(text); } catch { data = { raw: text }; } }
-  return { net: false, status: res.status, data };
+  const args = ['-sS', '-m', '90', '-X', method,
+    '-H', 'Accept: application/vnd.github+json',
+    '-H', 'Content-Type: application/json',
+    '-H', 'User-Agent: viewer-push-script',
+    '-w', '\n%{http_code}', API + p];
+  if (TOKEN) args.push('-H', `Authorization: Bearer ${TOKEN}`);
+  let payload = null;
+  if (body !== undefined) { args.push('--data-binary', '@-'); payload = JSON.stringify(body); }
+  // 瞬断重试：本机网络偶发 ECONNRESET / empty reply，最多 3 次、每次退避 1s。
+  // 探测(--probe)阶段失败不重试（保持"立即中止"语义）；仅推送过程中的写请求重试。
+  const MAX_RETRY = 3;
+  let last = null;
+  for (let attempt = 0; attempt < MAX_RETRY; attempt++) {
+    const r = spawnSync('curl', args, { input: payload, encoding: 'utf8', env: curlEnv, maxBuffer: 32 << 20 });
+    if (r.error) { last = { net: true, code: r.error.code || 'SPAWN', message: r.error.message }; }
+    else {
+      const out = r.stdout || '';
+      const cut = out.lastIndexOf('\n');
+      const raw = cut < 0 ? '' : out.slice(0, cut);
+      const code = cut < 0 ? 0 : Number(out.slice(cut + 1).trim());
+      if (r.status === 0 && code) {
+        let data = null;
+        if (raw.trim()) { try { data = JSON.parse(raw); } catch { data = { raw }; } }
+        return { net: false, status: code, data };
+      }
+      last = { net: true, code: `curl(${r.status})`, message: (r.stderr || '').trim().split('\n')[0] || 'curl failed' };
+    }
+    if (attempt + 1 < MAX_RETRY) {
+      // 同步退避（脚本本就是同步风格）
+      const until = Date.now() + 1000 * (attempt + 1);
+      while (Date.now() < until) { /* busy wait，单次 ≤2s */ }
+    }
+  }
+  return last;
 }
 
 /** 探测连通：GET /rate_limit（轻量、不写数据） */
 async function probe() {
-  const r = await api('GET', '/rate_limit');
+  const r = api('GET', '/rate_limit');
   if (r.net) return { ok: false, reason: `连接失败（${r.code}）`, detail: r.message };
   if (r.status !== 200) return { ok: false, reason: `HTTP ${r.status}`, detail: JSON.stringify(r.data).slice(0, 200) };
   return { ok: true, remaining: r.data?.rate?.remaining ?? '?' };
@@ -119,7 +138,7 @@ async function main() {
   console.log(`✓ API 可用（剩余配额 ${pr.remaining}）`);
 
   // 1) 远端 main
-  const refRes = await api('GET', `/repos/${repo}/git/ref/heads/${branch}`);
+  const refRes = api('GET', `/repos/${repo}/git/ref/heads/${branch}`);
   if (refRes.net) fail(2, `✗ 读取远端 ${branch} 时连接被重置（${refRes.code}）。已中止。`);
   if (refRes.status === 404) fail(4, `✗ 远端没有 ${branch} 分支（脚本只推送已存在的分支）`);
   if (refRes.status !== 200) fail(2, `✗ 读取远端 ${branch} 失败：HTTP ${refRes.status}`);
@@ -170,7 +189,7 @@ async function main() {
     return { message: raw.slice(sep + 2).toString('utf8'), parents,
       gpgsig: /^gpgsig /m.test(header), author: pick('author'), committer: pick('committer') };
   };
-  const rc = await api('GET', `/repos/${repo}/git/commits/${remoteSha}`);
+  const rc = api('GET', `/repos/${repo}/git/commits/${remoteSha}`);
   if (rc.net) fail(2, `✗ 读取远端 commit 时连接被重置（${rc.code}）。已中止。`);
   if (rc.status !== 200) fail(2, `✗ 读取远端 commit 失败：HTTP ${rc.status} ${JSON.stringify(rc.data).slice(0, 200)}`);
   let remoteTree = rc.data.tree.sha;
@@ -188,14 +207,14 @@ async function main() {
       if (st === 'D') { entries.push({ path, mode: '100644', type: 'blob', sha: null }); continue; }
       const content = git(['show', `${c}:${path}`], { binary: true });
       const mode = git(['ls-tree', c, '--', path]).trim().split(/\s+/)[0] || '100644';
-      const r = await api('POST', `/repos/${repo}/git/blobs`, { content: content.toString('base64'), encoding: 'base64' });
+      const r = api('POST', `/repos/${repo}/git/blobs`, { content: content.toString('base64'), encoding: 'base64' });
       if (r.net) fail(2, `✗ 上传 ${path} 时连接被重置（${r.code}）。远端分支未更新。`);
       if (r.status !== 200 && r.status !== 201) fail(2, `✗ 上传 ${path} 失败：HTTP ${r.status}`);
       entries.push({ path, mode, type: 'blob', sha: r.data.sha });
     }
     let treeSha = remoteTree;
     if (entries.length) {
-      const tr = await api('POST', `/repos/${repo}/git/trees`, { base_tree: remoteTree, tree: entries });
+      const tr = api('POST', `/repos/${repo}/git/trees`, { base_tree: remoteTree, tree: entries });
       if (tr.net) fail(2, `✗ 建 tree 时连接被重置（${tr.code}）。`);
       if (tr.status !== 200 && tr.status !== 201) fail(2, `✗ 建 tree 失败：HTTP ${tr.status}`);
       treeSha = tr.data.sha;
@@ -204,13 +223,13 @@ async function main() {
     const body = { message: meta.message, tree: treeSha, parents: [tipSha] };
     if (meta.author) body.author = meta.author;
     if (meta.committer) body.committer = meta.committer;
-    const cr = await api('POST', `/repos/${repo}/git/commits`, body);
+    const cr = api('POST', `/repos/${repo}/git/commits`, body);
     if (cr.net) fail(2, `✗ 建 commit 时连接被重置（${cr.code}）。远端分支未更新。`);
     if (cr.status !== 200 && cr.status !== 201) fail(2, `✗ 建 commit 失败：HTTP ${cr.status} ${JSON.stringify(cr.data).slice(0, 300)}`);
     tipSha = cr.data.sha; remoteTree = treeSha;
     console.log(`  [${idx + 1}/${commits.length}] ${tipSha.slice(0, 7)} ${tipSha === c ? '(SHA 一致)' : '(SHA 不同)'}`);
   }
-  const upd = await api('PATCH', `/repos/${repo}/git/refs/heads/${branch}`, { sha: tipSha, force: !!has('--force') || !ancestor });
+  const upd = api('PATCH', `/repos/${repo}/git/refs/heads/${branch}`, { sha: tipSha, force: !!has('--force') || !ancestor });
   if (upd.net) fail(2, `✗ 更新 ${branch} 时连接被重置（${upd.code}）。`);
   if (upd.status !== 200 && upd.status !== 201) fail(2, `✗ 更新 ${branch} 失败：HTTP ${upd.status}`);
   console.log(`✓ ${branch} → ${tipSha.slice(0, 7)}`);
@@ -221,15 +240,15 @@ async function main() {
 async function maybeTag(repo, target) {
   const name = valOf('--tag');
   if (!name || has('--dry-run')) return;   // dry-run 绝不写远端（含"已是最新"分支）
-  const r = await api('POST', `/repos/${repo}/git/tags`,
+  const r = api('POST', `/repos/${repo}/git/tags`,
     { tag: name, message: name, object: target, type: 'commit' });
   if (r.net) fail(2, `✗ 建 tag 对象时连接被重置（${r.code}）。`);
   if (r.status !== 200 && r.status !== 201) fail(2, `✗ 建 tag 对象失败：HTTP ${r.status} ${JSON.stringify(r.data).slice(0, 200)}`);
-  const u = await api('PATCH', `/repos/${repo}/git/refs/tags/${name}`, { sha: r.data.sha, force: true });
+  const u = api('PATCH', `/repos/${repo}/git/refs/tags/${name}`, { sha: r.data.sha, force: true });
   if (u.net) fail(2, `✗ 更新 tag ref 时连接被重置（${u.code}）。`);
   if (u.status !== 200 && u.status !== 201) {
     // ref 不存在时 PATCH 是 422，需要 POST 新建
-    const c = await api('POST', `/repos/${repo}/git/refs`, { ref: `refs/tags/${name}`, sha: r.data.sha });
+    const c = api('POST', `/repos/${repo}/git/refs`, { ref: `refs/tags/${name}`, sha: r.data.sha });
     if (c.net) fail(2, `✗ 新建 tag ref 时连接被重置（${c.code}）。`);
     if (c.status !== 200 && c.status !== 201) fail(2, `✗ 新建 tag ref 失败：HTTP ${c.status} ${JSON.stringify(c.data).slice(0, 200)}`);
   }
