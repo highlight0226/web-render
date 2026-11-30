@@ -35,18 +35,16 @@ export function installCdpCleanup(s) {
   // 正常结束：先关 target 再让进程退出（process.exit 前 await 不到，所以用 beforeExit 之外的钩子）
   process.on('beforeExit', () => { closeTarget(); });
   // 未捕获异常 / 未处理拒绝：关掉 target 后以失败码退出（避免残留）
-  const onFatal = (e) => {
-    console.error(e);
-    closeTarget().finally(() => process.exit(2));
-  };
+  const bounded = () => Promise.race([closeTarget(), new Promise(r => setTimeout(r, 3000))]);
+  const onFatal = (e) => { console.error(e); bounded().finally(() => process.exit(2)); };
   process.on('uncaughtException', onFatal);
   process.on('unhandledRejection', onFatal);
   // 信号：Ctrl+C / kill
   for (const sig of ['SIGINT', 'SIGTERM']) {
-    process.on(sig, () => { closeTarget().finally(() => process.exit(130)); });
+    process.on(sig, () => { bounded().finally(() => process.exit(130)); });
   }
   // 同步兜底：异步消息发不出去时至少断开 WS
-  process.on('exit', () => { try { if (_state && !_state.closed) _state.ws.close(); } catch { /* ignore */ } });
+  process.on('exit', () => { try { if (_state) _state.ws.close(); } catch { /* ignore */ } });   // 无条件关，幂等
 }
 
 /** 正常路径显式收尾（脚本末尾调用）；与上面的钩子共用同一状态，幂等 */

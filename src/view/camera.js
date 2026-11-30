@@ -233,7 +233,21 @@ export function setProjection(mode) {
   // 倒空间小窗也跟着切投影（它的 controls 焦点状态保持不变）
   const ov = session.overlay;
   if (ov) {
+    // 快照旧机位（不能用引用：persp→ortho 时 oldCam===camPersp，交叉拷贝会改成拷自己）
+    const oldCam = ov.camera;
+    const oldPos = oldCam.position.clone();
+    const oldUp = oldCam.up.clone();
+    const oldTarget = ov.controls ? ov.controls.target.clone() : ov.center.clone();
     ov.camera = (mode === 'persp') ? ov.camPersp : ov.camOrtho;
+    ov.camera.position.copy(oldPos);
+    makeControlsFor(ov);   // 重建 controls（会重置 up/target 并按 lookAt 重算四元数）
+    // 三维：恢复平移目标与翻滚过的 up，再显式 update 让 lookAt 按最终姿态重算（oldQuat 会被 lookAt 覆盖，无需拷贝）
+    if (!ov.planar2D) {
+      if (ov.controls) ov.controls.target.copy(oldTarget);
+      ov.camera.up.copy(oldUp);
+      syncOrbitAxis(ov);
+      if (ov.controls) ov.controls.update();
+    }
     // makeControlsFor 会把 camera.up 重置成 WORLD_UP(+Z)；二维俯视需要 +Y，否则视线与 up 共线、
     // lookAt 退化、拖拽乱翻。重建后按模式复位机位，并由焦点管理器统一同步 enabled。
     // 通过 S 注入调用（camera ⇄ panes 不能互相 import，和 S.refitAll 同样的解耦方式）

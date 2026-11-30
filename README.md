@@ -7,9 +7,9 @@
 
 ![技术栈](https://img.shields.io/badge/three.js-0.169-blue) ![WebGL2](https://img.shields.io/badge/WebGL2-required-green) ![no build](https://img.shields.io/badge/build-none-lightgrey) ![离线](https://img.shields.io/badge/offline-ready-brightgreen)
 
-> **当前版本 `v1.22.26`（2026-11-27）** —— 全仓审查修复：等值面一维网格着色 NaN、MOL2/MDL 跳行后键错位、
-> 降采样 NaN 扩散、关闭子窗口的对称元素 GPU 泄漏；测试工具与静态服务器健壮性（零覆盖退出码、CDP target 收尾、
-> 目录列表、wasm MIME）。
+> **当前版本 `v1.22.27`（2026-11-30）** —— 连续三轮全仓审查修复（30+ 项）：PDB/CIF/MOL2 解析边界与懒帧、
+> 倒空间小窗投影机位、多分子作用域、GPU 资源释放；push 走 API 逐提交推送（不触发本机网络重置）。
+> 前版：等值面一维网格着色 NaN、MOL2/MDL 跳行键错位、降采样 NaN 扩散、测试工具与静态服务器健壮性。
 > 前版：环境面板「灯光跟随视角」开关、原子材质塑料=原哑光 Lambert、等值面材质标签调整（半透明/塑料）。
 > 更早：2D crect 与 3D Niggli/hR 的 k-path 基准修复、倒空间浮动子窗口、HPKOT 全 14 Bravais。
 > 更早：2D 真空层检测与二维/三维 k-path 切换、HPKOT 全 14 Bravais 标准 k-path、原胞小盒、多帧动画。
@@ -235,8 +235,8 @@ cube 的负格点数表示 Å、PDB 的 altLoc 过滤…… 逐条写在 `src/io
     "点画在 BZ 外面"的观感。
     **显示已彻底解决（v1.21.0）**：`geom/fold_bz.js::foldIntoBZ()` 在**绘制时**把每个高分点加一个
     倒格矢折回第一 BZ（线段端点同样折叠；BZ 是凸集，线段随之落在内），plan/导出完全不改。
-    `verify_bz_fold.mjs` 对 2D/3D × 两个目录共 1089 个高分点断言：折叠前 34 个越界 → 折叠后 **0 个**。
-    `verify_bz_bounds.mjs` 另检查规划层越界（mP/2D 约定适配已修，剩 2 个 aP 与 11 个微小越界均为 ① 类）。
+    `verify_bz_fold.mjs` 对 2D/3D × 两个目录共 1103 个高分点断言：折叠前 30 个越界 → 折叠后 **0 个**。
+    `verify_bz_bounds.mjs` 另检查规划层越界（mP/2D 约定适配已修，显著越界当前为 0，剩 11 个微小越界均为 ① 类）。
     spglib 判定 + 标准胞（moyo 的 stdBasis）若可用，则优先按它规划，可消除大部分约定类越界。
 - 等值面材质（按原子材质的粒度重写）：**轻玻璃/玻璃/半透明/塑料/金属/荧光** 六档预设（「塑料」=内部 `matte` 不透明粗糙，与原子材质对应；「半透明」=内部 `plastic`）；`材质细节` 子面板可继续微调透射、折射率、厚度、金属度、清漆、
    清漆粗糙度、自发光。数据着色（ESP）时自发光自动禁用，避免盖掉色标；陶土、金属玻璃、珍珠因不适合
@@ -350,21 +350,21 @@ web-render/
 │  └─ chat/index.js        ★ 对话适配层 + 场景摘要
 ├─ tools/
 │  ├─ regress.mjs          端到端冒烟回归（无头 Edge + CDP，72 项）
-│  ├─ regress_features.mjs 晶胞参数 / 键型 / 成键方式 / 芳香环 / 多帧 / 导入方式定向回归（105 项，夹具自合成）
+│  ├─ regress_features.mjs 晶胞参数 / 键型 / 成键方式 / 芳香环 / 多帧 / 导入方式定向回归（111 项，夹具自合成）
 │  ├─ regress_ms_crystal.mjs  MS 格式 + moyo 对称性判定回归（51 项）
-│  ├─ regress_bz_kpath.mjs 布里渊区 / k-path 回归（60 项；含 29 个真实 3D CIF 全量扫描「点不越界」）
-│  ├─ regress_2d_cif.mjs  ★ 二维材料 / 维度显示回归（22 项；73 个真实单层 + 载入策略）
+│  ├─ regress_bz_kpath.mjs 布里渊区 / k-path 回归（61 项；含 29 个真实 3D CIF 全量扫描「点不越界」）
+│  ├─ regress_2d_cif.mjs  ★ 二维材料 / 维度显示回归（24 项；73 个真实单层 + 载入策略）
 │  ├─ make_layer_fixtures.py ★ 从 2DMatPedia 整库重建 atest/layer_cif（spglib 判层群）
 │  ├─ regress_wrap_perf.mjs ★ 真实 System_27.xtd 折叠 / 性能回归（33 项，--shots 出三张对照图）
 │  ├─ regress_animation.mjs 多帧动画导出回归（WebM / GIF / PNG 序列，6 项）
 │  ├─ make_bond_fixtures.mjs ★ 生成 atest/_tmp 键级/芳香环验证文件集
 │  ├─ geom_fixtures.mjs    ★ 上述夹具的理想化几何（与 selftest 共用同一份）
-│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，763 项）
+│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，770 项）
 │  ├─ verify_geometry.mjs  ★ 3D/2D k-path + BZ + 真空检测的纯 Node 功能核对（13 项，无需浏览器）
 │  ├─ check_syntax.mjs     ★ 全源码按 ES 模块语法校验（93 文件；node --check 会把 .js 当 CJS 漏错）
 │  ├─ check_refs.mjs       ★ 静态查跨模块调用是否漏 import（补语法检查抓不到的运行时错）
 │  ├─ verify_bz_bounds.mjs ★ 全部 2D/3D CIF 规划越界检查（102 个夹具；3D hR 需 stdBasis 跳过）
-│  ├─ verify_bz_fold.mjs   ★ 绘制折叠后全部高分点在 BZ 内（1089 点：34 越界 → 0）
+│  ├─ verify_bz_fold.mjs   ★ 绘制折叠后全部高分点在 BZ 内（1103 点：30 越界 → 0）
 │  ├─ tif_test.mjs         TIFF 产物校验（tiffinfo + 像素回读）
 │  ├─ gui_layout_test.html 微调按钮布局回归
 │  └─ periodic_test.html   周期镜像行控件回归
@@ -385,13 +385,13 @@ web-render/
 **单元自检（纯 Node，不需要浏览器，几秒钟）**
 
 ```bash
-node tools/selftest.mjs      # 763 项：元素表 / 成键 / ghost-shell 与单胞跨胞键 / H2 / 成键方式 / 大文本嗅探 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
+node tools/selftest.mjs      # 770 项：元素表 / 成键 / ghost-shell 与单胞跨胞键 / H2 / 成键方式 / 大文本嗅探 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
 node tools/tif_test.mjs      # TIFF 产物校验（tiffinfo 解析 + 像素回读）
 node tools/verify_geometry.mjs  # 3D/2D k-path + BZ 不变量核对（13 项）
 node tools/check_syntax.mjs     # 按 **ES 模块** 语法校验全部 src/tools（改动后必跑）
 node tools/check_refs.mjs       # 静态查「调了别的模块的函数却没 import」（运行时 ReferenceError 防线）
 node tools/verify_bz_bounds.mjs  # 全部 CIF 的规划越界检查
-node tools/verify_bz_fold.mjs    # 绘制折叠后 1089 个高分点全部在 BZ 内
+node tools/verify_bz_fold.mjs    # 绘制折叠后 1103 个高分点全部在 BZ 内
 node tools/verify_point_group.mjs # 分子/团簇点群识别（78 项，18 类型全覆盖）
 node tools/verify_group_theory.mjs # 特征表自洽 + 程序生成 + 子群选择（51 项）
 node tools/verify_pointgroup_files.mjs # 真实结构文件点群回归（atest/pointgroup，12 项）
@@ -402,15 +402,15 @@ node tools/verify_pointgroup_files.mjs # 真实结构文件点群回归（atest/
 ```bash
 node tools/push_via_api.mjs --probe        # 只探 API 连通（判断是否被重置）
 node tools/push_via_api.mjs --dry-run      # 只算差异，不写远端
-node tools/push_via_api.mjs                # 推送当前 HEAD 到 origin/main（Git Data API）
+node tools/push_via_api.mjs                # 逐提交推送当前 HEAD 到 origin/main（Git Data API）
 node tools/push_via_api.mjs --tag v1.22.26 # 推送并创建/更新 tag
 ```
 
 本机 `git push` 走 `github.com:443` 会触发网络重置（连浏览器都受影响），而 `api.github.com` 稳定。
-该脚本用 Git Data API 完成推送（blob → tree → commit → ref），并内置重置检测：
+该脚本用 Git Data API **逐提交**推送（每个提交单独建 tree/commit，历史完整、普通提交 SHA 与本地一致），并内置重置检测：
 探测失败或任一请求出现 `ECONNRESET/ETIMEDOUT` 就**立即中止、不重试**。退出码 0 成功 / 2 网络问题 / 3 需 `--force` / 4 凭证。
 
-浏览器（CDP）回归共 **358 项**（含 `wrap_perf` 33 项）：`regress.mjs` 72 + `regress_features.mjs` 110 +
+浏览器（CDP）回归共 **325 项**（不含 `wrap_perf`）：`regress.mjs` 72 + `regress_features.mjs` 111 +
 `regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 61 + `regress_2d_cif.mjs` 24 +
 `regress_animation.mjs` 6（都连同一个 CDP 端口，顺次运行；夹具由脚本现场合成到 `atest/_tmp/`）。
 `regress_wrap_perf.mjs` 另有 33 项，需要 6.3 MB 的 `atest/System_27.xtd`（不入库），
@@ -427,7 +427,7 @@ node tools/run_browser_regress.mjs --port 8000 --cdp 9282
 
 前置：本机有 Edge 或 Chrome（找不到时用 `BROWSER_PATH` 指定）、python（没有则自动改用
 node 内置静态服务器）。端口已被占用时直接复用现成服务。
-加上 `selftest.mjs` 的 763 项，全套共 **1121 项**（含 wrap_perf 则 1154 项），全部通过。
+加上 `selftest.mjs` 的 770 项，全套共 **1095 项**（含 wrap_perf 则 1128 项），全部通过。
 
 **夹具目录 `atest/`**（`.gitignore` 忽略整目录；下列是需要保留的资产，其余都是运行时产物）：
 
@@ -463,7 +463,7 @@ node tools/regress_wrap_perf.mjs --shots   # 真实 6.3 MB xtd：折叠三模式
 
 **调试钩子**（控制台可用，无副作用）
 ```js
-__viewer.version               // "v1.22.26"（唯一来源：src/app/version.js）
+__viewer.version               // "v1.22.27"（唯一来源：src/app/version.js）
 __viewer.appInfo               // { name, version, versionString, line, tagline, releaseDate, isRelease }
 __viewer.state                 // 全部可调参数（含 atomWrap / atomLod）
 __viewer.store                 // cubes / isos

@@ -48,7 +48,7 @@ function getToken() {
 
 function getRepo() {
   const url = git(['remote', 'get-url', 'origin']).trim();
-  const m = url.match(/github\.com[:/]([^/]+)\/([^/.]+)(?:\.git)?$/);
+  const m = url.match(/github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?$/);
   if (!m) fail(4, `无法从 origin 解析仓库：${url}`);
   return `${m[1]}/${m[2]}`;
 }
@@ -56,15 +56,13 @@ function getRepo() {
 let TOKEN = null;
 /** 单次 API 调用；网络异常返回 {net:true, code} 而不是抛出，便于统一判定"被重置" */
 async function api(method, p, body) {
-  const init = {
-    method,
-    headers: {
-      Authorization: `Bearer ${TOKEN}`,
-      Accept: 'application/vnd.github+json',
-      'Content-Type': 'application/json',
-      'User-Agent': 'viewer-push-script',
-    },
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'Content-Type': 'application/json',
+    'User-Agent': 'viewer-push-script',
   };
+  if (TOKEN) headers.Authorization = `Bearer ${TOKEN}`;   // --probe 无凭证时走未认证请求
+  const init = { method, headers };
   if (body !== undefined) init.body = JSON.stringify(body);
   let res;
   try {
@@ -89,6 +87,18 @@ async function probe() {
 }
 
 async function main() {
+  // --probe 只探连通：必须在 getRepo/getToken 之前，且无需凭证（/rate_limit 未认证可用）
+  if (has('--probe')) {
+    console.log('探测 api.github.com …');
+    const pr = await probe();
+    if (!pr.ok) {
+      console.error(`✗ API 不可用：${pr.reason}${pr.detail ? ' — ' + pr.detail : ''}`);
+      console.error('  判定：网络被重置/不可达。稍后再试，不要改用 git push。');
+      process.exit(2);
+    }
+    console.log(`✓ API 可用（剩余配额 ${pr.remaining}）`);
+    return;
+  }
   const repo = getRepo();
   const branch = valOf('--branch', 'main');
   const localHead = git(['rev-parse', 'HEAD']).trim();
@@ -107,7 +117,6 @@ async function main() {
     process.exit(2);
   }
   console.log(`✓ API 可用（剩余配额 ${pr.remaining}）`);
-  if (has('--probe')) return;
 
   // 1) 远端 main
   const refRes = await api('GET', `/repos/${repo}/git/ref/heads/${branch}`);
@@ -118,12 +127,14 @@ async function main() {
   console.log(`远端 ${branch} ${remoteSha.slice(0, 7)}`);
 
   if (remoteSha === localHead) {
-    console.log('✓ 已是最新（远端 main == 本地 HEAD），无需推送');
+    console.log(`✓ 已是最新（远端 ${branch} == 本地 HEAD），无需推送`);
     await maybeTag(repo, localHead);
     return;
   }
 
-  // 2) 快进检查
+  // 2) 快进检查：本地必须持有远端对象，否则先 fetch
+  try { git(['cat-file', '-e', `${remoteSha}^{commit}`]); }
+  catch { fail(4, `✗ 本地没有远端提交 ${remoteSha.slice(0, 7)}：请先 git fetch origin`); }
   let ancestor = false;
   try { git(['merge-base', '--is-ancestor', remoteSha, localHead]); ancestor = true; } catch { ancestor = false; }
   if (!ancestor && !has('--force')) {
@@ -131,89 +142,85 @@ async function main() {
     console.error('  确认要覆盖远端时加 --force；否则先 merge/rebase。已中止。');
     process.exit(3);
   }
-  if (!ancestor) console.log('⚠ 非快进：--force 已指定，将以本地 HEAD 覆盖 main');
+  if (!ancestor) console.log(`⚠ 非快进：--force 已指定，将以本地 HEAD 覆盖 ${branch}`);
 
-  // 3) 差异清单（远端 → 本地）
-  const diff = git(['diff', '--name-status', remoteSha, localHead]).trim();
-  const lines = diff ? diff.split('\n').map(l => l.split('\t')) : [];
-  const puts = lines.filter(([st]) => st !== 'D');
-  console.log(`差异：${puts.length} 个新增/修改，${lines.length - puts.length} 个删除${has('--dry-run') ? '（dry-run，不写入）' : ''}`);
-
+  // 3) 逐提交推送：每个提交单独建 tree/commit，parent 链到上一提交，保留完整历史
+  const commits = git(['rev-list', '--reverse', `${remoteSha}..${localHead}`]).trim().split('\n').filter(Boolean);
+  console.log(`待推送 ${commits.length} 个提交${has('--dry-run') ? '（dry-run，不写入）' : ''}`);
   if (has('--dry-run')) {
-    for (const [st, p] of lines) console.log(`  ${st}  ${p}`);
+    for (const c of commits) console.log(`  ${c.slice(0, 7)}  ${git(['log', '-1', '--format=%s', c]).trim()}`);
     return;
   }
-
-  // 4) 上传 blob
-  const entries = [];
-  let done = 0;
-  for (const [st, p] of lines) {
-    if (st === 'D') { entries.push({ path: p, mode: '100644', type: 'blob', sha: null }); continue; }
-    const content = git(['show', `${localHead}:${p}`], { binary: true });
-    const mode = git(['ls-tree', localHead, '--', p]).trim().split(/\s+/)[0] || '100644';
-    const r = await api('POST', `/repos/${repo}/git/blobs`,
-      { content: content.toString('base64'), encoding: 'base64' });
-    if (r.net) fail(2, `✗ 上传 ${p} 时连接被重置（${r.code}）。已中止，远端未更新。`);
-    if (r.status !== 200 && r.status !== 201) fail(2, `✗ 上传 ${p} 失败：HTTP ${r.status} ${JSON.stringify(r.data).slice(0, 200)}`);
-    entries.push({ path: p, mode, type: 'blob', sha: r.data.sha });
-    if (++done % 10 === 0) console.log(`  已上传 ${done}/${lines.length}`);
-  }
-  console.log(`  已上传 ${lines.length}/${lines.length} 个 blob`);
-
-  // 5) tree（以远端 tree 为 base）
-  const remoteCommit = await api('GET', `/repos/${repo}/git/commits/${remoteSha}`);
-  if (remoteCommit.net) fail(2, `✗ 读取远端 commit 时连接被重置（${remoteCommit.code}）。已中止。`);
-  if (remoteCommit.status !== 200) fail(2, `✗ 读取远端 commit 失败：HTTP ${remoteCommit.status}`);
-  const baseTree = remoteCommit.data.tree.sha;
-
-  const treeRes = await api('POST', `/repos/${repo}/git/trees`, { base_tree: baseTree, tree: entries });
-  if (treeRes.net) fail(2, `✗ 建 tree 时连接被重置（${treeRes.code}）。已中止。`);
-  if (treeRes.status !== 200 && treeRes.status !== 201) fail(2, `✗ 建 tree 失败：HTTP ${treeRes.status} ${JSON.stringify(treeRes.data).slice(0, 200)}`);
-  console.log(`tree ${treeRes.data.sha.slice(0, 7)}`);
-
-  // 6) commit（沿用本地 message 与作者信息）
-  const raw = git(['cat-file', 'commit', localHead], { binary: true });
-  const sep = raw.indexOf('\n\n');
-  const message = raw.slice(sep + 2).toString('utf8');
-  const header = raw.slice(0, sep).toString('utf8');
-  const pick = (key) => {
-    const m = header.match(new RegExp(`^${key} (.+?) <(.+?)> (\\d+) ([+-]\\d{4})$`, 'm'));
-    if (!m) return null;
-    const d = new Date(Number(m[3]) * 1000);
-    const off = m[4];
-    const sign = off[0] === '-' ? -1 : 1;
-    const hh = Number(off.slice(1, 3)), mm = Number(off.slice(3, 5));
-    const local = new Date(d.getTime() + sign * (hh * 60 + mm) * 60000);
-    const pad = (n) => String(n).padStart(2, '0');
-    const iso = `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())}T` +
-      `${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}:${pad(local.getUTCSeconds())}${off.slice(0, 3)}:${off.slice(3)}`;
-    return { name: m[1], email: m[2], date: iso };
+  const metaOf = (sha) => {
+    const raw = git(['cat-file', 'commit', sha], { binary: true });
+    const sep = raw.indexOf('\n\n');
+    const header = raw.slice(0, sep).toString('utf8');
+    const pick = (key) => {
+      const m = header.match(new RegExp(`^${key} (.+?) <(.+?)> (\\d+) ([+-]\\d{4})$`, 'm'));
+      if (!m) return null;
+      const d = new Date(Number(m[3]) * 1000);
+      const off = m[4], sign = off[0] === '-' ? -1 : 1;
+      const hh = Number(off.slice(1, 3)), mm = Number(off.slice(3, 5));
+      const loc = new Date(d.getTime() + sign * (hh * 60 + mm) * 60000);
+      const pad = (n) => String(n).padStart(2, '0');
+      const iso = `${loc.getUTCFullYear()}-${pad(loc.getUTCMonth() + 1)}-${pad(loc.getUTCDate())}T${pad(loc.getUTCHours())}:${pad(loc.getUTCMinutes())}:${pad(loc.getUTCSeconds())}${off.slice(0, 3)}:${off.slice(3)}`;
+      return { name: m[1], email: m[2], date: iso };
+    };
+    const parents = [...header.matchAll(/^parent ([0-9a-f]{40})$/gm)].map(x => x[1]);
+    return { message: raw.slice(sep + 2).toString('utf8'), parents,
+      gpgsig: /^gpgsig /m.test(header), author: pick('author'), committer: pick('committer') };
   };
-  const author = pick('author'), committer = pick('committer');
-
-  const body = { message, tree: treeRes.data.sha, parents: [remoteSha] };
-  if (author) body.author = author;
-  if (committer) body.committer = committer;
-
-  const commitRes = await api('POST', `/repos/${repo}/git/commits`, body);
-  if (commitRes.net) fail(2, `✗ 建 commit 时连接被重置（${commitRes.code}）。已中止，远端未更新。`);
-  if (commitRes.status !== 200 && commitRes.status !== 201) fail(2, `✗ 建 commit 失败：HTTP ${commitRes.status} ${JSON.stringify(commitRes.data).slice(0, 300)}`);
-  const newSha = commitRes.data.sha;
-  console.log(`commit ${newSha.slice(0, 7)}`);
-
-  // 7) 更新 main
-  const upd = await api('PATCH', `/repos/${repo}/git/refs/heads/${branch}`, { sha: newSha, force: !!has('--force') || !ancestor });
-  if (upd.net) fail(2, `✗ 更新 ${branch} 时连接被重置（${upd.code}）。远端仍是 ${remoteSha.slice(0, 7)}。`);
-  if (upd.status !== 200 && upd.status !== 201) fail(2, `✗ 更新 ${branch} 失败：HTTP ${upd.status} ${JSON.stringify(upd.data).slice(0, 300)}`);
-  console.log(`✓ ${branch} → ${newSha.slice(0, 7)}`);
-
-  await maybeTag(repo, localHead);
+  const rc = await api('GET', `/repos/${repo}/git/commits/${remoteSha}`);
+  if (rc.net) fail(2, `✗ 读取远端 commit 时连接被重置（${rc.code}）。已中止。`);
+  if (rc.status !== 200) fail(2, `✗ 读取远端 commit 失败：HTTP ${rc.status} ${JSON.stringify(rc.data).slice(0, 200)}`);
+  let remoteTree = rc.data.tree.sha;
+  let tipSha = remoteSha;
+  for (const [idx, c] of commits.entries()) {
+    const metaNow = metaOf(c);
+    if (metaNow.gpgsig) fail(2, `✗ 提交 ${c.slice(0, 7)} 带 GPG 签名，API 无法保留签名与 SHA；请改用 git push。`);
+    if (metaNow.parents.length > 1) fail(2, `✗ 提交 ${c.slice(0, 7)} 是 merge commit（${metaNow.parents.length} 父），API 推送无法保留多父结构；请改用 git push。`);
+    const parentLocal = metaNow.parents[0];
+    const baseForDiff = parentLocal && commits.includes(parentLocal) ? parentLocal : remoteSha;
+    const diff = git(['diff', '--no-renames', '--name-status', baseForDiff, c]).trim();
+    const lines = diff ? diff.split('\n').map(l => l.split('\t')) : [];
+    const entries = [];
+    for (const [st, path] of lines) {
+      if (st === 'D') { entries.push({ path, mode: '100644', type: 'blob', sha: null }); continue; }
+      const content = git(['show', `${c}:${path}`], { binary: true });
+      const mode = git(['ls-tree', c, '--', path]).trim().split(/\s+/)[0] || '100644';
+      const r = await api('POST', `/repos/${repo}/git/blobs`, { content: content.toString('base64'), encoding: 'base64' });
+      if (r.net) fail(2, `✗ 上传 ${path} 时连接被重置（${r.code}）。远端分支未更新。`);
+      if (r.status !== 200 && r.status !== 201) fail(2, `✗ 上传 ${path} 失败：HTTP ${r.status}`);
+      entries.push({ path, mode, type: 'blob', sha: r.data.sha });
+    }
+    let treeSha = remoteTree;
+    if (entries.length) {
+      const tr = await api('POST', `/repos/${repo}/git/trees`, { base_tree: remoteTree, tree: entries });
+      if (tr.net) fail(2, `✗ 建 tree 时连接被重置（${tr.code}）。`);
+      if (tr.status !== 200 && tr.status !== 201) fail(2, `✗ 建 tree 失败：HTTP ${tr.status}`);
+      treeSha = tr.data.sha;
+    }
+    const meta = metaOf(c);
+    const body = { message: meta.message, tree: treeSha, parents: [tipSha] };
+    if (meta.author) body.author = meta.author;
+    if (meta.committer) body.committer = meta.committer;
+    const cr = await api('POST', `/repos/${repo}/git/commits`, body);
+    if (cr.net) fail(2, `✗ 建 commit 时连接被重置（${cr.code}）。远端分支未更新。`);
+    if (cr.status !== 200 && cr.status !== 201) fail(2, `✗ 建 commit 失败：HTTP ${cr.status} ${JSON.stringify(cr.data).slice(0, 300)}`);
+    tipSha = cr.data.sha; remoteTree = treeSha;
+    console.log(`  [${idx + 1}/${commits.length}] ${tipSha.slice(0, 7)} ${tipSha === c ? '(SHA 一致)' : '(SHA 不同)'}`);
+  }
+  const upd = await api('PATCH', `/repos/${repo}/git/refs/heads/${branch}`, { sha: tipSha, force: !!has('--force') || !ancestor });
+  if (upd.net) fail(2, `✗ 更新 ${branch} 时连接被重置（${upd.code}）。`);
+  if (upd.status !== 200 && upd.status !== 201) fail(2, `✗ 更新 ${branch} 失败：HTTP ${upd.status}`);
+  console.log(`✓ ${branch} → ${tipSha.slice(0, 7)}`);
+  await maybeTag(repo, tipSha);
 }
 
 /** --tag <name>：创建/更新 annotated tag 指向本地 HEAD */
 async function maybeTag(repo, target) {
   const name = valOf('--tag');
-  if (!name) return;
+  if (!name || has('--dry-run')) return;   // dry-run 绝不写远端（含"已是最新"分支）
   const r = await api('POST', `/repos/${repo}/git/tags`,
     { tag: name, message: name, object: target, type: 'commit' });
   if (r.net) fail(2, `✗ 建 tag 对象时连接被重置（${r.code}）。`);

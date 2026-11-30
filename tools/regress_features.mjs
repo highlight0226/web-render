@@ -116,6 +116,7 @@ const { result: { targetId } } = await send('Target.createTarget', { url: 'about
 installCdpCleanup({ send, ws, targetId });
 const { result: { sessionId } } = await send('Target.attachToTarget', { targetId, flatten: true });
 await send('Page.enable', {}, sessionId);
+await send('Page.bringToFront', {}, sessionId);
 await send('Runtime.enable', {}, sessionId);
 await send('Network.enable', {}, sessionId);
 await send('Network.setCacheDisabled', { cacheDisabled: true }, sessionId);
@@ -934,6 +935,24 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_syn.cube`)) {
     cellTest.a.boxes === 1 && cellTest.b.second === false && cellTest.b.boxes === 1, JSON.stringify(cellTest));
   check('第二分子单独开盒 → 两个盒子并存且各自独立',
     cellTest.c.boxes === 2 && cellTest.c.second === true, JSON.stringify(cellTest));
+}
+
+// 倒空间小窗：切投影后 controls 必须绑定到当前相机
+if (await boot(`${BASE}/index.html?load=/atest/_tmp/_mini_cell.cif`)) {
+  const proj = await ev(`(() => {
+    const V = __viewer, ov = V.session.overlay;
+    const out = { n: 0, same: [], centered: [] };
+    for (const m of ['ortho', 'persp', 'ortho']) {
+      const ctrl = V.U.envFolder.controllers.find(c => c.property === 'proj');
+      ctrl.setValue(m);
+      const c = ov.controls;
+      out.n++; out.same.push(!!c && c.object === ov.camera);
+      out.centered.push(ov.camera.position.length() > 0.1);
+    }
+    return out;
+  })()`);
+  check('切投影后倒空间小窗 controls 绑定当前相机且机位有效',
+    proj && proj.n === 3 && proj.same.every(Boolean) && proj.centered.every(Boolean), JSON.stringify(proj));
 }
 
 // v1.15.0：两个分子的多帧播放各自独立，切分子不打断对方的播放

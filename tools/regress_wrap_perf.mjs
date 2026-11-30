@@ -96,7 +96,7 @@ for (let i = 0; i < 160; i++) {
 const loadMs = Date.now() - t0;
 check('真实 .xtd 载入完成（含解析 + 建场景 + 取景）', ready === true, `${loadMs} ms`);
 check('载入耗时 < 8 s（含 6.3 MB 文本读取 + 解析 + 建场景）', loadMs < 8000, `${loadMs} ms`);
-if (!ready) { ws.close(); process.exit(2); }
+if (!ready) { await closeCdpTarget(); process.exit(2); }
 
 const info = await ev(`(() => {
   const V = __viewer, c = V.store.cubes[V.state.molCube], C = V.cell.vectors(c);

@@ -6,11 +6,14 @@
 //   · 3D kpath_cif 29 个：菱方 hR 需 moyo stdBasis（浏览器判定路径），这里跳过；
 //   · 3D layer_cif 73 个：mP unique-axis 换轴修复（LG007 C 点）在这里验证。
 // 越界 d>0.05 视为失败；d≤0.05 是「理想 HPKOT 点 vs 实际略畸变胞」的固有张力，记录但放行。
-// 已知限制：LG010/LG011 的 aP（三斜）在极端 c 轴下 Niggli 约化给出的高分点相对越界 5–14%，
-//   属 selectAP 的独立问题，这里单独列为 KNOWN 而非 fail（不影响 mP/2D 的主体修复）。
+// aP（三斜）高分点曾因 Niggli 约化方向错误越界 5–14%（已修，当前显著越界 0）。
+// 若未来再出现 d>0.05 的越界（含 aP），这里会直接判 FAIL，没有 KNOWN 放行分支。
 import fs from 'node:fs';import path from 'node:path';
 import { planKPath } from '../src/geom/kpath.js';
 import { planKPath2D } from '../src/geom/kpath2d.js';
+import { fileURLToPath } from 'node:url';
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DATA = path.resolve(HERE, '..', 'atest');
 const SYM='H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr'.split(' ');const Z={};SYM.forEach((s,i)=>Z[s]=i+1);
 function parse(txt){const par={};for(const l of txt.split('\n')){const p=l.trim().split(/\s+/);if(p.length>=2&&p[0].startsWith('_cell_'))par[p[0]]=parseFloat(p[1].replace(/\(.*\)/,''));} par._sg=parseInt((txt.match(/_space_group_IT_number\s+(\d+)/)||[])[1]||0);
   const a=par._cell_length_a,b=par._cell_length_b,c=par._cell_length_c;if(!a||!b||!c)return null;
@@ -24,9 +27,9 @@ function check(plan){const pl=outPlanes(plan);let n=0,worst=0,who='';
   for(const p of plan.points){let d=-1e9;for(const G of pl){const v=p.cart[0]*G[0]+p.cart[1]*G[1]+p.cart[2]*G[2]-(G[0]**2+G[1]**2+G[2]**2)/2;if(v>d)d=v;}if(d>worst){worst=d;who=p.label;}if(d>1e-6)n++;}
   return {n,worst,who};}
 const dirs=[
-  ['2D/layer', 'atest/layer_cif', true],
-  ['3D/kpath', 'atest/kpath_cif', false],
-  ['3D/layer', 'atest/layer_cif', false],
+  ['2D/layer', path.join(DATA, 'layer_cif'), true],
+  ['3D/kpath', path.join(DATA, 'kpath_cif'), false],
+  ['3D/layer', path.join(DATA, 'layer_cif'), false],
 ];
 let failed = 0, totalFiles = 0;
 for(const [label,dir,is2D] of dirs){

@@ -7,6 +7,9 @@ import fs from 'node:fs';import path from 'node:path';
 import { planKPath } from '../src/geom/kpath.js';
 import { planKPath2D } from '../src/geom/kpath2d.js';
 import { makeFolder } from '../src/geom/fold_bz.js';
+import { fileURLToPath } from 'node:url';
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DATA = path.resolve(HERE, '..', 'atest');
 const SYM='H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr'.split(' ');const Z={};SYM.forEach((s,i)=>Z[s]=i+1);
 function parse(txt){const par={};for(const l of txt.split('\n')){const p=l.trim().split(/\s+/);if(p.length>=2&&p[0].startsWith('_cell_'))par[p[0]]=parseFloat(p[1].replace(/\(.*\)/,''));}par._sg=parseInt((txt.match(/_space_group_IT_number\s+(\d+)/)||[])[1]||0);
   const a=par._cell_length_a,b=par._cell_length_b,c=par._cell_length_c;if(!a||!b||!c)return null;
@@ -17,8 +20,11 @@ function planes(plan){if(plan.bz.planes&&plan.bz.planes.length)return plan.bz.pl
   const V=plan.bz.vertices||[],pl=[];for(let i=0;i<V.length;i++){const A=V[i],B=V[(i+1)%V.length],M=[(A[0]+B[0])/2,(A[1]+B[1])/2,(A[2]+B[2])/2];if(Math.hypot(...M)>1e-12)pl.push(M.map(x=>2*x));}return pl;}
 function outside(k,pl){let d=-1e9;for(const G of pl){const v=k[0]*G[0]+k[1]*G[1]+k[2]*G[2]-(G[0]**2+G[1]**2+G[2]**2)/2;if(v>d)d=v;}return d;}
 let total=0,before=0,after=0,skipped=0;const bad=[];
-for(const [label,dir,is2D] of [['2D','atest/layer_cif',true],['3D-layer','atest/layer_cif',false],['3D-kpath','atest/kpath_cif',false]]){
-  for(const fn of fs.readdirSync(dir).filter(f=>f.endsWith('.cif'))){const cell=parse(fs.readFileSync(path.join(dir,fn),'utf8'));if(!cell){skipped++;continue;}
+const EXPECT_COUNT = { [path.join(DATA, 'layer_cif')]: 73, [path.join(DATA, 'kpath_cif')]: 29 };
+for(const [label,dir,is2D] of [['2D',path.join(DATA, 'layer_cif'),true],['3D-layer',path.join(DATA, 'layer_cif'),false],['3D-kpath',path.join(DATA, 'kpath_cif'),false]]){
+  const cifs = fs.readdirSync(dir).filter(f=>f.endsWith('.cif'));
+  if (EXPECT_COUNT[dir] && cifs.length < EXPECT_COUNT[dir]) { console.log(`FAIL  ${dir} 夹具不足：${cifs.length}/${EXPECT_COUNT[dir]}`); skipped++; }
+  for(const fn of cifs){const cell=parse(fs.readFileSync(path.join(dir,fn),'utf8'));if(!cell){skipped++;continue;}
     const plan=is2D?planKPath2D(cell.C):planKPath(cell.C,{lattice:'auto',meta:cell.sg?{number:cell.sg}:null});if(!plan){skipped++;continue;}
     const pl=planes(plan);
     for(const p of plan.points){total++;if(outside(p.cart,pl)>1e-6)before++;

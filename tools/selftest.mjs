@@ -937,7 +937,10 @@ sec('9) 多帧 / 轨迹（帧序数从 0 起）');
   eq('PDB 三帧 → 帧数 3', frameCount(rp), 3);
   eq('PDB 首帧 atoms 即 cube.atoms', rp.atoms, rp.frames[0].atoms);
   eq('PDB 帧标签 = MODEL 序号', rp.frames.map(f => f.label), ['1', '2', '3']);
-  eq('PDB 第 1 帧 z 坐标', rp.frames[1].atoms[0].xyz[2], 1.0);
+  eq('PDB 第 1 帧 z 坐标（懒解析入口）', frameAtoms(rp, 1)[0].xyz[2], 1.0);
+  ok('PDB 多帧不预先物化（除首帧外走 frameLoader）',
+    rp.frames.slice(1).every(f => !f.atoms) && typeof rp.frameLoader === 'function',
+    JSON.stringify(rp.frames.map(f => !!f.atoms)));
 
   const rp1 = readPDB([atomLine(1, 0), 'END'].join('\n'), 'a.pdb');
   eq('无 MODEL 的 PDB → 单帧，不产生 frames', rp1.frames, undefined);
@@ -952,8 +955,8 @@ sec('9) 多帧 / 轨迹（帧序数从 0 起）');
     'END',
   ].join('\n');
   const ra = readPDB(pdbAlt, 'alt.pdb');
-  eq('altLoc 逐帧过滤：2 帧各留 1 个原子', ra.frames.map(f => f.atoms.length), [1, 1]);
-  eq('altLoc 逐帧过滤：第 2 帧 z 正确', ra.frames[1].atoms[0].xyz[2], 1.0);
+  eq('altLoc 逐帧过滤：2 帧各留 1 个原子', [0,1].map(i => frameAtoms(ra, i).length), [1, 1]);
+  eq('altLoc 逐帧过滤：第 2 帧 z 正确', frameAtoms(ra, 1)[0].xyz[2], 1.0);
 }
 
 // ---------------------------------------------------------------- MS 格式与晶系判定（v1.12.0）
@@ -2312,6 +2315,77 @@ ok('未知预设回退到轻玻璃，字段完整',
   ok('正常三维网格三线性采样角点值精确',
     sampleTrilinear(c3, 0, 0, 0, false) === 1 && sampleTrilinear(c3, 1, 1, 1, false) === 8,
     `${sampleTrilinear(c3,0,0,0,false)}/${sampleTrilinear(c3,1,1,1,false)}`);
+}
+
+// ---------------------------------------------------------------- PDB 懒帧：元素按行独立 / altLoc 原子级 / 跨帧 CONECT
+{
+  const L = (ser, el, z, alt) => 'ATOM  ' + String(ser).padStart(5) + ' ' + el.padEnd(4)
+    + (alt ? alt : ' ') + 'ALA A   1    ' + String(0).padStart(8) + String(0).padStart(8)
+    + String(z).padStart(8) + '  1.00  0.00          ' + el;
+  const txt = [L(1,'C',0),L(2,'N',0),L(3,'O',0),'MODEL     2',L(1,'N',1),L(2,'O',2),'ENDMDL','END'].join('\n');
+  const r = readPDB(txt, 'elem.pdb');
+  ok('PDB 帧间原子数不同时元素按行独立（不复用首帧错位）',
+    r.atoms.map(a=>a.Z).join(',') === '6,7,8'
+      && frameAtoms(r,1).map(a=>a.Z).join(',') === '7,8',
+    JSON.stringify({ f0:r.atoms.map(a=>a.Z), f1:frameAtoms(r,1).map(a=>a.Z) }));
+  // 同残基不同原子的 altLoc 可用性不同：CA 有 A/B，CB 只有 B → 两者都要留下
+  const alt = [L(1,'C',0,'A').replace('ALA','ALA').slice(0,16)+'A'+L(1,'C',0,'A').slice(17),
+               L(1,'C',1,'B').slice(0,16)+'B'+L(1,'C',1,'B').slice(17),
+               L(2,'C',2,'B').replace(' C ',' CB').slice(0,16)+'B'+L(2,'C',2,'B').slice(17)].join('\n');
+  const ra = readPDB(alt, 'alt.pdb');
+  ok('PDB altLoc 按原子去重（不同原子的构象集合可不同）',
+    ra.atoms.length === 2, JSON.stringify(ra.atoms.map(a=>a.Z)));
+  // 跨 MODEL 重复的同一条 CONECT 不算多键
+  const cb = [L(1,'C',0),L(2,'O',0),'CONECT    1    2','MODEL     2',L(1,'C',1),L(2,'O',1),'CONECT    1    2','ENDMDL','END'].join('\n');
+  const rb = readPDB(cb, 'conect.pdb');
+  ok('跨 MODEL 重复的 CONECT 不被判成非标准多键',
+    rb.bonds && rb.bonds.length === 1 && rb.bonds[0].order === 1,
+    JSON.stringify({ source:rb.bondOrderSource, bonds:rb.bonds }));
+}
+
+// ---------------------------------------------------------------- 解析边界：V3000 跳行与多块 CIF
+{
+  const v3 = `skip
+  test
+
+  0  0  0     0  0            999 V3000
+M  V30 BEGIN CTAB
+M  V30 COUNTS 4 2 0 0 0
+M  V30 BEGIN ATOM
+M  V30 1 C 0.0 0.0 0.0 0
+M  V30 2 H bad 0.0 0.0 0
+M  V30 3 O 2.0 0.0 0.0 0
+M  V30 4 H 3.0 0.0 0.0 0
+M  V30 END ATOM
+M  V30 BEGIN BOND
+M  V30 1 1 1 3
+M  V30 2 1 3 4
+M  V30 END BOND
+M  V30 END CTAB
+M  END
+`;
+  const d = readMDL(v3, 'skip3.mol');
+  ok('V3000 跳过非法原子行后键按原始序号重映射（1–3 连 C–O）',
+    d.atoms.length === 3 && d.bonds.length === 2
+      && d.bonds[0].i === 0 && d.bonds[0].j === 1 && d.bonds[1].j === 2,
+    JSON.stringify({ atoms:d.atoms.map(a=>a.Z), bonds:d.bonds }));
+  const cif = [
+    'data_first', '_cell_length_a 3', '_cell_length_b 3', '_cell_length_c 3',
+    '_cell_angle_alpha 90', '_cell_angle_beta 90', '_cell_angle_gamma 90',
+    'data_second', '_cell_length_a 5', '_cell_length_b 5', '_cell_length_c 5',
+    '_cell_angle_alpha 90', '_cell_angle_beta 90', '_cell_angle_gamma 90',
+    'loop_', '_atom_site_fract_x', '_atom_site_fract_y', '_atom_site_fract_z',
+    '_atom_site_type_symbol', ' 0 0 0 C',
+  ].join('\n');
+  const c = readCIF(cif, 'twoblock.cif');
+  ok('多 data_ 块 CIF 的晶胞取原子所在块（与坐标自洽）',
+    !!c.cell && Math.abs(c.cell.a - 5) < 1e-6 && Math.abs(c.atoms[0].xyz[0]) < 1e-6,
+    JSON.stringify({ cell:c.cell, atom:c.atoms[0] && c.atoms[0].xyz }));
+  const ct = ['test','1 0 0 0','2 1 0 0','1 0 1 0','1 0 0 1','1 0 0 0 0'].join('\n') + '\n' + '1 - 3';
+  const cc = readCube(ct, 'sign.cube');
+  ok('纯符号 token 被判非法（NaN + invalid 计数）',
+    cc.vol.invalid === 1 && Number.isNaN(cc.vol[1]),
+    `invalid=${cc.vol.invalid}`);
 }
 
 // ---------------------------------------------------------------- 解析边界：跳行后键错位 / 一维网格 / NaN 降采样

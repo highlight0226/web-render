@@ -8,9 +8,11 @@
 // 用法：node tools/verify_pointgroup_files.mjs
 
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { analyzePointGroup } from '../src/geom/point_group.js';
 
-const DIR = 'atest/pointgroup';
+const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'atest/pointgroup');
 
 // 元素符号 → 原子序数（覆盖常见元素；未知记 0，判定时按同元素处理）
 const Z = {
@@ -54,14 +56,14 @@ if (!existsSync(DIR)) {
   process.exit(2);
 }
 
-let pass = 0, fail = 0, skip = 0;
+let pass = 0, fail = 0;
 const files = readdirSync(DIR).filter(f => f.toLowerCase().endsWith('.xyz')).sort();
 for (const f of files) {
   const name = f.replace(/\.xyz$/i, '');
   const exp = EXPECT[name];
-  const atoms = readXYZ(`${DIR}/${f}`);
+  const atoms = readXYZ(path.join(DIR, f));
   if (!atoms) { console.log(`FAIL  ${name}（无法解析）`); fail++; continue; }
-  // 大体系（C60 60 原子）容差按原子数收紧，与 GUI 默认一致
+  // 大体系（C60 60 原子）按原子数收紧容差（GUI 固定 0.1，本脚本对 >40 原子用 0.08）
   const tol = atoms.length > 40 ? 0.08 : 0.1;
   const r = analyzePointGroup(atoms, { tolerance: tol, maxN: 12 });
   const got = r ? r.schoenflies : 'null';
@@ -71,5 +73,10 @@ for (const f of files) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name.padEnd(22)} got=${String(got).padEnd(6)} want=${exp.group.padEnd(6)} ops=${r?.nOps ?? '-'}  ${exp.note}`);
 }
 
-console.log(`\n${pass}/${pass + fail} passed${skip ? `（${skip} 项未登记/跳过）` : ''}`);
+for (const name of Object.keys(EXPECT)) {
+  if (!files.includes(`${name}.xyz`) && !files.includes(`${name}.XYZ`)) {
+    console.log(`FAIL  ${name.padEnd(22)} 期望夹具缺失`); fail++;
+  }
+}
+console.log(`\n${pass}/${pass + fail} passed`);
 process.exit(fail ? 2 : 0);

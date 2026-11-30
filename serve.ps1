@@ -105,7 +105,7 @@ Write-Host "  stop    : Ctrl+C"
 Write-Host ''
 if (-not $NoOpen) {
   try { Start-Process $url | Out-Null }
-  catch { Write-Host "无法自动打开浏览器，请手动访问 $url" -ForegroundColor Yellow }
+  catch { Write-Host "Cannot open browser automatically; visit $url manually" -ForegroundColor Yellow }
 }
 
 $buffer = New-Object byte[] 65536
@@ -152,7 +152,7 @@ try {
         continue
       }
       if (Test-Path -LiteralPath $full -PathType Container) {
-        # 目录列表：regress_2d_cif / regress_bz_kpath 会 fetch 目录页提取 .cif 链接
+        # Directory listing: regress_2d_cif / regress_bz_kpath fetch the directory page for .cif links
         $items = Get-ChildItem -LiteralPath $full | Sort-Object Name
         $body = New-Object System.Text.StringBuilder
         [void]$body.Append('<!doctype html><meta charset="utf-8"><h1>Index of ').Append($path).Append('</h1><ul>')

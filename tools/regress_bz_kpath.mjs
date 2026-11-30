@@ -70,6 +70,7 @@ const { result: { targetId } } = await send('Target.createTarget', { url: 'about
 installCdpCleanup({ send, ws, targetId });
 const { result: { sessionId } } = await send('Target.attachToTarget', { targetId, flatten: true });
 await send('Page.enable', {}, sessionId);
+await send('Page.bringToFront', {}, sessionId);
 await send('Runtime.enable', {}, sessionId);
 await send('Network.enable', {}, sessionId);
 // 静态服务器若没给 Cache-Control，浏览器会按 Last-Modified 做启发式缓存：

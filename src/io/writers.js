@@ -95,8 +95,9 @@ registerWriter({
 // ---------------------------------------------------------------- 结构格式（与「支持加载」的格式对应）
 // 单位一律 Å。有晶胞的格式要求 ctx.cell（完整晶胞向量）；无晶胞时菜单里自动不出现。
 const f6 = n => Number(n).toFixed(6);
-const f8_3 = n => { const s = Number(n).toFixed(3); return s.length <= 8 ? s.padStart(8) : s.slice(0, 8); };   // PDB 固定列 %8.3f
-const f6_2 = n => { const s = Number(n).toFixed(2); return s.length <= 6 ? s.padStart(6) : s.slice(0, 6); };   // PDB 固定列 %6.2f
+// PDB 固定列：超长时按规范用 '*' 占位，不能 slice 截断（会把 1e8 读成 1e7，静默错一个数量级）
+const f8_3 = n => { const s = Number(n).toFixed(3); return s.length <= 8 ? s.padStart(8) : '********'; };
+const f6_2 = n => { const s = Number(n).toFixed(2); return s.length <= 6 ? s.padStart(6) : '******'; };
 
 /** 按元素分组（POSCAR 要求同种元素相邻）：保持首次出现顺序 */
 function groupByElement(atoms) {

@@ -1377,7 +1377,7 @@ export function refreshMolPeriodicUI() {
     if (ctrl.domElement) ctrl.domElement.style.display = hasCell ? '' : 'none';
     ctrl.updateDisplay();
   }
-  if (!hasCell) disposeCellBox();     // 切到无晶胞文件 → 清掉残留盒子
+  if (!hasCell) buildCellBox();       // 按各分子 showCell 重建，不清掉同窗其它分子的盒子
   refreshCellUI();                    // 晶胞参数面板随之回填（该文件是否自带晶胞 / 具体数值）
   return hasCell;
 }

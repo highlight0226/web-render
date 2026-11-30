@@ -71,10 +71,10 @@ function parseVolume(text, start, count) {
     if (c0 === 45) { neg = -1; p++; }        // '-'
     else if (c0 === 43) { p++; }             // '+'
     // 整数部分
-    let mant = 0;
+    let mant = 0, hasDigits = false;
     while (p < len) {
       const c = text.charCodeAt(p);
-      if (c >= 48 && c <= 57) { mant = mant * 10 + (c - 48); p++; } else break;
+      if (c >= 48 && c <= 57) { mant = mant * 10 + (c - 48); hasDigits = true; p++; } else break;
     }
     // 小数部分
     let frac = 0, fdiv = 1;
@@ -82,9 +82,10 @@ function parseVolume(text, start, count) {
       p++;
       while (p < len) {
         const c = text.charCodeAt(p);
-        if (c >= 48 && c <= 57) { frac = frac * 10 + (c - 48); fdiv *= 10; p++; } else break;
+        if (c >= 48 && c <= 57) { frac = frac * 10 + (c - 48); fdiv *= 10; hasDigits = true; p++; } else break;
       }
     }
+    if (!hasDigits) { invalid++; out[k++] = NaN; p++; continue; }
     let v = neg * (mant + (fdiv > 1 ? frac / fdiv : 0));
     // 指数部分（E/e 以及 Fortran 的 D/d）
     const ec = text.charCodeAt(p);

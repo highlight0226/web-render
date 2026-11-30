@@ -234,6 +234,7 @@ export function dropPane(pane) {
   if (i < 0) return;
   if (pane.controls) { pane.controls.dispose(); pane.controls = null; }
   disposeSymmetry(pane);   // 对称元素的几何/材质/标签纹理，关窗兜底释放（否则 GPU 资源泄漏）
+  disposePrimitiveCell(pane);  // 活动窗关闭时 setActive 自清理不会触发，这里兜底
   S.scene.remove(pane.camOrtho, pane.camPersp);
   S.paneRoot.remove(pane.group);
   session.panes.splice(i, 1);
