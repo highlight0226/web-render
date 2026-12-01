@@ -21,7 +21,13 @@ import { execFileSync, spawnSync } from 'node:child_process';
 const API = (process.env.GITHUB_API_BASE || 'https://api.github.com').replace(/\/$/, '');
 const ARGS = process.argv.slice(2);
 const has = (f) => ARGS.includes(f);
-const valOf = (f, d = null) => { const i = ARGS.indexOf(f); return i >= 0 && ARGS[i + 1] ? ARGS[i + 1] : d; };
+const valOf = (f, d = null) => {
+  const i = ARGS.indexOf(f);
+  if (i < 0) return d;
+  const v = ARGS[i + 1];
+  if (!v || v.startsWith('--')) fail(4, `缺少 ${f} 的值`);
+  return v;
+};
 
 /** 网络错误判定：这些是"连接被重置/不可达"，不是业务错误 */
 const NET_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'UND_ERR_SOCKET']);
@@ -55,8 +61,9 @@ function getRepo() {
 
 let TOKEN = null;
 /** 单次 API 调用；网络异常返回 {net:true, code} 而不是抛出，便于统一判定"被重置"。
- *  用 curl 子进程而非 Node fetch：本机 fetch 偶发 ECONNRESET（TLS 握手前），curl 稳定。 */
-function api(method, p, body) {
+ *  用 curl 子进程而非 Node fetch：本机 fetch 偶发 ECONNRESET（TLS 握手前），curl 稳定。
+ *  maxRetry=0 用于 --probe（立即中止）；写请求默认 3 次受限重试。 */
+function api(method, p, body, maxRetry = 3) {
   const curlEnv = { ...process.env };
   for (const k of Object.keys(curlEnv)) {
     if (/^(http|https|all|no)_proxy$/i.test(k)) delete curlEnv[k];   // 直连 api.github.com
@@ -69,11 +76,11 @@ function api(method, p, body) {
   if (TOKEN) args.push('-H', `Authorization: Bearer ${TOKEN}`);
   let payload = null;
   if (body !== undefined) { args.push('--data-binary', '@-'); payload = JSON.stringify(body); }
-  // 瞬断重试：本机网络偶发 ECONNRESET / empty reply，最多 3 次、每次退避 1s。
-  // 探测(--probe)阶段失败不重试（保持"立即中止"语义）；仅推送过程中的写请求重试。
-  const MAX_RETRY = 3;
+  // 瞬断重试：本机网络偶发 ECONNRESET / empty reply；默认最多 3 次、每次退避 1s。
+  // probe 传 maxRetry=0 立即中止；其余读/写请求按此受限重试。
+  const MAX_RETRY = Math.max(0, maxRetry);
   let last = null;
-  for (let attempt = 0; attempt < MAX_RETRY; attempt++) {
+  for (let attempt = 0; attempt <= MAX_RETRY; attempt++) {   // maxRetry=0 也要执行一次
     const r = spawnSync('curl', args, { input: payload, encoding: 'utf8', env: curlEnv, maxBuffer: 32 << 20 });
     if (r.error) { last = { net: true, code: r.error.code || 'SPAWN', message: r.error.message }; }
     else {
@@ -99,7 +106,7 @@ function api(method, p, body) {
 
 /** 探测连通：GET /rate_limit（轻量、不写数据） */
 async function probe() {
-  const r = api('GET', '/rate_limit');
+  const r = api('GET', '/rate_limit', undefined, 0);
   if (r.net) return { ok: false, reason: `连接失败（${r.code}）`, detail: r.message };
   if (r.status !== 200) return { ok: false, reason: `HTTP ${r.status}`, detail: JSON.stringify(r.data).slice(0, 200) };
   return { ok: true, remaining: r.data?.rate?.remaining ?? '?' };
@@ -250,6 +257,11 @@ async function maybeTag(repo, target) {
     // ref 不存在时 PATCH 是 422，需要 POST 新建
     const c = api('POST', `/repos/${repo}/git/refs`, { ref: `refs/tags/${name}`, sha: r.data.sha });
     if (c.net) fail(2, `✗ 新建 tag ref 时连接被重置（${c.code}）。`);
+    // 服务端已建好但响应丢失时，重试会命中 422 already exists —— 视为幂等成功
+    if (c.status === 422 && /already exists/i.test(JSON.stringify(c.data))) {
+      console.log(`✓ tag ${name} → ${target.slice(0, 7)}（已存在，幂等）`);
+      return;
+    }
     if (c.status !== 200 && c.status !== 201) fail(2, `✗ 新建 tag ref 失败：HTTP ${c.status} ${JSON.stringify(c.data).slice(0, 200)}`);
   }
   console.log(`✓ tag ${name} → ${target.slice(0, 7)}`);

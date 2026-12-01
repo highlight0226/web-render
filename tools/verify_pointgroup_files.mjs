@@ -63,8 +63,8 @@ for (const f of files) {
   const exp = EXPECT[name];
   const atoms = readXYZ(path.join(DIR, f));
   if (!atoms) { console.log(`FAIL  ${name}（无法解析）`); fail++; continue; }
-  // 大体系（C60 60 原子）按原子数收紧容差（GUI 固定 0.1，本脚本对 >40 原子用 0.08）
-  const tol = atoms.length > 40 ? 0.08 : 0.1;
+  // 容差与 GUI 一致（固定 0.1），确保覆盖的是生产路径而非更宽松的测试参数
+  const tol = 0.1;
   const r = analyzePointGroup(atoms, { tolerance: tol, maxN: 12 });
   const got = r ? r.schoenflies : 'null';
   if (!exp) { console.log(`FAIL  ${name.padEnd(22)} 未登记期望值（got=${got}）`); fail++; continue; }

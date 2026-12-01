@@ -23,6 +23,7 @@ import { elementFromToken } from './elements.js';
 import { parseSymops, expandSymmetry, fractToCart, cartToFract } from './symmetry.js';
 import { vectorsFromParams, paramsFromVectors } from '../geom/cell.js';
 import { declaredSystemKey, systemFromITNumber } from '../geom/crystal.js';
+import { isHybrid36, parseSerial } from './pdb_serial.js';
 
 // 晶胞参数 → 晶胞向量的**唯一实现**在 geom/cell.js（纯算法归 geom，view/io 都不该各写一份）。
 // 这里保留旧名字导出：本文件与已有的调用方（以及外部脚本）都还在用它。
@@ -357,6 +358,7 @@ export function sniffPDB(text) {
 
 function scanPDBSkeleton(text) {
   const len = text.length;
+  const hybrid = isHybrid36(text);
   let p = 0;
   let cellParams = null;
   const conects = [], frames = [];  // conects: {row, model}
@@ -374,6 +376,7 @@ function scanPDBSkeleton(text) {
     p = q < 0 ? len : q + 1;
     if (raw.charCodeAt(raw.length - 1) === 13) raw = raw.slice(0, -1);
     const rec = raw.slice(0, 6);
+    if (rec.startsWith('REMARK') && hybrid) { /* hybrid 声明仅在文件头扫描时读取，这里无需处理 */ }
     if (rec === 'CRYST1' && !cellParams) {
       const a = parseFloat(pdbField(raw, 7, 15)), b = parseFloat(pdbField(raw, 16, 24)), c = parseFloat(pdbField(raw, 25, 33));
       const al = parseFloat(pdbField(raw, 34, 40)), be = parseFloat(pdbField(raw, 41, 47)), ga = parseFloat(pdbField(raw, 48, 54));
@@ -387,17 +390,21 @@ function scanPDBSkeleton(text) {
       lastAtomEnd = p; sawAtom = true; continue;
     }
     if (rec === 'CONECT') {
-      const nums = scanNums(raw.slice(6));
-      if (nums.length >= 2) conects.push({ row: nums.map(v => Math.round(v)), model: frames.length });
+      // hybrid-36 模式：serial 可能含字母，必须按固定 5 列解码（不能用 scanNums）
+      const nums = hybrid
+        ? [6,11,16,21].map(a => parseSerial(raw.slice(a, a + 5), true)).filter(v => Number.isFinite(v))
+        : scanNums(raw.slice(6));
+      // MODEL 外（文件末尾统一连接表）记 -1：不能按当前帧数当成被截断帧过滤掉
+      if (nums.length >= 2) conects.push({ row: nums.map(v => Math.round(v)), model: inModel ? frames.length : -1 });
       continue;
     }
     if (rec.trim() === 'END' && !inModel) { finish(); break; }
   }
   finish();
-  return { cellParams, conects, frames };
+  return { cellParams, conects, frames, hybrid };
 }
 
-function parsePDBBody(text, span, firstZBySerial) {
+function parsePDBBody(text, span, firstZBySerial, hybrid) {
   const [start, end] = span;
   let p = start;
   const atoms = [], serialToIdx = new Map(), altSeen = new Map();
@@ -419,7 +426,7 @@ function parsePDBBody(text, span, firstZBySerial) {
       else if (prev !== altLoc) continue;
     }
     const k = atoms.length;
-    const ser = parseInt(pdbField(raw, 7, 11), 10);
+    const ser = parseSerial(pdbField(raw, 7, 11), hybrid);
     // 元素优先用权威的 77-78 列；缺失时按 serial 查首帧元素（不能按压缩下标复用：帧间原子数变化会错位），
     // 最后才退回行尾 token / 原子名（'CA' 会被猜成 Ca，只有在没有其它线索时才用）。
     let Z = elementFromToken(pdbField(raw, 77, 78));
@@ -435,14 +442,14 @@ function parsePDBBody(text, span, firstZBySerial) {
 export function readPDB(text, name) {
   const s = sniffPDB(text);
   if (!s.ok) throw new Error(`PDB 解析失败：${s.reason}`);
-  const { cellParams, conects, frames } = scanPDBSkeleton(text);
+  const { cellParams, conects, frames, hybrid } = scanPDBSkeleton(text);
   if (!frames.length) throw new Error('PDB 解析失败：未读到任何原子坐标');
   const warnings = [];
   if (frames.length > PDB_FRAME_MAX) {
     warnings.push(`轨迹超过上限（${PDB_FRAME_MAX} 帧），只保留前 ${PDB_FRAME_MAX} 帧`);
     frames.length = PDB_FRAME_MAX;
   }
-  const first = parsePDBBody(text, frames[0]._span);
+  const first = parsePDBBody(text, frames[0]._span, null, hybrid);
   // 首帧 serial → 元素：后续帧元素列缺失时按 serial 回退（原子号 'CA' 歧义，不能直接猜成 Ca）
   const firstZBySerial = new Map();
   for (const [ser, idx] of first.serialToIdx) firstZBySerial.set(ser, first.atoms[idx].Z);
@@ -457,7 +464,7 @@ export function readPDB(text, name) {
   // 但同一 MODEL 内整行重复仍保留 —— 那是 Jmol 非标准多键写法。
   const bySig = new Map();
   for (const c of conects) {
-    if (c.model >= frames.length) continue;   // 被帧数上限丢弃的帧，其 CONECT 不能污染首帧键表
+    if (c.model >= 0 && c.model >= frames.length) continue;   // 只过滤被帧上限截断的帧内 CONECT；-1=文件末尾全局连接表，必须保留
     const sig = c.row.join(',');
     if (!bySig.has(sig)) bySig.set(sig, new Map());
     const perModel = bySig.get(sig);
@@ -494,7 +501,7 @@ export function readPDB(text, name) {
     r.frameLoader = (i) => {
       const f = frames[i];
       if (!f || !f._span) return null;
-      return parsePDBBody(text, f._span, firstZBySerial).atoms;
+      return parsePDBBody(text, f._span, firstZBySerial, hybrid).atoms;
     };
   }
   return r;

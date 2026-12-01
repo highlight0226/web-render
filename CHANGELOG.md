@@ -7,6 +7,21 @@
 
 ---
 
+## [1.22.28] — 2026-12-01
+
+- 第十轮全仓审查（修第九轮引入的回归）：
+  - PDB 末尾（MODEL 外）CONECT 不再被帧号过滤（第九轮"截断帧 CONECT 过滤"误伤文件末尾连接表）。
+  - `downsampleCube` 的 axes 改为按 原格点/新格点 缩放，保证 `dims×axes`（晶胞尺寸）守恒（ceil 过冲不再放大晶胞）。
+  - PDB 导出 `f8_3/f6_2` 对非有限值（Infinity/NaN）也返回 `*` 占位。
+  - `push_via_api`：`--probe` 不重试（失败 <1s 即中止）；`--branch/--tag` 缺值明确报错；
+    tag ref 的 422 already-exists 视为幂等成功。
+  - 三个浏览器回归脚本的 `boot()` 失败现在会登记 FAIL（此前静默跳过整段断言仍报 PASS）。
+  - `verify_pointgroup_files` 容差与 GUI 统一为 0.1（覆盖生产路径）；`make_layer_fixtures` 重生成时清理旧 CIF。
+- 修复最后一个已知限制：PDB serial 超过 5 位十进制时改用 **hybrid-36**（PDB 社区约定），
+  在 REMARK 声明；`readPDB` 按声明解码 serial 与 CONECT，导出→回读对偶。
+  ≤99999 原子仍用十进制、行为完全不变。实测 100001 原子导出每行 78 列、坐标与 CONECT 大序号回读正确。
+- 验证：selftest 776、浏览器 358（另 wrap_perf 33）、5 个几何脚本全过。
+
 ## [1.22.27] — 2026-11-30
 
 - 第七/八/九轮全仓审查修复（详见下方的历史段说明）：

@@ -910,7 +910,9 @@ export function downsampleCube(cube, maxDim = 160) {
   }
   const out = new Float32Array(m0 * m1 * m2);
   for (let i = 0; i < out.length; i++) out[i] = cnt[i] ? acc[i] / cnt[i] : 0;
-  const axes = cube.axes.map(a => a.map(v => v * f));   // 每输出体素跨 f 个输入体素 → 间距放大 f 倍
+  // 保持 dims[i]×axes[i] 恒定（晶胞尺寸不能因 ceil 过冲而改变）：axes 按 原格点/新格点 缩放。
+  const newDims = [m0, m1, m2];
+  const axes = cube.axes.map((a, i) => a.map(v => v * cube.dims[i] / newDims[i]));
   const nc = {
     ...cube,
     dims: [m0, m1, m2], axes, vol: out, n: m0 * m1 * m2,

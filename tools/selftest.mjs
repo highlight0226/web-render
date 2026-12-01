@@ -58,6 +58,7 @@ import { detectLayer } from '../src/geom/dimension.js';
 import { wrapAtoms, connectedGroups, wrapSummary, WRAP_MODES } from '../src/geom/wrap.js';
 import { bondCrossStubs, clipToUnitBox } from '../src/geom/wrap_bonds.js';
 import { formatCellNum } from '../src/ui/widgets.js';
+import { encodeHybrid36, decodeHybrid36, HYBRID36_MAX } from '../src/io/pdb_serial.js';
 
 let pass = 0, fail = 0;
 const fails = [];
@@ -2315,6 +2316,53 @@ ok('未知预设回退到轻玻璃，字段完整',
   ok('正常三维网格三线性采样角点值精确',
     sampleTrilinear(c3, 0, 0, 0, false) === 1 && sampleTrilinear(c3, 1, 1, 1, false) === 8,
     `${sampleTrilinear(c3,0,0,0,false)}/${sampleTrilinear(c3,1,1,1,false)}`);
+}
+
+// ---------------------------------------------------------------- PDB serial hybrid-36（>99999 原子）
+{
+  const cases = [0, 9, 10, 35, 36, 99999, 100000, 123456, 1000000, HYBRID36_MAX];
+  ok('hybrid-36 编解码边界值全部往返一致',
+    cases.every(n => { const e = encodeHybrid36(n); return e && e.length === 5 && decodeHybrid36(e) === n; }),
+    JSON.stringify(cases.map(n => [n, encodeHybrid36(n)])));
+  const atoms = [{ Z:6, label:'C', xyz:[0,0,0] }, { Z:8, label:'O', xyz:[1,0,0] }];
+  for (let i = 2; i < 100001; i++) atoms.push({ Z:6, label:'C', xyz:[i/1000, 0, 0] });
+  const ctx = { name:'big', atoms, cube:{ bonds:[{ i:0, j:100000, order:1 }] } };
+  const text = listWriters(ctx).find(w => w.id === 'pdb').write(ctx);
+  const lines = text.split('\n');
+  const atomLines = lines.filter(l => l.startsWith('ATOM'));
+  ok('100001 原子 PDB 导出：每行仍 78 列且声明 hybrid-36',
+    text.includes('hybrid-36 serial numbers') && atomLines.length === 100001
+      && atomLines.every(l => l.length === 78),
+    `lines=${atomLines.length} lastLen=${atomLines[atomLines.length-1].length}`);
+  const back = readPDB(text, 'big.pdb');
+  ok('hybrid-36 serial 回读对偶（原子数/坐标/CONECT 大序号）',
+    back.atoms.length === 100001
+      && Math.abs(back.atoms[100000].xyz[0] - atoms[100000].xyz[0]) < 1e-6
+      && back.bonds && back.bonds.length === 1 && back.bonds[0].j === 100000,
+    JSON.stringify({ n:back.atoms.length, bonds:back.bonds }));
+  const smallAtoms = atoms.slice(0, 2);
+  const small = listWriters({ name:'s', atoms:smallAtoms }).find(w=>w.id==='pdb').write({ name:'s', atoms:smallAtoms });
+  ok('≤99999 原子的 PDB 导出保持十进制（不改变现有行为）',
+    !small.includes('hybrid-36') && small.split('\n').find(l=>l.startsWith('ATOM')).slice(6,11) === '    1');
+}
+
+// ---------------------------------------------------------------- PDB 末尾 CONECT / downsample 晶胞守恒
+{
+  const A = (s, z) => 'ATOM  ' + String(s).padStart(5) + ' C   ALA A   1    '
+    + '   0.000' + '   0.000' + String(z).padStart(8) + '  1.00  0.00           C';
+  const r = readPDB([A(1,0),A(2,0),'MODEL     2',A(1,1),A(2,1),'ENDMDL','CONECT    1    2','END'].join('\n'), 'tail.pdb');
+  ok('PDB 末尾（MODEL 外）CONECT 不被帧号过滤',
+    !!r.bonds && r.bonds.length === 1 && r.bonds[0].order === 1,
+    JSON.stringify({ src:r.bondOrderSource, bonds:r.bonds }));
+  // downsample 的 ceil 过冲不能改变晶胞尺寸（dims × axes 必须守恒）
+  const cube = { dims:[161,100,100], axes:[[0.1,0,0],[0,0.1,0],[0,0,0.1]],
+    vol:new Float32Array(161*100*100).fill(1) };
+  const d = downsampleCube(cube, 160).cube;
+  const before = cube.dims.map((n,i)=>n*cube.axes[i][0]);
+  const after = d.dims.map((n,i)=>n*d.axes[i][0]);
+  ok('downsample 后晶胞尺寸不变（dims×axes 守恒）',
+    before.every((v,i)=>Math.abs(v-after[i]) < 1e-9),
+    JSON.stringify({ before, after, dims:d.dims }));
 }
 
 // ---------------------------------------------------------------- PDB 懒帧：元素按行独立 / altLoc 原子级 / 跨帧 CONECT

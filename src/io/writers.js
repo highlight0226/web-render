@@ -18,6 +18,7 @@
 
 import { state, molDispFor } from '../app/state.js';
 import { symbolOfZ } from './periodic_table.js';
+import { encodeHybrid36, HYBRID36_THRESHOLD, HYBRID36_REMARK } from './pdb_serial.js';
 import { store } from '../app/store.js';
 import { cellVectors, paramsFromVectors } from '../geom/cell.js';
 import { frameAtoms, clampFrame } from '../geom/frames.js';
@@ -96,8 +97,8 @@ registerWriter({
 // 单位一律 Å。有晶胞的格式要求 ctx.cell（完整晶胞向量）；无晶胞时菜单里自动不出现。
 const f6 = n => Number(n).toFixed(6);
 // PDB 固定列：超长时按规范用 '*' 占位，不能 slice 截断（会把 1e8 读成 1e7，静默错一个数量级）
-const f8_3 = n => { const s = Number(n).toFixed(3); return s.length <= 8 ? s.padStart(8) : '********'; };
-const f6_2 = n => { const s = Number(n).toFixed(2); return s.length <= 6 ? s.padStart(6) : '******'; };
+const f8_3 = n => { const v = Number(n); if (!Number.isFinite(v)) return '********'; const s = v.toFixed(3); return s.length <= 8 ? s.padStart(8) : '********'; };
+const f6_2 = n => { const v = Number(n); if (!Number.isFinite(v)) return '******'; const s = v.toFixed(2); return s.length <= 6 ? s.padStart(6) : '******'; };
 
 /** 按元素分组（POSCAR 要求同种元素相邻）：保持首次出现顺序 */
 function groupByElement(atoms) {
@@ -195,7 +196,14 @@ registerWriter({
   ext: '.pdb',
   supports: ctx => !!ctx && ctx.atoms.length > 0,
   write: ctx => {
-    const L = [`REMARK   exported by 分子/晶体 Web 查看器`];
+    // serial 超过 5 位十进制时启用 hybrid-36（PDB 社区约定），并在 REMARK 声明；
+    // reader 按声明解码，保证导出→回读对偶；≤99999 时行为完全不变。
+    const hybrid = ctx.atoms.length > HYBRID36_THRESHOLD;
+    const serial = (n) => hybrid ? encodeHybrid36(n) : String(n).padStart(5);
+    const L = [
+      `REMARK   exported by 分子/晶体 Web 查看器`,
+      ...(hybrid ? [HYBRID36_REMARK] : []),
+    ];
     ctx.atoms.forEach((a, i) => {
       const nm = String(a.label || 'X').padEnd(4).slice(0, 4);
       const p = a.xyz;
@@ -203,7 +211,7 @@ registerWriter({
       // PDB 固定列：1-6 ATOM / 7-11 serial / 13-16 name / 17 altLoc / 18-20 resName /
       // 22 chain / 23-26 resSeq / 31-38 x / 39-46 y / 47-54 z / 55-60 occ / 61-66 temp / 77-78 element
       const elem = symbolOfZ(a.Z || 0).toUpperCase().padStart(2).slice(-2);
-      L.push('ATOM  ' + String(i + 1).padStart(5) + ' ' + nm
+      L.push('ATOM  ' + serial(i + 1) + ' ' + nm
         + ' MOL A' + String(1).padStart(4) + '    '
         + f8_3(p[0]) + f8_3(p[1]) + f8_3(p[2])
         + f6_2(1) + f6_2(0) + ' '.repeat(10) + elem);
@@ -212,7 +220,7 @@ registerWriter({
       const i = b.i + 1, j = b.j + 1;
       const reps = Math.max(1, Math.min(3, Math.round(b.order || 1)));
       for (let k = 0; k < reps; k++) {
-        L.push('CONECT' + String(i).padStart(5) + String(j).padStart(5));
+        L.push('CONECT' + serial(i) + serial(j));
       }
     }
     L.push('END');

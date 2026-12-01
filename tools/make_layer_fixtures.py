@@ -22,6 +22,7 @@ import gzip
 import json
 import math
 import os
+import glob
 import re
 import sys
 import urllib.request
@@ -103,6 +104,9 @@ def main():
                             'sg_self_sym': d3.international if d3 is not None else None}
 
     os.makedirs(OUT, exist_ok=True)
+# 清理上一次生成的旧夹具：残留 CIF 会污染下游按目录扫描的计数与覆盖表
+for _old in glob.glob(os.path.join(OUT, 'LG*.cif')):
+    os.remove(_old)
     index = []
     for lg in sorted(best):
         r = best[lg]

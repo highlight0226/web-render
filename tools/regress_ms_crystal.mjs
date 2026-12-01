@@ -103,7 +103,9 @@ async function boot(file) {
   await send('Page.navigate', { url: `${BASE}/index.html?load=/atest/_tmp/${file}` }, sessionId);
   for (let i = 0; i < 120; i++) { if (await ev('!!window.__viewer')) break; await sleep(250); }
   for (let i = 0; i < 120; i++) { if (await ev('__viewer.store.cubes.length') > 0) break; await sleep(200); }
-  return (await ev('__viewer.store.cubes.length')) > 0;
+  const ok = (await ev('__viewer.store.cubes.length')) > 0;
+  if (!ok && typeof check === 'function') check(`夹具载入 ${url.split('load=')[1] || url}`, false, 'BOOT_FAIL / 夹具缺失或载入超时');
+  return ok;   // BOOT_FAIL_REGISTERED：失败必须登记 FAIL，不能静默跳过整段断言
 }
 
 // ============ A1：MS 格式 ============
