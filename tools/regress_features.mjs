@@ -1133,6 +1133,45 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_mini_cell.cif`)) {
     JSON.stringify({ plastic:lit.plastic, glow:lit.glow }));
 }
 
+// Gaussian 输入格式（.gjf / .com）：笛卡尔 + Z-matrix 经 UI 载入路径
+if (fs.existsSync(path.join(here, '..', 'atest', '_tmp'))) {
+  const fdir = path.join(here, '..', 'atest', '_tmp');
+  const cart = path.join(fdir, '_test_water.gjf');
+  const zmat = path.join(fdir, '_test_ch4.com');
+  fs.writeFileSync(cart, [
+    '%chk=water.chk', '#p B3LYP/6-31G(d) opt', '', 'water', '', '0 1',
+    'O 0.000000 0.000000 0.117300',
+    'H 0.000000 0.757200 -0.469200',
+    'H 0.000000 -0.757200 -0.469200', '', '',
+  ].join('\n'));
+  fs.writeFileSync(zmat, [
+    '#p HF/STO-3G', '', 'methane z-matrix with variables', '', '-1 2',
+    'C', 'H 1 r', 'H 1 r 2 a',
+    'H 1 r 2 a 3 d', 'H 1 r 2 a 3 d2', '',
+    'r=1.09', 'a 109.5', 'd=120.0,d2=240.0', '',
+  ].join('\n'));
+  if (await boot(`${BASE}/index.html?load=/atest/_tmp/_test_water.gjf`)) {
+    const g = await ev(`(() => {
+      const c = __viewer.store.cubes[0];
+      return { kind:c.kind, nat:c.atoms.length, Z:c.atoms.map(a=>a.Z), grid:c.hasGrid, cell:c.hasCell };
+    })()`);
+    check('Gaussian .gjf 经 UI 载入：识别为 gjf、水分子 3 原子、无格点',
+      g.kind === 'gjf' && g.nat === 3 && g.Z.join(',') === '8,1,1'
+        && g.grid === false && g.cell === false, JSON.stringify(g));
+  }
+  if (await boot(`${BASE}/index.html?load=/atest/_tmp/_test_ch4.com`)) {
+    const m = await ev(`(() => {
+      const c = __viewer.store.cubes[0], p = c.xyz || c.atoms;
+      return { kind:c.kind, nat:c.atoms.length, Z:c.atoms.map(a=>a.Z),
+        dists:c.atoms.slice(1).map(a=>Math.hypot(...a.xyz)) };
+    })()`);
+    check('Gaussian .com Z-matrix 经 UI 载入：甲烷 5 原子、4 根 CH 键长一致',
+      m.kind === 'gjf' && m.nat === 5 && m.Z.join(',') === '6,1,1,1,1'
+        && m.dists.every(d => Math.abs(d - 1.09) < 1e-3), JSON.stringify(m));
+  }
+  fs.rmSync(cart, { force: true }); fs.rmSync(zmat, { force: true });
+}
+
 console.log('\n' + '─'.repeat(60));
 const bad = results.filter(r => !r[1]);
 console.log(`${results.length - bad.length}/${results.length} passed`);

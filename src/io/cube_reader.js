@@ -855,7 +855,7 @@ export function readCubeAuto(text, name, opts) {
     }
     if (s && s.reason) fails.push(`${f.kind}：${s.reason}`);
   }
-  const e = new Error(`「${name}」无法识别为已知格式（支持 cube / CHGCAR·LOCPOT(VASP) / POSCAR / xyz / pdb / mol2 / mol / cif / crd / gro / MS xsd·xtd）。` +
+  const e = new Error(`「${name}」无法识别为已知格式（支持 cube / CHGCAR·LOCPOT(VASP) / POSCAR / xyz / pdb / mol2 / mol / cif / crd / gro / Gaussian gjf·com / MS xsd·xtd）。` +
     (fails.length ? `\n\n已尝试：\n${fails.join('\n')}` : ''));
   e.notCube = true;
   throw e;

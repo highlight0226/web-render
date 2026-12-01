@@ -59,6 +59,10 @@ import { wrapAtoms, connectedGroups, wrapSummary, WRAP_MODES } from '../src/geom
 import { bondCrossStubs, clipToUnitBox } from '../src/geom/wrap_bonds.js';
 import { formatCellNum } from '../src/ui/widgets.js';
 import { encodeHybrid36, decodeHybrid36, HYBRID36_MAX } from '../src/io/pdb_serial.js';
+import { readGJF, sniffGJF } from '../src/io/gjf_reader.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let pass = 0, fail = 0;
 const fails = [];
@@ -2316,6 +2320,236 @@ ok('未知预设回退到轻玻璃，字段完整',
   ok('正常三维网格三线性采样角点值精确',
     sampleTrilinear(c3, 0, 0, 0, false) === 1 && sampleTrilinear(c3, 1, 1, 1, false) === 8,
     `${sampleTrilinear(c3,0,0,0,false)}/${sampleTrilinear(c3,1,1,1,false)}`);
+}
+
+// ---------------------------------------------------------------- Gaussian 输入（.gjf / .com）
+{
+  const waterCart = `%chk=water.chk
+#p B3LYP/6-31G(d) opt freq
+
+water optimization
+
+0 1
+O  0.000000  0.000000  0.117300
+H  0.000000  0.757200 -0.469200
+H  0.000000 -0.757200 -0.469200
+
+`;
+  const d1 = readCubeAuto(waterCart, 'water.gjf');
+  ok('Gaussian 笛卡尔输入：识别为 gjf、无格点/无晶胞、原子正确',
+    d1.kind === 'gjf' && d1.cube.atoms.length === 3
+      && d1.cube.atoms.map(a=>a.Z).join(',') === '8,1,1'
+      && d1.cube.hasGrid === false && d1.cube.hasCell === false,
+    JSON.stringify({kind:d1.kind, Z:d1.cube.atoms.map(a=>a.Z), warn:d1.cube.warnings}));
+  ok('Gaussian 笛卡尔键长合理（OH ≈ 0.96 Å）',
+    Math.abs(Math.hypot(...d1.cube.atoms[0].xyz.map((v,i)=>v-d1.cube.atoms[1].xyz[i])) - 0.9578) < 1e-3);
+  const waterZ = `#p HF/STO-3G
+
+water z-matrix
+
+0 1
+O
+H 1 0.96
+H 1 0.96 2 104.5
+
+`;
+  const d2 = readCubeAuto(waterZ, 'water_z.com');
+  const a = d2.cube.atoms[1].xyz, b = d2.cube.atoms[2].xyz;
+  const ang = Math.acos((a[0]*b[0]+a[1]*b[1]+a[2]*b[2])/(0.96*0.96))*180/Math.PI;
+  ok('Gaussian Z-矩阵（.com）：键长/键角转换正确',
+    d2.kind === 'gjf' && Math.abs(Math.hypot(...a)-0.96)<1e-6 && Math.abs(ang-104.5)<1e-3,
+    JSON.stringify({ ang:ang.toFixed(2), Z:d2.cube.atoms.map(x=>x.Z) }));
+  const ch4 = `#p HF/STO-3G
+
+methane
+
+-1 2
+C
+H 1 1.09
+H 1 1.09 2 109.5
+H 1 1.09 2 109.5 3 120.0
+H 1 1.09 2 109.5 3 240.0
+
+`;
+  const d3 = readGJF(ch4, 'ch4.gjf');
+  ok('Gaussian Z-矩阵二面角分支 + 电荷/多重度提示',
+    d3.atoms.length === 5 && d3.atoms.slice(1).every(x =>
+      Math.abs(Math.hypot(...x.xyz)-1.09)<1e-6)
+      && d3.gaussian.charge === -1 && d3.gaussian.mult === 2,
+    JSON.stringify({ n:d3.atoms.length, charge:d3.gaussian.charge, mult:d3.gaussian.mult }));
+  // Z-matrix 变量（name=value / name value / 逗号分隔 / D 指数）+ 空行后非坐标内容
+  const varTxt = `#p B3LYP/6-31G(d)
+
+water vars
+
+0 1
+O
+H 1 r1
+H 1 r1 2 a1
+
+r1 0.96
+a1 1.045D2
+
+--Link1--
+#p HF/STO-3G
+`;
+  const rv = readGJF(varTxt, 'vars.gjf');
+  const va = rv.atoms[1].xyz, vb = rv.atoms[2].xyz;
+  const vaAngle = Math.acos((va[0]*vb[0]+va[1]*vb[1]+va[2]*vb[2])/(0.96*0.96))*180/Math.PI;
+  ok('Z-matrix 变量声明（name value / D 指数）解析并代入坐标',
+    rv.atoms.length === 3 && Math.abs(Math.hypot(...va)-0.96) < 1e-6
+      && Math.abs(vaAngle-104.5) < 1e-3
+      && Math.abs(rv.gaussian.vars.r1.value-0.96) < 1e-9
+      && Math.abs(rv.gaussian.vars.a1.value-104.5) < 1e-9,
+    JSON.stringify({ vars:rv.gaussian.vars, angle:+vaAngle.toFixed(2) }));
+  const cartTail = `#p HF/STO-3G
+
+cart junk
+
+0 1
+O 0.0 0.0 0.0
+H 0.0 0.757 0.0
+
+some force field parameters
+Amber=On
+`;
+  const rt = readGJF(cartTail, 'tail.gjf');
+  ok('笛卡尔坐标后空行写非坐标内容不会误读为原子',
+    rt.atoms.length === 2 && rt.gaussian.cartesian === true,
+    JSON.stringify({ n:rt.atoms.length, cart:rt.gaussian.cartesian }));
+
+  // g16 自带测试输入（atest/com/*.com，1156 个真实文件）批量冒烟：
+  //   覆盖逗号 Z-matrix、变量声明/扫描、标签引用、原子序数坐标、ONIOM 等；
+  //   geom=check / modela 等**无坐标**文件被拒属正确行为，故只断言成功率下限。
+  const comDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'atest', 'com');
+  if (fs.existsSync(comDir)) {
+    const cfs = fs.readdirSync(comDir).filter(f => /\.com$/i.test(f)).sort();
+    let solved = 0;
+    for (const f of cfs) {
+      const t = fs.readFileSync(path.join(comDir, f), 'utf8');
+      if (!sniffGJF(t).ok) continue;
+      try { const r = readGJF(t, f); if (r.atoms && r.atoms.length) solved++; } catch { /* 特殊写法，计入未覆盖 */ }
+    }
+    ok('g16 真实测试输入批量解析（>=95% 有几何文件可读）',
+      cfs.length >= 1000 && solved >= Math.floor(cfs.length * 0.95),
+      `总 ${cfs.length}，成功 ${solved}（${(solved/cfs.length*100).toFixed(1)}%）`);
+    // Variables: 标签（紧跟坐标，无空行）+ 扫描变量取初值
+    const varFile = path.join(comDir, 'test0238.com');
+    if (fs.existsSync(varFile)) {
+      const rv2 = readGJF(fs.readFileSync(varFile, 'utf8'), 'test0238.com');
+      ok('g16 Variables: 标签（无空行）解析出变量',
+        rv2.atoms.length === 3 && Math.abs(rv2.gaussian.vars.R2.value - 1.11832946) < 1e-9,
+        JSON.stringify({ n:rv2.atoms.length, vars:rv2.gaussian.vars }));
+    }
+    // XX dummy 原子、混合笛卡尔/Z-matrix、Variable: 单数标签
+    for (const [fn, nat, firstZ] of [['test0154.com',30,0], ['test0545.com',4,2],
+                                      ['test0225.com',9,8], ['test0661.com',2,6]]) {
+      const fp2 = path.join(comDir, fn);
+      if (!fs.existsSync(fp2)) continue;
+      const rx = readGJF(fs.readFileSync(fp2, 'utf8'), fn);
+      ok(`g16 ${fn}：dummy/混合坐标/Variable: 标签解析正确`,
+        rx.atoms.length === nat && rx.atoms[0].Z === firstZ,
+        `n=${rx.atoms.length} Z0=${rx.atoms[0].Z}`);
+    }
+
+    // PBC 平移向量 TV 不是原子：应作为晶胞向量，且 units=bohr 要转 Å
+    const pbcFile = path.join(comDir, 'test0545.com');
+    if (fs.existsSync(pbcFile)) {
+      const rp = readGJF(fs.readFileSync(pbcFile, 'utf8'), 'test0545.com');
+      ok('g16 PBC：TV 不作原子、作晶胞向量，units=bohr 转 Å',
+        rp.atoms.length === 4 && rp.hasCell === true
+          && Math.abs(rp.axes[0][2] - 8 * 0.529177210903) < 1e-6
+          && rp.gaussian.translationVectors.length === 1 && rp.gaussian.unitsBohr === true,
+        JSON.stringify({ n:rp.atoms.length, axes:rp.axes, tv:rp.gaussian.translationVectors }));
+    }
+
+    // ONIOM 多层坐标：层标记 / link atom / bonded-to / scale factors
+    const oniomFile = path.join(comDir, 'test0678.com');
+    if (fs.existsSync(oniomFile)) {
+      const ro = readGJF(fs.readFileSync(oniomFile, 'utf8'), 'test0678.com');
+      const m = ro.atoms[3].gjfMeta;                      // 第 4 行：C ... M H 4 0.72 0.72 0.72
+      ok('g16 ONIOM：层分配与 link atom / bonded-to / scale factors 完整存储',
+        ro.gaussian.oniom === true && ro.atoms.length === 10
+          && ro.gaussian.layers.H.join(',') === '1,2,3'
+          && ro.gaussian.layers.M.join(',') === '4,6,7'
+          && ro.gaussian.layers.L.join(',') === '5,8,9,10'
+          && m.layer === 'M' && m.linkAtom?.label === 'H' && m.bondedTo === 1
+          && m.scaleFactors?.length === 3 && Math.abs(m.scaleFactors[0] - 0.723886) < 1e-9,
+        JSON.stringify({ layers:ro.gaussian.layers, meta:m }));
+    }
+    // 多层电荷/自旋（QMMM）
+    const qmmmFile = path.join(comDir, 'test0562.com');
+    if (fs.existsSync(qmmmFile)) {
+      const rq = readGJF(fs.readFileSync(qmmmFile, 'utf8'), 'test0562.com');
+      ok('g16 多层电荷/自旋完整存储',
+        JSON.stringify(rq.gaussian.chargeSpinPairs) === '[[-1,2],[-1,1],[0,2]]',
+        JSON.stringify(rq.gaussian.chargeSpinPairs));
+    }
+
+    const scanFile = path.join(comDir, 'test0153.com');
+    if (fs.existsSync(scanFile)) {
+      const rs = readGJF(fs.readFileSync(scanFile, 'utf8'), 'test0153.com');
+      ok('g16 扫描变量取初值（HOH=100.0 5 2.0 → 100.0）',
+        rs.atoms.length === 3 && Math.abs(rs.gaussian.vars.HOH.value - 100.0) < 1e-9
+        && rs.gaussian.vars.HOH.steps === 5 && rs.gaussian.vars.HOH.stepSize === 2,
+        JSON.stringify({ n:rs.atoms.length, vars:rs.gaussian.vars }));
+    }
+
+    // 几个代表性样本的具体断言
+    for (const [fn, nat] of [['test0000.com',3], ['test0001.com',2], ['test0010.com',3],
+                             ['test0092.com',3], ['test0143.com',6]]) {
+      const fp = path.join(comDir, fn);
+      if (!fs.existsSync(fp)) continue;
+      const r = readGJF(fs.readFileSync(fp, 'utf8'), fn);
+      ok(`g16 样本 ${fn} 解析出 ${nat} 原子`, r.atoms.length === nat,
+        `got ${r.atoms.length}, Z=${r.atoms.map(a=>a.Z).join(',')}`);
+    }
+  }
+
+  // 官网语法合规：混合坐标 / 原子序数标签 / 括号参数 / MM 电荷 / alternate 格式码
+  {
+    const mixed = `#p test
+
+official mixed Cartesian+Z
+
+0 1
+O 0 xo  0.  zo
+C 0 0.  yc  0.
+H 2 r1 3 a1 1  b1
+
+xo -1.
+zo  0.
+yc  1.
+r1 1.08
+a1 125.
+b1  90.
+`;
+    const rm = readGJF(mixed, 'mixed.gjf');
+    ok('官网混合笛卡尔/Z-matrix（格式码 0 + 引用对）',
+      rm.atoms.length === 3
+        && Math.abs(rm.atoms[0].xyz[0] + 1) < 1e-6
+        && Math.abs(rm.atoms[1].xyz[1] - 1) < 1e-6
+        && rm.atoms[2].xyz.every(Number.isFinite),
+      JSON.stringify(rm.atoms.map(a=>a.xyz)));
+    const atnum = readGJF('#p test\n\na\n\n0 1\n6 0.0 0.0 0.0\n1 1.0 0.0 0.0\n', 'at.gjf');
+    ok('官网 Element-label 可为原子序数（6=C、1=H，不是 dummy）',
+      atnum.atoms.map(a=>a.Z).join(',') === '6,1',
+      JSON.stringify(atnum.atoms.map(a=>a.Z)));
+    const params = readGJF('#p test\n\na\n\n0 1\nC-CA--0.25 0.0 0.0 0.0\n', 'mm.gjf');
+    ok('官网 MM 原子类型/电荷（C-CA--0.25 电荷为 -0.25）',
+      params.atoms[0].gjfMeta.mmCharge === -0.25,
+      JSON.stringify(params.atoms[0].gjfMeta));
+    const paren = readGJF('#p test\n\na\n\n0 1\nC(Iso=13,Fragment=2) 0.0 0.0 0.0\nO 1.5 0.0 0.0\n', 'p.gjf');
+    ok('官网括号参数含逗号不拆散（C(Iso=13,Fragment=2)）',
+      paren.atoms.length === 2 && Math.abs(paren.atoms[1].xyz[0] - 1.5) < 1e-6
+        && /Fragment=2/.test(paren.atoms[0].gjfMeta.params || ''),
+      JSON.stringify(paren.atoms[0].gjfMeta.params));
+  }
+
+  // 非 Gaussian 文件不应被误判
+  const sn = sniffGJF('3\ncomment\nC 0 0 0\nH 1 0 0\nH 0 1 0\nH 0 0 1');
+  ok('普通 xyz 不会被 sniff 误判为 Gaussian 输入',
+    sn.ok === false, JSON.stringify(sn));
 }
 
 // ---------------------------------------------------------------- PDB serial hybrid-36（>99999 原子）

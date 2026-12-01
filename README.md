@@ -7,10 +7,10 @@
 
 ![技术栈](https://img.shields.io/badge/three.js-0.169-blue) ![WebGL2](https://img.shields.io/badge/WebGL2-required-green) ![no build](https://img.shields.io/badge/build-none-lightgrey) ![离线](https://img.shields.io/badge/offline-ready-brightgreen)
 
-> **当前版本 `v1.22.28`（2026-12-01）** —— 第十轮审查 + 最后已知限制修复：PDB serial 超 5 位改用
-> hybrid-36（REMARK 声明、读写对偶）；末尾 CONECT、downsample 晶胞守恒、测试假绿与 push 重试边界。
-> 前版：连续三轮全仓审查（30+ 项）PDB/CIF/MOL2 解析、倒空间投影机位、多分子作用域、GPU 资源释放、
-> push 走 API 逐提交推送（不触发本机网络重置）。
+> **当前版本 `v1.23.0`（2026-12-01）** —— 新增 **Gaussian 输入文件（`.gjf`/`.com`）读入**：
+> 笛卡尔 / Z-矩阵（含变量、扫描、Alternate 双键角）/ 混合坐标 / ONIOM 多层 / PBC 平移向量，
+> 依官网语法实现并用 g16 自带 1156 个测试输入验证（1134 可读）。
+> 前版：第十轮审查 + PDB serial hybrid-36、末尾 CONECT、downsample 晶胞守恒、push 重试边界。
 > 前版：环境面板「灯光跟随视角」开关、原子材质塑料=原哑光 Lambert、等值面材质标签调整（半透明/塑料）。
 > 更早：2D crect 与 3D Niggli/hR 的 k-path 基准修复、倒空间浮动子窗口、HPKOT 全 14 Bravais。
 > 更早：2D 真空层检测与二维/三维 k-path 切换、HPKOT 全 14 Bravais 标准 k-path、原胞小盒、多帧动画。
@@ -57,9 +57,17 @@ serve.bat 8010       # 换端口
 | 体数据 | `.cub` `.cube`（Gaussian / Multiwfn / cubegen） | 自带原子坐标，可抽等值面 |
 > 大文件按行游标嗅探，不在识别阶段对全文 `split`；数百 MB 轨迹不会因格式试探产生巨额临时字符串。
 | 体数据 | `CHGCAR` `LOCPOT` `PARCHG`（`.chgcar` `.locpot` `.vasp`…） | VASP 网格，自动识别缩放与单位 |
-| 结构 | `POSCAR` `CONTCAR`、`.xyz`、`.pdb` `CRYST1`、`.mol2`、`.mol`(V2000/V3000)、`.cif`、`.crd`、GROMACS `.gro`、Materials Studio `.xsd`/`.xtd` | 只有原子坐标 → 可看结构、不能抽等值面 |
+| 结构 | `POSCAR` `CONTCAR`、`.xyz`、`.pdb` `CRYST1`、`.mol2`、`.mol`(V2000/V3000)、`.cif`、`.crd`、GROMACS `.gro`、Gaussian 输入 `.gjf`/`.com`、Materials Studio `.xsd`/`.xtd` | 只有原子坐标 → 可看结构、不能抽等值面 |
 | 背景 | `.png` `.jpg` `.webp` `.bmp` `.gif` | 拖进来即当背景图 |
 
+> Gaussian 输入 `.gjf`/`.com` 支持**笛卡尔坐标**与 **Z-矩阵**（内坐标自动转笛卡尔）。变量段按官网规则识别：
+> `Variables:` / `Constants:` **显式标签**（不要求前置空行），或无标签时在坐标后的空行区；赋值支持
+> `name=value` / `name value`、逗号分隔与 D 指数；扫描变量 `R1 1.41 3 0.05`（初值/步数/步长）**只取初值**写入结构。
+> 元素标签可带编号（C1）或括号参数（Cl(Iso=1.0e20)），引用可用标签或行号；逗号与空白等价。
+> > ONIOM 多层坐标（H/M/L 层标记、link atom、bonded-to、scale factors）与多层电荷/自旋完整读入；
+> PBC 平移向量 `TV` 按官网识别为**晶胞向量（不是原子）**，1/2/3 行对应 1D/2D/3D 周期，`units=bohr` 自动转 Å；
+> 扫描变量的步数/步长等配套信息也完整存储（不显示，结构只用初值）。
+> 不做量化计算、不导出 `.gjf`（导出继续用 xyz/mol2/pdb）。实测 g16 自带 1156 个 `.com`：1134 个可读（98%）。
 > GROMACS `.gro` 支持固定列宽原子行、nm→Å、3/9 值盒向量；`.top/.itp` 可解析拓扑键并与同原子数的 `.gro` 配对载入。多帧 `.gro` 目前只读第 0 帧。验证夹具可由回归脚本现场合成。
 
 识别策略：**扩展名优先 + 内容嗅探兜底**；大网格（任一维 > 160）自动块平均降采样，保证浏览器流畅。
@@ -360,7 +368,7 @@ web-render/
 │  ├─ regress_animation.mjs 多帧动画导出回归（WebM / GIF / PNG 序列，6 项）
 │  ├─ make_bond_fixtures.mjs ★ 生成 atest/_tmp 键级/芳香环验证文件集
 │  ├─ geom_fixtures.mjs    ★ 上述夹具的理想化几何（与 selftest 共用同一份）
-│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，776 项）
+│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，802 项）
 │  ├─ verify_geometry.mjs  ★ 3D/2D k-path + BZ + 真空检测的纯 Node 功能核对（13 项，无需浏览器）
 │  ├─ check_syntax.mjs     ★ 全源码按 ES 模块语法校验（93 文件；node --check 会把 .js 当 CJS 漏错）
 │  ├─ check_refs.mjs       ★ 静态查跨模块调用是否漏 import（补语法检查抓不到的运行时错）
@@ -386,7 +394,7 @@ web-render/
 **单元自检（纯 Node，不需要浏览器，几秒钟）**
 
 ```bash
-node tools/selftest.mjs      # 776 项：元素表 / 成键 / ghost-shell 与单胞跨胞键 / H2 / 成键方式 / 大文本嗅探 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
+node tools/selftest.mjs      # 802 项：元素表 / 成键 / ghost-shell 与单胞跨胞键 / H2 / 成键方式 / 大文本嗅探 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
 node tools/tif_test.mjs      # TIFF 产物校验（tiffinfo 解析 + 像素回读）
 node tools/verify_geometry.mjs  # 3D/2D k-path + BZ 不变量核对（13 项）
 node tools/check_syntax.mjs     # 按 **ES 模块** 语法校验全部 src/tools（改动后必跑）
@@ -413,7 +421,7 @@ node tools/push_via_api.mjs --tag v1.22.26 # 推送并创建/更新 tag
 
 浏览器 / CDP 回归需 **Node ≥ 22**（脚本用全局 `WebSocket`）；纯 Node 的 selftest / verify_* 无此要求。
 
-浏览器（CDP）回归共 **325 项**（不含 `wrap_perf`）：`regress.mjs` 72 + `regress_features.mjs` 111 +
+浏览器（CDP）回归共 **327 项**（不含 `wrap_perf`）：`regress.mjs` 72 + `regress_features.mjs` 113 +
 `regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 61 + `regress_2d_cif.mjs` 24 +
 `regress_animation.mjs` 6（都连同一个 CDP 端口，顺次运行；夹具由脚本现场合成到 `atest/_tmp/`）。
 `regress_wrap_perf.mjs` 另有 33 项，需要 6.3 MB 的 `atest/System_27.xtd`（不入库），
@@ -430,7 +438,7 @@ node tools/run_browser_regress.mjs --port 8000 --cdp 9282
 
 前置：本机有 Edge 或 Chrome（找不到时用 `BROWSER_PATH` 指定）、python（没有则自动改用
 node 内置静态服务器）。端口已被占用时直接复用现成服务。
-加上 `selftest.mjs` 的 776 项，全套共 **1101 项**（含 wrap_perf 则 1134 项），全部通过。
+加上 `selftest.mjs` 的 802 项，全套共 **1127 项**（含 wrap_perf 则 1160 项），全部通过。
 
 **夹具目录 `atest/`**（`.gitignore` 忽略整目录；下列是需要保留的资产，其余都是运行时产物）：
 
@@ -466,7 +474,7 @@ node tools/regress_wrap_perf.mjs --shots   # 真实 6.3 MB xtd：折叠三模式
 
 **调试钩子**（控制台可用，无副作用）
 ```js
-__viewer.version               // "v1.22.28"（唯一来源：src/app/version.js）
+__viewer.version               // "v1.23.0"（唯一来源：src/app/version.js）
 __viewer.appInfo               // { name, version, versionString, line, tagline, releaseDate, isRelease }
 __viewer.state                 // 全部可调参数（含 atomWrap / atomLod）
 __viewer.store                 // cubes / isos

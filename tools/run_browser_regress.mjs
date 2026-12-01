@@ -162,7 +162,7 @@ if (await portBusy(CDP)) {
   launch(exe, [
     '--headless=new', '--no-proxy-server', '--disable-sync', '--disable-extensions',
     '--disable-gpu', '--enable-unsafe-swiftshader',
-    `--remote-debugging-port=${CDP}`, `--user-data-dir=${path.join(os.tmpdir(), 'web-render-cdp-profile')}`,
+    `--remote-debugging-port=${CDP}`, `--user-data-dir=${path.join(os.tmpdir(), `web-render-cdp-profile-${CDP}-${process.pid}`)}`,
     'about:blank',
   ]);
   console.log(`[ok] 无头浏览器（${path.basename(exe)}，CDP ${CDP}）`);

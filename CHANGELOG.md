@@ -7,6 +7,33 @@
 
 ---
 
+## [1.23.0] — 2026-12-01
+
+- 新增 **Gaussian 输入文件（`.gjf`/`.com`）读入**：注册为新输入格式，
+  支持笛卡尔坐标与 **Z-矩阵**（内坐标按前 3 个参考原子重建笛卡尔，含二面角分支）；
+  解析 Link 0 / 路由节 / 电荷 / 自旋，作为提示写入 warnings；不做计算、不做导出。
+  实测水分子 Z-矩阵键长 0.96 Å、键角 104.50°，甲烷 4 根 CH 键长一致。
+- Z-矩阵变量补全：`name=value` / `name value`、逗号分隔多组、Fortran `D` 指数均在坐标节后的空行区解析并代入；
+  坐标后空行的非坐标内容（力场参数、`--Link1--` 下一作业）不会误读为原子。
+- `run_browser_regress` 的 CDP profile 目录改为按端口+pid 唯一化（避免残留 profile 锁导致 CDP 起不来）。
+- 用 g16 自带 1156 个 `.com` 测试输入批量验证并据此扩展解析：逗号分隔电荷/Z-matrix、
+  带编号标签引用（C1/H2）、原子序数坐标、dummy X 原子、`-` 占位行、`name value` / 逗号 / D 指数 /
+  扫描变量（`r 0.96 2 0.05`）、带括号变量名（R(C-C)）、ONIOM 四整数电荷行、注释行。
+  当前 1134/1156（98%）可读；未读的多为 `geom=check/modela` 等**输入里本就没有坐标**的文件（正确拒绝）。
+  selftest 固化批量冒烟（≥85%）与 5 个具体样本断言。
+- 依官网补全：Variables:/Constants: 显式标签（不要求空行）、扫描变量只取初值、含括号参数的原子标签。
+- 依官网重构读入：按 Molecule Specifications / ONIOM 语法完整解析原子标签（MM 类型/电荷/括号参数）、
+  ONIOM 层标记/link atom/bonded-to/scale factors、多层电荷自旋；扫描变量完整存 steps/stepSize（不显示，只用初值）；
+  所有计算元数据存 cube.gaussian 与 atoms[i].gjfMeta，不进 warnings。119 个 ONIOM 夹具全部可读。
+- 补：XX 双字母 dummy、Variable: 单数标签、混合笛卡尔/Z-matrix 行（`元素 0 x y z`、变量坐标）。
+- 修正：PBC 平移向量 `TV` 按官网不是原子（GaussView 也不认），改作晶胞向量；
+  1/2/3 行对应 1D/2D/3D 周期，`units=bohr` 的坐标与 TV 统一转 Å（与 cube_reader 约定一致）。
+- 官网语法一致性审计：修正 5 处与官网冲突——原子序数标签（6/1 曾被当 dummy）、
+  括号参数内逗号被拆散、MM 电荷负号丢失、混合笛卡尔/Z-matrix 逐行判定、格式码 0/1 按官网独立字段；
+  实现官网 Alternate Z-matrix（格式码 1 = 第二个键角）。官网定义但未实现的规则（ModelA short formula、
+  freeze-code、标签长度校验）与本地扩展（`-`/`XX`/变量名括号/`Variable:` 单数/等号赋值等）已在源码头部分类列明。
+- 验证：selftest 802（新增 26 条）、浏览器 360（新增 2 条 UI 载入断言）。
+
 ## [1.22.28] — 2026-12-01
 
 - 第十轮全仓审查（修第九轮引入的回归）：

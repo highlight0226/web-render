@@ -24,6 +24,7 @@ import { parseSymops, expandSymmetry, fractToCart, cartToFract } from './symmetr
 import { vectorsFromParams, paramsFromVectors } from '../geom/cell.js';
 import { declaredSystemKey, systemFromITNumber } from '../geom/crystal.js';
 import { isHybrid36, parseSerial } from './pdb_serial.js';
+import { sniffGJF, readGJF } from './gjf_reader.js';
 
 // 晶胞参数 → 晶胞向量的**唯一实现**在 geom/cell.js（纯算法归 geom，view/io 都不该各写一份）。
 // 这里保留旧名字导出：本文件与已有的调用方（以及外部脚本）都还在用它。
@@ -1247,6 +1248,7 @@ export const MOL_EXTS = {
   crd: ['.crd', '.cor'],
   cif: ['.cif'],
   gro: ['.gro'],
+  gjf: ['.gjf', '.com'],
 };
 
 /** 供 FORMATS 注册表使用：每种纯分子格式自带 sniff / parse（顺序即尝试顺序） */
@@ -1258,4 +1260,5 @@ export const MOL_FORMATS = [
   { kind: 'crd', sniff: sniffCRD, parse: readCRD, exts: MOL_EXTS.crd },
   { kind: 'xyz', sniff: sniffXYZ, parse: readXYZ, exts: MOL_EXTS.xyz },
   { kind: 'gro', sniff: sniffGRO, parse: readGRO, exts: MOL_EXTS.gro },
+  { kind: 'gjf', sniff: sniffGJF, parse: readGJF, exts: MOL_EXTS.gjf },
 ];

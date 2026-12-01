@@ -95,7 +95,7 @@ function boot() {
 
   startAnimation();
   // 状态栏带版本号：出图反馈 / bug 定位时一眼能确认跑的是哪一版
-  status(`${VERSION_STRING} 就绪：载入文件（cube / CHGCAR / POSCAR / xyz / pdb / mol2 / mol / cif / crd，可多选或拖入）`);
+  status(`${VERSION_STRING} 就绪：载入文件（cube / CHGCAR / POSCAR / xyz / pdb / mol2 / mol / cif / crd / gjf·com，可多选或拖入）`);
   handleUrlHooks();
 }
 
