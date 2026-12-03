@@ -74,14 +74,17 @@ function atomStyles(atoms, mode, disp, oniom) {
     visible: new Uint8Array(n),      // 0 = 该层被隐藏
     noBond: new Uint8Array(n),       // 1 = CPK，不画棍
     bondSep: disp.bondSep || 2.8,
-    multiKey: disp.bondMultiKey !== false,
   };
+  // 层配置只解析 3 次（H/M/L），不再每原子调 layerDisp 构造临时对象
+  const layerCfg = oniom
+    ? { H: layerDisp(disp, 'H'), M: layerDisp(disp, 'M'), L: layerDisp(disp, 'L') }
+    : null;
   for (let i = 0; i < n; i++) {
     const at = atoms[i];
     let m = mode, bScale = disp.ballScale, bRad = disp.bondRadius, vis = true;
-    if (oniom) {
-      const ld = layerDisp(disp, layerOfAtom(at));
-      m = ld.molMode; bScale = ld.ballScale; bRad = ld.bondRadius; vis = ld.visible !== false;
+    if (layerCfg) {
+      const cfg = layerCfg[layerOfAtom(at)] || layerCfg.H;
+      m = cfg.molMode; bScale = cfg.ballScale; bRad = cfg.bondRadius; vis = cfg.visible;
     }
     const bondR = bRad * (MODE_BOND_SCALE[m] || 1);
     st.mode[i] = m;
@@ -528,8 +531,9 @@ function addAtomsTo(col, atoms, bonds, style, opts) {
 
     const ai = atoms[raw.i], aj = atoms[raw.j];
     const bd = applyBondStyle(raw);
-    const perp = perps ? perps.get(`${raw.i},${raw.j}`) : undefined;
-    const sides = sidesMap ? sidesMap.get(`${raw.i},${raw.j}`) : undefined;
+    const pairKey = (perps || sidesMap) ? `${raw.i},${raw.j}` : null;
+    const perp = perps ? perps.get(pairKey) : undefined;
+    const sides = sidesMap ? sidesMap.get(pairKey) : undefined;
     // 键半径取两端较大者（ONIOM：H 1.0 / M 1.7 / L 0.4 各层不同）
     const r = Math.max(style.bondR[raw.i], style.bondR[raw.j]);
     // 画法：两端都是球棍式（球大、键端埋进球里）→ 经典对称双股、不加帽；
@@ -651,13 +655,18 @@ function detectFrameBonds(c, disp, sc) {
     valenceCap: true,
   };
   const bo = applyBondOrderMode(sc.atoms, rawBonds, disp.bondOrderMode || 'file', boOpts);
-  // applyBondOrderMode 会重建 bond 对象，把跨胞平移量带回去供渲染端点使用
-  const shiftByKey = new Map(rawBonds.filter(b => b.shift)
-    .map(b => [`${Math.min(b.i,b.j)},${Math.max(b.i,b.j)}`, b.shift]));
-  const bonds = bo.bonds.map(b => {
-    const sh = shiftByKey.get(`${Math.min(b.i,b.j)},${Math.max(b.i,b.j)}`);
-    return sh ? { ...b, shift:sh } : b;
-  });
+  // applyBondOrderMode 会重建 bond 对象，把跨胞平移量带回去供渲染端点使用。
+  // 键对 key 用整数 (min*n+max) —— 每键两次字符串拼接在逐帧复查里是热点。
+  const na = sc.atoms.length;
+  const pairKey = (i, j) => (i < j ? i * na + j : j * na + i);
+  const shiftByKey = new Map();
+  for (const b of rawBonds) if (b.shift) shiftByKey.set(pairKey(b.i, b.j), b.shift);
+  const bonds = shiftByKey.size
+    ? bo.bonds.map(b => {
+        const sh = shiftByKey.get(pairKey(b.i, b.j));
+        return sh ? { ...b, shift: sh } : b;
+      })
+    : bo.bonds;
   return { bonds, rawBonds, bo, unitCross, foldedForStubs: unitCross && isUnitFolded(sc.unit, sc.C, sc.origin) };
 }
 
@@ -889,7 +898,7 @@ export function updateMoleculeFrame(cube, opts = {}) {
   const drawOpts = { truncateCross: (sc.wrapMode === 'atom'
     || (detected && detected.foldedForStubs)), C: sc.C, origin: sc.origin, perps, sides };
   const col = newCollector();
-  const styles = atomStyles(sc.atoms, disp.molMode, disp, !!(disp.oniomLayers && c.gaussian && c.gaussian.oniom));
+  const styles = atomStyles(sc.atoms, disp.molMode, disp, !!(disp.oniomLayers && cube.gaussian && cube.gaussian.oniom));
   addAtomsTo(col, sc.atoms, bonds, styles, drawOpts);
 
   // 实例数量/元素分组必须完全一致才能就地写矩阵；否则回退全量重建

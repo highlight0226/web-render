@@ -59,6 +59,12 @@
   实测 0605 两帽相距 0.65 Å（分在两侧），各自贴着对应股的端部，因此**不做合并**；
   只对「中心距 < 0.6×半径」的近乎重合帽做去重（`addCaps`），避免叠画 z-fighting。
   几何背景：棍式两股对称偏 ±1.4r 超出原子球半径，trim 不可行、单球包住需 1.60r。
+- 修潜在崩溃：`updateMoleculeFrame()` 里误写成 `c.gaussian`（该函数参数是 `cube`），
+  仅在 ≥20000 原子的增量换帧路径触发（现有夹具最大 5635 原子，测试无法覆盖 → ReferenceError）。
+- 性能：`detectBonds` 空间哈希桶键由字符串拼两套改为整数编码（6000 原子 27 邻域查询省约 16 万次拼接）；
+  `atomStyles` 层配置只解析 3 次（H/M/L），不再每原子构造 `layerDisp` 临时对象；
+  `addAtomsTo` 的 perp/sides 查表 key 只拼一次；跨胞 `shiftByKey` 改整数键；
+  清掉 `atomStyles` 里未使用的 `multiKey` 字段。
 - **渲染结构重构**（`src/view/molecule.js`）：新增 `atomStyles()` 一次性预计算每原子的
   模式/球半径/键半径/可见/是否画棍，渲染循环只查表。此前每个原子调 3 次 `layerDisp`、
   每根键调 6 次（`effectiveMode` ×2 + `layerDisp` ×4），1000 原子约 9000 次重复查找。

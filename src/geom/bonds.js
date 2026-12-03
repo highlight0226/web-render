@@ -51,7 +51,17 @@ export function detectBonds(atoms, opts) {
   // 任何可能成键的两原子距离都 < scale·(rc_i+rc_j) ≤ 2·scale·maxRc，
   // 所以格子边长取这个最松上限后，只需检查自己 + 相邻 27 个桶。
   // 对 System_27 这种 12693 原子（外加周期镜像）的体系，这是加载/重建能否可用的关键。
-  // 桶键用整数坐标拼字符串（坐标可以是负数，不能用位运算拼键）。
+  // 桶键用整数编码：每原子 27 次邻域查询，字符串拼接曾是热点（5635 原子 → 15 万次拼接）。
+  // 三轴各偏移 2048 后按 4096 进制打包，覆盖 ±2048 格点（cell ≥ 0.9 → ±1843 Å），
+  // 远超真实分子范围；2^36 ≈ 6.9e10 < 2^53，整数精确。极端坐标钳到边界（仅影响分桶密度，
+  // test() 的距离判定保证结果不变）。
+  const HK = 2048;
+  const hkey = (ix, iy, iz) => {
+    const cx = ix < -HK ? 0 : (ix > HK - 1 ? HK * 2 - 1 : ix + HK);
+    const cy = iy < -HK ? 0 : (iy > HK - 1 ? HK * 2 - 1 : iy + HK);
+    const cz = iz < -HK ? 0 : (iz > HK - 1 ? HK * 2 - 1 : iz + HK);
+    return (cx * 4096 + cy) * 4096 + cz;
+  };
   const cell = Math.max(0.9, 2 * scale * maxRc, H_H_BOND_MAX + 0.05);   // H–H 特例上限 0.85，桶不能比它小
   const useGrid = Number.isFinite(cell) && n >= 64;
   const buckets = new Map();
@@ -61,7 +71,7 @@ export function detectBonds(atoms, opts) {
       const p = atoms[i].xyz;
       const ix = Math.floor(p[0] / cell), iy = Math.floor(p[1] / cell), iz = Math.floor(p[2] / cell);
       cells[i * 3] = ix; cells[i * 3 + 1] = iy; cells[i * 3 + 2] = iz;
-      const k = `${ix},${iy},${iz}`;
+      const k = hkey(ix, iy, iz);
       let b = buckets.get(k);
       if (!b) { b = []; buckets.set(k, b); }
       b.push(i);
@@ -83,7 +93,7 @@ export function detectBonds(atoms, opts) {
     for (let i = 0; i < n; i++) {
       const ix = cells[i * 3], iy = cells[i * 3 + 1], iz = cells[i * 3 + 2];
       for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-        const b = buckets.get(`${ix + dx},${iy + dy},${iz + dz}`);
+        const b = buckets.get(hkey(ix + dx, iy + dy, iz + dz));
         if (!b) continue;
         for (const j of b) if (j > i) test(i, j);
       }
