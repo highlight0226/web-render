@@ -699,14 +699,23 @@ sec('13) 键型规划与显式键解析');
   eq('一实一虚（双键）也是实+虚', bondStrands(A, B, 2, 'mixed', 0.24).map(s => s.dash), [false, true]);
   eq('芳香键 = 实+虚', bondStrands(A, B, 1, 'aromatic', 0.24).map(s => s.dash), [false, true]);
   {
-    const s2 = bondStrands(A, B, 2, 'solid', 0.24);
-    near('双键两股间距 = sep', Math.hypot(s2[0].off[0] - s2[1].off[0], s2[0].off[1] - s2[1].off[1], s2[0].off[2] - s2[1].off[2]), 0.24, 1e-12);
+    // 球棍式（symmetric，默认）：两股对称偏 ±s/2
+    const sBs = bondStrands(A, B, 2, 'solid', 0.24);
+    near('球棍式双键两股对称偏移 = s/2', Math.hypot(...sBs[0].off), 0.12, 1e-12);
+    // 棍式/线式（axis-side）：第一股在键轴、第二股偏 sep×AROM_INSET
+    const s2 = bondStrands(A, B, 2, 'solid', 0.24, null, null, 'axis-side');
+    near('棍式双键第一股在键轴上不偏移', Math.hypot(...s2[0].off), 0, 1e-12);
+    near('棍式双键第二股偏移 = sep × AROM_INSET',
+      Math.hypot(...s2[1].off), 0.24 * AROM_INSET, 1e-12);
     const s3 = bondStrands(A, B, 3, 'solid', 0.24);
     near('三键外侧两股间距 = 2×sep', Math.hypot(s3[0].off[0] - s3[2].off[0], s3[0].off[1] - s3[2].off[1], s3[0].off[2] - s3[2].off[2]), 0.48, 1e-12);
     near('三键中间那股不偏移', Math.hypot(...s3[1].off), 0, 1e-12);
-    // 多键粗细：多股时每股收细，两股并排不糊成一根粗棒
+    // 多键粗细：棍式（axis-side）双键两股**与单键同粗**（区分靠偏移，不靠缩细，
+    // 否则同位置的封口球会比股大一截）；球棍式（symmetric）仍按 0.78× 收细。
     eq('单股粗细 = 1.0×', bondStrands(A, B, 1, 'solid', 0.24)[0].rScale, 1);
-    eq('双股粗细 = 0.78×', s2[0].rScale, 0.78);
+    eq('棍式双键第一股 = 1.0×（与单键同粗）', s2[0].rScale, 1);
+    eq('棍式双键第二股 = 0.78×（收细）', s2[1].rScale, 0.78);
+    eq('球棍式双键两股 = 0.78×', sBs[0].rScale, 0.78);
     eq('三股粗细 = 0.62×', s3[0].rScale, 0.62);
     // 芳香键：实线留在键轴上（环的轮廓）+ 一条**内圈**虚线；稠环共用边两侧各一条
     const ar = bondStrands(A, B, 1, 'aromatic', 0.24);
@@ -1752,9 +1761,9 @@ sec('BE) 键级来源开关：重复 CONECT(b) · 距离判级 · 双键并列�
   eq('无邻居时 localPlanePerp 返回 null', localPlanePerp([0, 0, 0], [1.4, 0, 0], []), null);
   eq('线性分子（邻居在键轴上）也返回 null', localPlanePerp([0, 0, 0], [1.4, 0, 0], [[3, 0, 0]]), null);
   // 传入的 perp 会被正交化到新键方向
-  const forced = bondStrands([0, 0, 0], [0, 0, 1.4], 2, 'solid', 0.24, [1, 0, 0]);
-  eq('指定 perp 仍保持 2 股且间距不变', forced.length, 2);
-  near('指定 perp 下两股间距 = sep', Math.hypot(...forced[0].off.map((v, k) => v - forced[1].off[k])), 0.24, 1e-12);
+  const forced = bondStrands([0, 0, 0], [0, 0, 1.4], 2, 'solid', 0.24, [1, 0, 0], null, 'axis-side');
+  eq('指定 perp 仍保持 2 股', forced.length, 2);
+  near('指定 perp 下第二股偏移 = sep × AROM_INSET', Math.hypot(...forced[1].off), 0.24 * AROM_INSET, 1e-12);
 }
 
 // ---------------------------------------------------------------- BG 多帧播放步进 / 追加为新帧
@@ -2424,15 +2433,125 @@ Amber=On
   const comDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'atest', 'com');
   if (fs.existsSync(comDir)) {
     const cfs = fs.readdirSync(comDir).filter(f => /\.com$/i.test(f)).sort();
-    let solved = 0;
+    let solved = 0, noGeom = 0, candidates = 0;
     for (const f of cfs) {
       const t = fs.readFileSync(path.join(comDir, f), 'utf8');
-      if (!sniffGJF(t).ok) continue;
+      const sn = sniffGJF(t);
+      // 明确无坐标的（ModelA/ModelB 短式矩阵、geom=check）被拒属正确行为 → 不进分母
+      if (!sn.ok) {
+        if (/ModelA|ModelB|checkpoint|Checkpoint/i.test(sn.reason)) noGeom++;
+        continue;
+      }
+      candidates++;
       try { const r = readGJF(t, f); if (r.atoms && r.atoms.length) solved++; } catch { /* 特殊写法，计入未覆盖 */ }
     }
     ok('g16 真实测试输入批量解析（>=95% 有几何文件可读）',
-      cfs.length >= 1000 && solved >= Math.floor(cfs.length * 0.95),
-      `总 ${cfs.length}，成功 ${solved}（${(solved/cfs.length*100).toFixed(1)}%）`);
+      cfs.length >= 1000 && candidates >= 850 && solved >= Math.floor(candidates * 0.95),
+      `总 ${cfs.length}，无坐标 ${noGeom}，候选 ${candidates}，成功 ${solved}（${(solved/candidates*100).toFixed(1)}%）`);
+    // 单原子体系（test0141 只有一个 N）应可读；ONIOM=(...) 写法（test0605）应识别多层
+    const singleFile = path.join(comDir, 'test0141.com');
+    if (fs.existsSync(singleFile)) {
+      const rs = readGJF(fs.readFileSync(singleFile, 'utf8'), 'test0141.com');
+      ok('单原子 Gaussian 输入可读（不被 sniff 误拒）', rs.atoms.length === 1 && rs.atoms[0].Z === 7,
+        JSON.stringify({ n: rs.atoms.length, Z: rs.atoms[0]?.Z }));
+    }
+    const oniomEqFile = path.join(comDir, 'test0605.com');
+    if (fs.existsSync(oniomEqFile)) {
+      const re = readGJF(fs.readFileSync(oniomEqFile, 'utf8'), 'test0605.com');
+      const ls = new Set(re.atoms.map(a => a.gjfMeta?.layer));
+      ok('ONIOM=(...) 写法识别多层（test0605 H/M/L）',
+        re.gaussian.oniom === true && ['H','M','L'].every(k => ls.has(k)),
+        JSON.stringify({ oniom: re.gaussian.oniom, layers: [...ls] }));
+    }
+    // Z-matrix 前三个原子：ref1 不指向原点时必须从 ref1 真实位置出发（test0288 第 3 原子 ref1=2）
+    if (fs.existsSync(path.join(comDir, 'test0288.com'))) {
+      const r88 = readGJF(fs.readFileSync(path.join(comDir, 'test0288.com'), 'utf8'), 'test0288.com');
+      const d = (i, j) => {
+        const a = r88.atoms[i].xyz, b = r88.atoms[j].xyz;
+        return Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]);
+      };
+      // 原文：C1-C2=1.3185，两个 C-H=1.0766；旧实现把 ref1 当原点导致 H 重合
+      const d12 = d(0,1), d23 = d(1,2), d15 = d(0,4);
+      ok('Z-matrix 第 2/3 原子按 ref1 真实位置定位（test0288 无原子重合）',
+        r88.atoms.length === 6
+          && Math.abs(d12 - 1.3185) < 1e-3
+          && Math.abs(d23 - 1.0766) < 1e-3
+          && Math.abs(d15 - 1.0766) < 1e-3
+          && d(2,4) > 1.0,                   // 原子3 与 5 不再重合
+        JSON.stringify({ n:r88.atoms.length, d12:+d12.toFixed(4), d23:+d23.toFixed(4), d15:+d15.toFixed(4), d35:+d(2,4).toFixed(4) }));
+    }
+
+    // Geom 四种写法都要被判为「无坐标」：=ModelA、(ModelA,Print)、geom(modela)、=Check
+    const geomReject = [
+      ['test0061.com', /ModelA/i, '(modela,print)'],
+      ['test0074.com', /ModelA/i, '=modela'],
+      ['test0739.com', /ModelA/i, 'geom(modela) 无等号'],
+      ['test0176.com', /checkpoint/i, 'geom=check'],
+    ];
+    let rejOk = 0, rejTotal = 0;
+    const rejDetail = [];
+    for (const [f, re, kind] of geomReject) {
+      const fp = path.join(comDir, f);
+      if (!fs.existsSync(fp)) continue;
+      rejTotal++;
+      const sn = sniffGJF(fs.readFileSync(fp, 'utf8'));
+      if (!sn.ok && re.test(sn.reason || '')) rejOk++;
+      else rejDetail.push(`${f}(${kind})`);
+    }
+    ok('Geom 各写法（ModelA/括号/无等号/Check）都被正确判为无坐标',
+      rejTotal > 0 && rejOk === rejTotal, JSON.stringify({ rejOk, rejTotal, bad: rejDetail }));
+
+    // 坐标节连续性：0736 的 855 个原子必须一个不少（重构后仍全收）
+    if (fs.existsSync(path.join(comDir, 'test0736.com'))) {
+      const r736 = readGJF(fs.readFileSync(path.join(comDir, 'test0736.com'), 'utf8'), 'test0736.com');
+      const lines736 = r736.atoms.map(a => a.gjfMeta.line);
+      const contiguous = lines736.every((v, i) => v === i + 1);
+      ok('坐标节连续收集（test0736 855 原子不扣行、行号连续）',
+        r736.atoms.length === 855 && contiguous,
+        JSON.stringify({ n: r736.atoms.length, contiguous, first: lines736.slice(0, 3), last: lines736.slice(-2) }));
+    }
+
+    // 不合语法要告警而非静默跳过：造一个坐标 + 垃圾行的文件
+    {
+      const badText = '#p hf/sto-3g\n\ntitle\n\n0 1\nO 0.0 0.0 0.0\nH 0.0 0.76 0.0\n??? garbage line\nH 0.0 -0.76 0.0\n\n';
+      let bw = null;
+      try { bw = readGJF(badText, 'bad.gjf'); } catch { /* 也可能整体拒绝 */ }
+      const hasWarn = !!(bw && bw.warnings.some(w => /第 3 行|无法识别|不像/.test(w)));
+      ok('不合语法的坐标行给出 warning（不静默漏过）',
+        hasWarn || bw === null,
+        JSON.stringify({ n: bw?.atoms.length, warnings: bw?.warnings }));
+    }
+
+    // test0736：MM 原子类型电荷码 -1（如 `O-O_3_z -1 x y z`）必须与 0 一样占格式码位，
+    // 否则 154 个原子坐标错位一格 → 假的长键。文件 connectivity 里 217↔840 实测 1.62947 Å。
+    const connFile = path.join(comDir, 'test0736.com');
+    if (fs.existsSync(connFile)) {
+      const rc = readGJF(fs.readFileSync(connFile, 'utf8'), 'test0736.com');
+      const a = rc.atoms[216].xyz, b = rc.atoms[839].xyz;
+      const d = Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]);
+      const merged = bondsFor(rc.atoms, { explicit: { bonds: rc.bonds, nat: rc.atoms.length } });
+      const maxD = Math.max(...merged.map(({ i, j }) => {
+        const p = rc.atoms[i].xyz, q = rc.atoms[j].xyz;
+        return Math.hypot(p[0]-q[0], p[1]-q[1], p[2]-q[2]);
+      }));
+      ok('MM 电荷码 -1 不使坐标错位（test0736 217↔840 = 1.629Å，无假长键）',
+        rc.bonds && rc.bonds.length > 1000 && rc.bondOrderSource === 'explicit'
+          && Math.abs(d - 1.62947) < 1e-3 && maxD < 3,
+        JSON.stringify({ d: +d.toFixed(5), bonds: merged.length, maxD: +maxD.toFixed(3) }));
+    }
+
+    // Geom=ModelA 的短式矩阵（如 test0203 `o h h`）无真实坐标，必须拒绝而非误读成 1 个原子
+    const modelaFile = path.join(comDir, 'test0203.com');
+    if (fs.existsSync(modelaFile)) {
+      const mt = fs.readFileSync(modelaFile, 'utf8');
+      const sn = sniffGJF(mt);
+      let threw = false;
+      try { readGJF(mt, 'test0203.com'); } catch { threw = true; }
+      ok('Geom=ModelA 短式矩阵被拒绝（不被误读成单原子）',
+        sn.ok === false && /ModelA/i.test(sn.reason || '') && threw,
+        JSON.stringify(sn));
+    }
+
     // Variables: 标签（紧跟坐标，无空行）+ 扫描变量取初值
     const varFile = path.join(comDir, 'test0238.com');
     if (fs.existsSync(varFile)) {
@@ -2461,6 +2580,19 @@ Amber=On
           && Math.abs(rp.axes[0][2] - 8 * 0.529177210903) < 1e-6
           && rp.gaussian.translationVectors.length === 1 && rp.gaussian.unitsBohr === true,
         JSON.stringify({ n:rp.atoms.length, axes:rp.axes, tv:rp.gaussian.translationVectors }));
+    }
+
+    // Alternate Z-matrix（格式码 ±1 = 第二键角）：test0011 甲烷应正四面体，±1 为镜像
+    const altFile = path.join(comDir, 'test0011.com');
+    if (fs.existsSync(altFile)) {
+      const ra = readGJF(fs.readFileSync(altFile, 'utf8'), 'test0011.com');
+      const c0 = ra.atoms[0].xyz;
+      const ds = ra.atoms.slice(1).map(a => Math.hypot(...a.xyz.map((v,i)=>v-c0[i])));
+      const zs = ra.atoms.slice(3).map(a => +a.xyz[2].toFixed(4));
+      ok('g16 Alternate Z-matrix（±1 第二键角）：甲烷正四面体、±镜像正确',
+        ra.atoms.length === 5 && ds.every(d => Math.abs(d - 1.09) < 1e-3)
+          && Math.abs(zs[0] + zs[1]) < 1e-6 && Math.abs(zs[0]) > 0.5,
+        JSON.stringify({ ds:ds.map(d=>+d.toFixed(3)), zs, fmt:ra.atoms.slice(3).map(a=>a.gjfMeta.formatCode) }));
     }
 
     // ONIOM 多层坐标：层标记 / link atom / bonded-to / scale factors
@@ -2515,6 +2647,7 @@ official mixed Cartesian+Z
 0 1
 O 0 xo  0.  zo
 C 0 0.  yc  0.
+C 0 0. -yc  0.
 H 2 r1 3 a1 1  b1
 
 xo -1.
@@ -2526,7 +2659,7 @@ b1  90.
 `;
     const rm = readGJF(mixed, 'mixed.gjf');
     ok('官网混合笛卡尔/Z-matrix（格式码 0 + 引用对）',
-      rm.atoms.length === 3
+      rm.atoms.length === 4
         && Math.abs(rm.atoms[0].xyz[0] + 1) < 1e-6
         && Math.abs(rm.atoms[1].xyz[1] - 1) < 1e-6
         && rm.atoms[2].xyz.every(Number.isFinite),

@@ -33,6 +33,70 @@ import {
 } from '../geom/bonds.js';
 import { applyBondOrderMode } from '../geom/bond_order.js';
 import { buildCellBox, disposeCellBox } from './cell_box.js';
+
+/**
+ * ONIOM 分层显示样式（模仿 GaussView：H 球棍 / M 管状 Tube / L 线框 Wireframe）。
+ * ball=是否画球；bondScale=键半径倍率（Tube 加粗、Wire 细线）。
+ * 注意这只是**显示样式**，颜色仍按元素（GaussView 分层模式同样保留元素色）。
+ */
+/**
+ * 显示模式自身的键半径倍率（GaussView ONIOM 风格）：
+ *   球棍式 1.0× / CPK 无棍 / **棍式 1.7×（Tube 粗棍）** / **线式 0.4×（Wire 细棍）**。
+ * ONIOM 分层时，H/M/L 分别套用 球棍式/棍式/线式 的外观。
+ */
+const MODE_BOND_SCALE = { bs: 1, cpk: 1, stick: 1.7, line: 0.4 };
+const layerOfAtom = (at) => (at && at.gjfMeta && at.gjfMeta.layer) || 'H';
+// 某层当前生效的显示设置（用户可在 GUI 里逐层改）；缺字段回退到 GaussView 风格默认值
+const LAYER_DEFAULTS = { H:'bs', M:'stick', L:'line' };
+function layerDisp(disp, layer) {
+  const d = disp && disp.layerModes && disp.layerModes[layer];
+  return {
+    molMode: d?.molMode || LAYER_DEFAULTS[layer] || 'bs',
+    ballScale: d?.ballScale ?? 1.35,
+    bondRadius: d?.bondRadius ?? 0.13,
+    visible: d?.visible !== false,
+  };
+}
+
+/**
+ * 预计算每个原子的渲染规格（模式 / 球半径 / 键半径 / 可见 / 是否画棍）。
+ *
+ * 分层显示与显示模式的判断**全部收敛到这一次 O(n) 预处理**：渲染循环里只查表，
+ * 不再在每个原子、每根键上反复调 layerDisp（原来每键 6 次查找）。
+ * 这样加一种层或一种模式只改这一处，不会出现「某分支忘了判断层」的漏网。
+ */
+function atomStyles(atoms, mode, disp, oniom) {
+  const n = atoms.length;
+  const st = {
+    mode: new Array(n),
+    ballR: new Float32Array(n),      // 球半径
+    bondR: new Float32Array(n),      // 该原子参与的键半径（含模式倍率与层 bondRadius）
+    visible: new Uint8Array(n),      // 0 = 该层被隐藏
+    noBond: new Uint8Array(n),       // 1 = CPK，不画棍
+    bondSep: disp.bondSep || 2.8,
+    multiKey: disp.bondMultiKey !== false,
+  };
+  for (let i = 0; i < n; i++) {
+    const at = atoms[i];
+    let m = mode, bScale = disp.ballScale, bRad = disp.bondRadius, vis = true;
+    if (oniom) {
+      const ld = layerDisp(disp, layerOfAtom(at));
+      m = ld.molMode; bScale = ld.ballScale; bRad = ld.bondRadius; vis = ld.visible !== false;
+    }
+    const bondR = bRad * (MODE_BOND_SCALE[m] || 1);
+    st.mode[i] = m;
+    st.bondR[i] = bondR;
+    // 球棍式/CPK 按元素半径（球棍模型的本义，分层下也一样）；棍式/线式 = 键半径
+    // （与元素无关、与键相切）。同层内只要模式一致，球大小就一致。
+    st.ballR[i] = m === 'cpk' ? vdwOfZ(at.Z) * bScale
+                : m === 'bs'  ? ballRadius(at.Z) * bScale
+                : bondR;
+    st.visible[i] = vis ? 1 : 0;
+    st.noBond[i] = m === 'cpk' ? 1 : 0;
+  }
+  return st;
+}
+
 import { buildSymmetry } from './symmetry_view.js';
 
 /**
@@ -332,9 +396,14 @@ function pushMatrix(map, Z, m) {
 }
 
 /** 一根截断键的一截（从原子到晶胞壁）：按单元素着色，多键/虚线股数照常 */
-function addStub(col, p, q, Z, bd, radius, sep, perp, sides) {
-  for (const s of bondStrands(p, q, bd.order, bd.type, sep, perp, sides)) {
+function addStub(col, p, q, Z, bd, radius, sep, perp, sides, layout, caps) {
+  for (const s of bondStrands(p, q, bd.order, bd.type, sep, perp, sides, layout)) {
     const r = radius * (s.rScale || 1);
+    // 同 addBondTo：偏移股在原子端补一颗与股同粗的球（q 端是晶胞壁，不需要）
+    const o = s.off;
+    if (caps && !s.dash && (o[0]*o[0] + o[1]*o[1] + o[2]*o[2]) > 1e-12) {
+      caps.push({ Z, p: [p[0]+o[0], p[1]+o[1], p[2]+o[2]], r });
+    }
     for (const seg of bondSegments(p, q, s.off, s.dash, s.dashOpts)) {
       pushMatrix(col.rods, Z, rodMatrix(seg.a, seg.b, r));
     }
@@ -368,13 +437,66 @@ function aromSides(dirs, perps) {
  * 一根键拆成若干股 / 若干半段，分别归到两端元素的棍实例里。
  * 单键 = 2 段；双键 = 4 段；三键 = 6 段；虚线再按 dashSpans 切短段。
  */
-function addBondTo(col, ai, aj, bd, radius, sep, perp, sides) {
+function addBondTo(col, ai, aj, bd, radius, sep, perp, sides, layout, caps) {
   const A = ai.xyz, B = aj.xyz;
-  for (const s of bondStrands(A, B, bd.order, bd.type, sep, perp, sides)) {
-    const r = radius * (s.rScale || 1);      // 多股时每股更细，避免双/三键糊成一根粗棒
+  // caps 为 null 表示该键不需要端帽（球棍式：原子球很大，双股都埋在球里）
+  for (const s of bondStrands(A, B, bd.order, bd.type, sep, perp, sides, layout)) {
+    const r = radius * (s.rScale || 1);      // 这根股的半径
     for (const seg of bondSegments(A, B, s.off, s.dash, s.dashOpts)) {
       pushMatrix(col.rods, seg.end === 0 ? ai.Z : aj.Z, rodMatrix(seg.a, seg.b, r));
     }
+    // 棍式/线式**没有元素球**：球只用来封端口，半径必须 = **它封的那根股的半径**（`r`），
+    // 这样球面与棍身相切 —— 与单键完全一致（单键股=键半径，球也是键半径）。
+    // 双键第一股在键轴上（off=0），由原子位置那颗键半径的球盖住；
+    // 第二股更细（0.78×键半径），它的端口就必须用**同为 0.78×** 的球封，否则球会比股胖一圈。
+    // 虚线股是断续短线，加帽会变一串珠子，不加。
+    const o = s.off;
+    if (caps && !s.dash && (o[0]*o[0] + o[1]*o[1] + o[2]*o[2]) > 1e-12) {
+      caps.push({ Z: ai.Z, p: [A[0]+o[0], A[1]+o[1], A[2]+o[2]], r });
+      caps.push({ Z: aj.Z, p: [B[0]+o[0], B[1]+o[1], B[2]+o[2]], r });
+    }
+  }
+}
+
+/**
+ * 球帽统一落笔：按元素 + 位置网格去重。
+ * 同一原子连多根多键、且各股偏移方向接近时，帽中心几乎重合（实测 0605 的羧基 C 两帽仅差
+ * 0.085 Å），叠画会 z-fighting、看起来像"两个大小不对的球"。中心距 < 0.6×帽半径 的只留一颗。
+ */
+function addCaps(col, caps) {
+  const n = caps.length;
+  if (!n) return;
+  if (n === 1) { const c = caps[0]; pushMatrix(col.spheres, c.Z, sphereMatrix(c.p, c.r)); return; }
+  // 空间哈希：整数编码代替 `Z|x|y|z` 字符串拼接（大体系成千上万个帽时省大量临时字符串）。
+  // 编码：Z * 1e12 + (ix+2048) * 1e8 + (iy+2048) * 1e4 + (iz+2048)，最大约 1.3e14 < 2^53。
+  const key = (Z, ix, iy, iz) => Z * 1e12 + (ix + 2048) * 1e8 + (iy + 2048) * 1e4 + (iz + 2048);
+  const grid = new Map();
+  for (let i = 0; i < n; i++) {
+    const c = caps[i];
+    const cell = c.r * 0.6 > 0.15 ? c.r * 0.6 : 0.15;
+    const ix = Math.floor(c.p[0] / cell), iy = Math.floor(c.p[1] / cell), iz = Math.floor(c.p[2] / cell);
+    const th2 = (c.r * 0.6) * (c.r * 0.6);   // 阈值平方，省去开方
+    let dup = false;
+    for (let dx = -1; dx <= 1 && !dup; dx++) {
+      for (let dy = -1; dy <= 1 && !dup; dy++) {
+        for (let dz = -1; dz <= 1 && !dup; dz++) {
+          const arr = grid.get(key(c.Z, ix + dx, iy + dy, iz + dz));
+          if (!arr) continue;
+          for (let k = 0; k < arr.length; k++) {
+            const o = arr[k];
+            const ax = o.p[0] - c.p[0], ay = o.p[1] - c.p[1], az = o.p[2] - c.p[2];
+            // 取两者较小半径的 0.6 倍作为"重合"阈值（不同粗细的帽相邻时以细的为准）
+            const lim = o.r < c.r ? o.r * 0.6 : c.r * 0.6;
+            if (ax * ax + ay * ay + az * az < lim * lim) { dup = true; break; }
+          }
+        }
+      }
+    }
+    if (dup) continue;
+    const k0 = key(c.Z, ix, iy, iz);
+    const lst = grid.get(k0);
+    if (lst) lst.push(c); else grid.set(k0, [c]);
+    pushMatrix(col.spheres, c.Z, sphereMatrix(c.p, c.r));
   }
 }
 
@@ -384,51 +506,61 @@ function addBondTo(col, ai, aj, bd, radius, sep, perp, sides) {
  * @param {object} [opts] { truncateCross:boolean, C:number[][], origin:number[] }
  *   truncateCross=true（仅「全部折叠(逐原子)」模式）时，跨周期键会在晶胞边缘截断成两截。
  */
-function addAtomsTo(col, atoms, bonds, mode, opts, disp) {
+function addAtomsTo(col, atoms, bonds, style, opts) {
   opts = opts || {};
   const truncate = !!(opts.truncateCross && opts.C);   // 只在逐原子折叠时需要
   const perps = opts.perps;                            // 局部平面并列方向（buildBondPerps 预算）
   const sidesMap = opts.sides;                         // 芳香键内圈虚线画在哪一侧（ringDirs → 符号）
-  // 球：球棍式(逐元素视觉半径) 与 空间填充(CPK, 真实 vdW 半径)；其余模式无球
-  if (mode === 'bs' || mode === 'cpk') {
-    for (const at of atoms) {
-      const base = (mode === 'cpk') ? vdwOfZ(at.Z) : ballRadius(at.Z);
-      pushMatrix(col.spheres, at.Z, sphereMatrix(at.xyz, base * disp.ballScale));
-    }
+  const sepBase = style.bondSep;
+
+  // 球：半径已在 style 里按模式/层算好（球棍/CPK 按元素，棍式/线式=键半径，与键相切）
+  for (let i = 0; i < atoms.length; i++) {
+    if (!style.visible[i]) continue;
+    pushMatrix(col.spheres, atoms[i].Z, sphereMatrix(atoms[i].xyz, style.ballR[i]));
   }
-  // 棍：球棍式 / 棍式。多键（双/三键）按垂直方向偏移成若干股，虚线切成短段。
-  if (mode === 'bs' || mode === 'stick') {
-    const sep = disp.bondRadius * disp.bondSep;
-    for (const raw of bonds) {
-      if (raw.i >= atoms.length || raw.j >= atoms.length) continue;
-      const ai = atoms[raw.i], aj = atoms[raw.j];
-      const bd = applyBondStyle(raw);
-      const perp = perps ? perps.get(`${raw.i},${raw.j}`) : undefined;
-      const sides = sidesMap ? sidesMap.get(`${raw.i},${raw.j}`) : undefined;
-      // 手动给无盒 XYZ 指定晶胞后，跨胞键的另一端可能写在相邻镜像里（坐标未折叠）。
-      // 有 shift 时把 j 端平移到 i 端所在胞，并补一个 ghost 原子，否则键会画成穿盒长棍。
-      if (!truncate && raw.shift && opts.C && !raw.ghostDrawn) {
-        const s = raw.shift, sh = [0,1,2].map(k =>
-          s[0]*opts.C[0][k] + s[1]*opts.C[1][k] + s[2]*opts.C[2][k]);
-        const bj = { Z: aj.Z, xyz: [aj.xyz[0]+sh[0], aj.xyz[1]+sh[1], aj.xyz[2]+sh[2]] };
-        if (mode === 'bs' || mode === 'cpk') {
-          const base = (mode === 'cpk') ? vdwOfZ(bj.Z) : ballRadius(bj.Z);
-          pushMatrix(col.spheres, bj.Z, sphereMatrix(bj.xyz, base * disp.ballScale));
-        }
-        addBondTo(col, ai, bj, bd, disp.bondRadius, sep, perp, sides);
+
+  // 棍：所有模式都画（线式=0.4×细棍）。多键按垂直方向偏移成若干股，虚线切成短段。
+  const caps = [];                 // 多键偏移股端部的圆头球，最后统一去重后落笔
+  for (const raw of bonds) {
+    if (raw.i >= atoms.length || raw.j >= atoms.length) continue;
+    if (!style.visible[raw.i] || !style.visible[raw.j]) continue;
+    if (style.noBond[raw.i] && style.noBond[raw.j]) continue;   // 两端都是 CPK → 无棍
+
+    const ai = atoms[raw.i], aj = atoms[raw.j];
+    const bd = applyBondStyle(raw);
+    const perp = perps ? perps.get(`${raw.i},${raw.j}`) : undefined;
+    const sides = sidesMap ? sidesMap.get(`${raw.i},${raw.j}`) : undefined;
+    // 键半径取两端较大者（ONIOM：H 1.0 / M 1.7 / L 0.4 各层不同）
+    const r = Math.max(style.bondR[raw.i], style.bondR[raw.j]);
+    // 画法：两端都是球棍式（球大、键端埋进球里）→ 经典对称双股、不加帽；
+    // 其余（棍式/线式/跨层）→ 一轴一侧 + 偏移股端帽。
+    const bondLayout = (style.mode[raw.i] === 'bs' && style.mode[raw.j] === 'bs') ? 'symmetric' : 'axis-side';
+    // 只有 axis-side 才需要端帽；symmetric（球棍式）传 null，函数里直接跳过
+    const capTarget = bondLayout === 'axis-side' ? caps : null;
+    const sp = r * sepBase;
+
+    // 手动给无盒 XYZ 指定晶胞后，跨胞键的另一端可能写在相邻镜像里（坐标未折叠）。
+    // 有 shift 时把 j 端平移到 i 端所在胞，并补一个 ghost 球，否则键会画成穿盒长棍。
+    if (!truncate && raw.shift && opts.C && !raw.ghostDrawn) {
+      const sh = raw.shift, d = [0, 1, 2].map(k =>
+        sh[0]*opts.C[0][k] + sh[1]*opts.C[1][k] + sh[2]*opts.C[2][k]);
+      const bj = { Z: aj.Z, xyz: [aj.xyz[0]+d[0], aj.xyz[1]+d[1], aj.xyz[2]+d[2]] };
+      // ghost 球用 j 端自己的渲染规格（此前用全局 mode 判半径，ONIOM 分层下会算错）
+      pushMatrix(col.spheres, bj.Z, sphereMatrix(bj.xyz, style.ballR[raw.j]));
+      addBondTo(col, ai, bj, bd, r, sp, perp, sides, bondLayout, capTarget);
+      continue;
+    }
+    if (truncate) {
+      const stubs = bondCrossStubs(ai.xyz, aj.xyz, opts.C, opts.origin);
+      if (stubs) {   // 跨周期键：从每个原子沿真实键方向画到晶胞壁，不再穿盒相连
+        addStub(col, stubs[0][0], stubs[0][1], ai.Z, bd, r, sp, perp, sides, bondLayout, capTarget);
+        addStub(col, stubs[1][0], stubs[1][1], aj.Z, bd, r, sp, perp, sides, bondLayout, capTarget);
         continue;
       }
-      if (truncate) {
-        const stubs = bondCrossStubs(ai.xyz, aj.xyz, opts.C, opts.origin);
-        if (stubs) {   // 跨周期键：从每个原子沿真实键方向画到晶胞壁（A→壁、B→壁），不再穿盒相连
-          addStub(col, stubs[0][0], stubs[0][1], ai.Z, bd, disp.bondRadius, sep, perp, sides);
-          addStub(col, stubs[1][0], stubs[1][1], aj.Z, bd, disp.bondRadius, sep, perp, sides);
-          continue;
-        }
-      }
-      addBondTo(col, ai, aj, bd, disp.bondRadius, sep, perp, sides);
     }
+    addBondTo(col, ai, aj, bd, r, sp, perp, sides, bondLayout, capTarget);
   }
+  addCaps(col, caps);
 }
 
 /** 把收集器一次性刷成按元素分组的 InstancedMesh；lod=true 时用低模几何 */
@@ -449,51 +581,6 @@ function flushInstances(g, col, elMat, lod) {
   };
   for (const [Z, list] of col.spheres) mk(sphereGeo, Z, list, 'ball');
   for (const [Z, list] of col.rods) mk(cylGeo, Z, list, 'bond');
-}
-
-/** 线式：按原子顶点着色的一组线段（虚线键在这里同样按 dashSpans 断开来画） */
-function addLines(atoms, bonds, opts, disp) {
-  const pts = [], cols = [], cc = new THREE.Color();
-  const sep = disp.bondRadius * disp.bondSep;
-  const push = (p, c) => {
-    pts.push(p[0], p[1], p[2]);
-    // sRGB→线性：与 col() 一致，否则线色与球/棍色不一致
-    cc.setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace); cols.push(cc.r, cc.g, cc.b);
-  };
-  const truncate = !!(opts && opts.truncateCross && opts.C);
-  const perps = opts && opts.perps;
-  for (const raw of bonds) {
-    if (raw.i >= atoms.length || raw.j >= atoms.length) continue;
-    const bd = applyBondStyle(raw);
-    const ai = atoms[raw.i], aj0 = atoms[raw.j];
-    let aj = aj0;
-    if (!truncate && raw.shift && opts.C) {
-      const sh = raw.shift;
-      const d = [0,1,2].map(k => sh[0]*opts.C[0][k] + sh[1]*opts.C[1][k] + sh[2]*opts.C[2][k]);
-      aj = { Z:aj0.Z, xyz:[aj0.xyz[0]+d[0], aj0.xyz[1]+d[1], aj0.xyz[2]+d[2]] };
-    }
-    const ci = colorOf(ai.Z, disp.atomColor), cj = colorOf(aj0.Z, disp.atomColor);
-    if (truncate) {
-      const stubs = bondCrossStubs(ai.xyz, aj.xyz, opts.C, opts.origin);
-      if (stubs) {   // 跨周期键：截断成两截（A→壁、B→壁），整截用各自原子色
-        push(stubs[0][0], ci); push(stubs[0][1], ci);
-        push(stubs[1][0], cj); push(stubs[1][1], cj);
-        continue;
-      }
-    }
-    const perp = perps ? perps.get(`${raw.i},${raw.j}`) : undefined;
-    const sides = (opts && opts.sides) ? opts.sides.get(`${raw.i},${raw.j}`) : undefined;
-    for (const s of bondStrands(ai.xyz, aj.xyz, bd.order, bd.type, sep, perp, sides)) {
-      for (const seg of bondSegments(ai.xyz, aj.xyz, s.off, s.dash, s.dashOpts)) {
-        push(seg.a, seg.end === 0 ? ci : cj);
-        push(seg.b, seg.end === 0 ? ci : cj);
-      }
-    }
-  }
-  const lg = new THREE.BufferGeometry();
-  lg.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-  lg.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
-  return new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ vertexColors: true }));
 }
 
 /**
@@ -526,7 +613,8 @@ function prepareFrameScene(c, disp, fi) {
           images.push([n0, n1, n2]);
           const sh = periodicShift(C, n0, n1, n2);
           for (const at of unit) {
-            ext.push({ Z: at.Z, xyz: [at.xyz[0] + sh[0], at.xyz[1] + sh[1], at.xyz[2] + sh[2]] });
+            ext.push({ Z: at.Z, xyz: [at.xyz[0] + sh[0], at.xyz[1] + sh[1], at.xyz[2] + sh[2]],
+              ...(at.gjfMeta ? { gjfMeta: at.gjfMeta } : {}) });
           }
         }
     atoms = ext;
@@ -585,7 +673,7 @@ function topologyKeyFor(c, disp) {
     mode: disp.molMode, wrap: disp.atomWrap || 'off', p: disp.molP,
     bo: disp.bondOrderMode || 'file', arom: disp.bondAromatic !== false,
     color: disp.atomColor, ball: disp.ballScale,
-    bondRadius: disp.bondRadius, bondSep: disp.bondSep,
+    bondRadius: disp.bondRadius, bondSep: disp.bondSep, oniomLayers: disp.oniomLayers,
     look: lookFor(disp), lod: state.atomLod || 'auto',
     hasCell: c.hasCell !== false, cell: c.cell, origin: c.origin,
   });
@@ -628,6 +716,8 @@ function renderOneMolecule(c, disp, pane, st, opts) {
   const lod = (lodMode === 'auto') ? (atoms.length > LOD_ATOMS) : (lodMode === 'low');
 
   const mode = disp.molMode;
+  // ONIOM 分层显示：仅当文件含层标记且用户开启
+  const oniom = !!(disp.oniomLayers && c.gaussian && c.gaussian.oniom);
   const matCache = new Map();
   const elMat = (Z) => {
     if (!matCache.has(Z)) matCache.set(Z, makeAtomMat(Z, mats, lod, disp));
@@ -635,8 +725,9 @@ function renderOneMolecule(c, disp, pane, st, opts) {
   };
 
   const col = newCollector();
-  addAtomsTo(col, atoms, bonds, mode, drawOpts, disp);
-  const lines = (mode === 'line') ? addLines(atoms, bonds, drawOpts, disp) : null;
+  addAtomsTo(col, atoms, bonds, atomStyles(atoms, mode, disp, oniom), drawOpts);
+  // 所有模式（含线式）都用 InstancedMesh 圆柱，不再生成 LineSegments
+  const lines = null;
 
   let meshByKey = null;
   if (opts.render !== false) {
@@ -798,7 +889,8 @@ export function updateMoleculeFrame(cube, opts = {}) {
   const drawOpts = { truncateCross: (sc.wrapMode === 'atom'
     || (detected && detected.foldedForStubs)), C: sc.C, origin: sc.origin, perps, sides };
   const col = newCollector();
-  addAtomsTo(col, sc.atoms, bonds, disp.molMode, drawOpts, disp);
+  const styles = atomStyles(sc.atoms, disp.molMode, disp, !!(disp.oniomLayers && c.gaussian && c.gaussian.oniom));
+  addAtomsTo(col, sc.atoms, bonds, styles, drawOpts);
 
   // 实例数量/元素分组必须完全一致才能就地写矩阵；否则回退全量重建
   const wantKeys = [];
@@ -822,15 +914,6 @@ export function updateMoleculeFrame(cube, opts = {}) {
   };
   if (!writeMatrices('atoms-ball', col.spheres)) return false;
   if (!writeMatrices('atoms-bond', col.rods)) return false;
-
-  if (disp.molMode === 'line') {
-    const lines = addLines(sc.atoms, bonds, drawOpts, disp);
-    if (!view.lineGroup || !lines) return false;
-    lines.material.dispose();              // 只取新 geometry，材质沿用原 LineSegments
-    const oldGeo = view.lineGroup.geometry;
-    view.lineGroup.geometry = lines.geometry;
-    if (oldGeo) oldGeo.dispose();
-  }
 
   view.stats.perps = perps;
   view.stats.aromSides = sides;

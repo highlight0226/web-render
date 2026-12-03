@@ -1133,6 +1133,204 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_mini_cell.cif`)) {
     JSON.stringify({ plastic:lit.plastic, glow:lit.glow }));
 }
 
+// 分层显示：改名、按文件显隐、默认开启、逐层独立设置
+if (fs.existsSync(path.join(here, '..', 'atest', 'com', 'test0678.com'))) {
+  if (await boot(`${BASE}/index.html?load=/atest/com/test0678.com`)) {
+    const lay = await ev(`(() => {
+      const V = __viewer, U = V.U;
+      const on = V.state.oniomLayers;
+      const sw = U.layerCtrl?.domElement.style.display !== 'none';
+      const dd = U.layerIdxCtrl?.domElement.style.display !== 'none';
+      const names = U.molFolder.controllers.map(c => c._name);
+      // M 层设为 line（默认 stick），再切回 H 看是否独立
+      V.state.layerIdx = 1; U.syncLayerControls && U.syncLayerControls();
+      const m0 = V.state.layerUI.molMode;
+      V.state.layerUI.molMode = 'line'; V.buildMolecule();
+      const m1 = V.state.layerUI.molMode;
+      V.state.layerIdx = 0;
+      const h = V.state.layerUI.molMode;
+      V.state.layerIdx = 1; V.state.layerUI.molMode = m0; V.state.layerIdx = 0;
+      V.buildMolecule();
+      return { on, sw, dd, hasNewName: names.includes('分层显示'), noOldName: !names.includes('ONIOM 分层显示'), m0, m1, h };
+    })()`);
+    check('分层显示：改名/默认开启/可分层文件显隐/逐层独立设置',
+      lay.on === true && lay.sw === true && lay.dd === true && lay.hasNewName && lay.noOldName
+        && lay.m0 === 'stick' && lay.m1 === 'line' && lay.h === 'bs',
+      JSON.stringify(lay));
+  }
+}
+// 0706 只有 H/M 两层：层下拉按实际层生成；每层显示开关生效
+if (fs.existsSync(path.join(here, '..', 'atest', 'com', 'test0706.com'))) {
+  if (await boot(`${BASE}/index.html?load=/atest/com/test0706.com`)) {
+    const r = await ev(`(() => {
+      const V = __viewer, U = V.U;
+      const sel = U.layerIdxCtrl?.domElement?.querySelector('select');
+      const opts = sel ? [...sel.options].filter(o => !o.hidden).map(o => o.textContent) : [];
+      const hasL = opts.some(x => /低层 L/.test(x));
+      // 关掉 M 层可见性，球数应减少
+      const balls = () => { let n=0; V.S.root.traverse(o=>{ if(o.isInstancedMesh&&o.name.startsWith('atoms-ball-')) n+=o.count; }); return n; };
+      const before = balls();
+      V.state.layerIdx = 1; V.U.syncLayerControls && V.U.syncLayerControls();
+      V.state.layerUI.visible = false; V.buildMolecule();
+      const after = balls();
+      V.state.layerUI.visible = true; V.buildMolecule();
+      return { opts, hasL, before, after };
+    })()`);
+    check('分层显示：层选项按实际层生成（0706 无 L）且每层可隐藏',
+      r.opts.length === 2 && !r.hasL && r.before > r.after && r.after >= 0,
+      JSON.stringify(r));
+  }
+}
+
+// 普通分子文件：分层控件隐藏
+if (fs.existsSync(path.join(here, '..', 'atest', 'com', 'test0000.com'))) {
+  if (await boot(`${BASE}/index.html?load=/atest/com/test0000.com`)) {
+    const plain = await ev(`(() => {
+      const V = __viewer, U = V.U;
+      return { sw: U.layerCtrl?.domElement.style.display, dd: U.layerIdxCtrl?.domElement.style.display };
+    })()`);
+    check('分层显示：普通文件隐藏分层控件',
+      plain.sw === 'none' && plain.dd === 'none', JSON.stringify(plain));
+  }
+}
+
+// ONIOM 分层显示（GaussView 风格）：H 球棍 / M 管状 / L 线框 —— 开启后只有 H 层画球
+if (fs.existsSync(path.join(here, '..', 'atest', 'com', 'test0678.com'))) {
+  if (await boot(`${BASE}/index.html?load=/atest/com/test0678.com`)) {
+    const layers = await ev(`(() => {
+      const V = __viewer, c = V.store.cubes[V.state.molCube];
+      const ballStat = () => { let n = 0, rs = [];
+        V.S.root.traverse(o => { if (o.isInstancedMesh && o.name.startsWith('atoms-ball-')) {
+          n += o.count; const m=o.instanceMatrix.array;
+          rs.push(Math.hypot(m[0],m[1],m[2])); } });
+        return { n, rs: rs.sort((a,b)=>a-b) }; };
+      const stat = ballStat();
+      return { nat: c.atoms.length, oniom: !!(c.gaussian && c.gaussian.oniom),
+        layers: (c.gaussian && c.gaussian.layers) || {}, stat };
+    })()`);
+    // 所有原子都有球（球半径随元素/层变化）；ONIOM 层元数据完整
+    check('ONIOM 文件：层元数据完整、全原子有球',
+      layers.oniom === true && layers.nat === 10 && layers.stat.n === 10
+        && (layers.layers.H || []).length === 3 && (layers.layers.M || []).length === 3
+        && (layers.layers.L || []).length === 4,
+      JSON.stringify(layers));
+  }
+}
+
+// 双键端口：第一股留键轴（原子球覆盖）、第二股偏移并各自加小球帽
+if (fs.existsSync(path.join(here, '..', 'atest', '_tmp', '_dbl.mol2'))) {
+  if (await boot(`${BASE}/index.html?load=/atest/_tmp/_dbl.mol2`)) {
+    const caps = await ev(`(() => {
+      const V = __viewer;
+      const nat = V.store.cubes[0].atoms.length;
+      let balls = 0, radii = [];
+      V.state.oniomLayers = false;                 // 关分层：统一棍式，球帽半径一致
+      V.state.molMode = 'stick'; V.buildMolecule();
+      V.S.root.traverse(o => { if (o.isInstancedMesh && o.name.startsWith('atoms-ball-')) {
+        balls += o.count; const m=o.instanceMatrix.array;
+        for (let i=0;i<o.count;i++) radii.push(Math.hypot(m[i*16],m[i*16+1],m[i*16+2])); } });
+      V.state.molMode = 'bs'; V.buildMolecule();
+      let bsBalls = 0;
+      V.S.root.traverse(o => { if (o.isInstancedMesh && o.name.startsWith('atoms-ball-')) bsBalls += o.count; });
+      return { nat, balls, bsBalls, minR: Math.min(...radii), maxR: Math.max(...radii) };
+    })()`);
+    // 棍式双键：第一股与单键同粗(0.221)、第二股收细(0.172)；封口球各自 = 所封股的半径
+    check('双键两股粗细不同，封口球各自与所封股同粗',
+      caps.balls === caps.nat + 2
+        && Math.abs(caps.minR - 0.13 * 1.7 * 0.78) < 1e-3
+        && Math.abs(caps.maxR - 0.13 * 1.7) < 1e-3,
+      JSON.stringify(caps));
+    // 球棍式：原子球很大（元素半径×scale），双股对称偏移都埋在球里 → 一颗帽都不加
+    check('球棍式双键不加端帽（对称偏移、键端没入球内）',
+      caps.bsBalls === caps.nat, JSON.stringify({ nat: caps.nat, bsBalls: caps.bsBalls }));
+  }
+}
+
+// 切显示模式不重置视角（相机位置/朝向保持）
+if (fs.existsSync(path.join(here, '..', 'atest', 'com', 'test0000.com'))) {
+  if (await boot(`${BASE}/index.html?load=/atest/com/test0000.com`)) {
+    const cam = await ev(`(() => {
+      const V = __viewer, c = V.S.camera;
+      c.position.set(2.3, 1.7, 3.1); c.lookAt(0, 0, 0); c.updateMatrixWorld();
+      const pos0 = c.position.toArray(), q0 = c.quaternion.toArray();
+      for (const k of ['stick','line','cpk','bs']) V.state.molMode = k, V.buildMolecule();
+      return { pos0, pos1: c.position.toArray(), q0, q1: c.quaternion.toArray() };
+    })()`);
+    const same = cam.pos0.every((v,i)=>Math.abs(v-cam.pos1[i])<1e-6)
+              && cam.q0.every((v,i)=>Math.abs(v-cam.q1[i])<1e-6);
+    check('切显示模式不重置视角（相机位置与朝向保持）', same, JSON.stringify(cam));
+  }
+}
+
+// 显示模式外观：球棍 1.0× / 棍式 1.7× 粗棍 / 线式 0.4× 细棍（都是圆柱，线式不再用 LineSegments）
+if (fs.existsSync(path.join(here, '..', 'atest', 'com', 'test0000.com'))) {
+  if (await boot(`${BASE}/index.html?load=/atest/com/test0000.com`)) {
+    const radii = await ev(`(() => {
+      const V = __viewer;
+      const pick = () => { let r = 0;
+        V.S.root.traverse(o => { if (o.isInstancedMesh && o.name.startsWith('atoms-bond-') && !r) {
+          const m = new Float32Array(16); o.instanceMatrix.array.slice(0,16).forEach((v,i)=>m[i]=v);
+          r = Math.hypot(m[0],m[1],m[2]); } });
+        return r; };
+      const out = {};
+      const ballR = () => { let r=0; V.S.root.traverse(o => { if(o.isInstancedMesh && o.name.startsWith('atoms-ball-') && !r) { const m=o.instanceMatrix.array; r=Math.hypot(m[0],m[1],m[2]); } }); return r; };
+      for (const k of ['bs','stick','line']) { V.state.molMode = k; V.buildMolecule(); out[k] = pick(); out[k+'Ball'] = ballR(); out[k+'Disabled'] = !!(V.U && V.U.ballScaleCtrl && V.U.ballScaleCtrl._disabled); }
+      V.state.molMode = 'bs'; V.buildMolecule();
+      return out;
+    })()`);
+    const r0 = radii.bs || 0;
+    check('显示模式外观：棍式 1.7× 粗棍、线式 0.4× 细棍（圆柱）',
+      r0 > 0 && Math.abs(radii.stick / r0 - 1.7) < 0.02 && Math.abs(radii.line / r0 - 0.4) < 0.02,
+      JSON.stringify(radii));
+  }
+}
+
+// 棍式/线式：球半径与键半径相切、与元素无关；球大小控件禁用
+if (fs.existsSync(path.join(here, '..', 'atest', 'com', 'test0000.com'))) {
+  if (await boot(`${BASE}/index.html?load=/atest/com/test0000.com`)) {
+    const tang = await ev(`(() => {
+      const V = __viewer;
+      const radius = (prefix) => { let r=0; V.S.root.traverse(o => {
+        if (o.isInstancedMesh && o.name.startsWith(prefix) && !r) { const m=o.instanceMatrix.array; r=Math.hypot(m[0],m[1],m[2]); } }); return r; };
+      V.state.molMode='stick'; V.U.syncMolSizeControls && V.U.syncMolSizeControls(); V.buildMolecule();
+      const sb=radius('atoms-bond-'), sBall=radius('atoms-ball-');
+      const sDis=!!(V.U.ballScaleCtrl && V.U.ballScaleCtrl._disabled);
+      V.state.molMode='line'; V.U.syncMolSizeControls && V.U.syncMolSizeControls(); V.buildMolecule();
+      const lb=radius('atoms-bond-'), lBall=radius('atoms-ball-');
+      const lDis=!!(V.U.ballScaleCtrl && V.U.ballScaleCtrl._disabled);
+      V.state.molMode='bs'; V.U.syncMolSizeControls && V.U.syncMolSizeControls(); V.buildMolecule();
+      const bsDis=!!(V.U.ballScaleCtrl && V.U.ballScaleCtrl._disabled);
+      V.state.molMode='cpk'; V.U.syncMolSizeControls && V.U.syncMolSizeControls(); V.buildMolecule();
+      const cpkBondDis=!!(V.U.bondRadiusCtrl && V.U.bondRadiusCtrl._disabled);
+      const cpkBallDis=!!(V.U.ballScaleCtrl && V.U.ballScaleCtrl._disabled);
+      V.state.molMode='bs'; V.U.syncMolSizeControls && V.U.syncMolSizeControls(); V.buildMolecule();
+      return { sb, sBall, lb, lBall, sDis, lDis, bsDis, cpkBondDis, cpkBallDis };
+    })()`);
+    check('棍式/线式球与键相切（半径相等）且球大小控件禁用',
+      Math.abs(tang.sBall - tang.sb) < 1e-3 && Math.abs(tang.lBall - tang.lb) < 1e-3
+        && tang.sDis === true && tang.lDis === true && tang.bsDis === false
+        && tang.cpkBondDis === true && tang.cpkBallDis === false,
+      JSON.stringify(tang));
+  }
+}
+
+// 棍式下水分子（O 连两根非共线键）补 junction cap，避免 V 形缺口看似断开
+if (fs.existsSync(path.join(here, '..', 'atest', 'com', 'test0000.com'))) {
+  if (await boot(`${BASE}/index.html?load=/atest/com/test0000.com`)) {
+    const cap = await ev(`(() => {
+      const V = __viewer;
+      V.state.molMode = 'stick'; V.buildMolecule();
+      let n = 0;
+      V.S.root.traverse(o => { if (o.isInstancedMesh && o.name.startsWith('atoms-ball-')) n += o.count; });
+      const got = n;
+      V.state.molMode = 'bs'; V.buildMolecule();
+      return { n: got };
+    })()`);
+    check('棍式：所有原子都有与键相切的球（水分子 3 个）',
+      cap.n === 3, JSON.stringify(cap));
+  }
+}
+
 // Gaussian 输入格式（.gjf / .com）：笛卡尔 + Z-matrix 经 UI 载入路径
 if (fs.existsSync(path.join(here, '..', 'atest', '_tmp'))) {
   const fdir = path.join(here, '..', 'atest', '_tmp');

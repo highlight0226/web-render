@@ -127,13 +127,32 @@ export function sniffGJF(text) {
     // 电荷自旋：常规 2 个整数；ONIOM/QMMM 多层为 N 组整数
     if (/^[+-]?\d+(?:\s*[, ]\s*[+-]?\d+){1,31}$/.test(lines[i].trim())) { ci = i; break; }
   }
-  if (ci < 0) return bad('未找到「电荷 自旋」整数行');
+  // Restart 作业：没有电荷自旋行、几何来自 rwf 文件（排除 Opt=Restart / Freq=Restart 选项写法）
+  if (ci < 0) {
+    const routeAll = lines.slice(0, 40).join(' ');
+    if (/\bgeom\s*=?\s*\(?[^)\n]*\b(allcheck|check)\b/i.test(routeAll))
+      return bad('Geom=Check/AllCheck：坐标来自 checkpoint 文件，输入中无坐标');
+    if (splitGJF(routeAll).some(x => /^restart$/i.test(x)))
+      return bad('Restart 作业：几何来自 rwf 文件，输入中无坐标');
+    return bad('未找到「电荷 自旋」整数行');
+  }
+  // Geom=ModelA/ModelB 的 short formula matrix 里没有真实坐标（如 `o h h`），
+  // 坐标由 Gaussian 现场生成，查看器无法还原 → 明确拒绝（GaussView 同样不支持）。
+  const routeBeforeCS = lines.slice(0, ci).join(' ');
+  // 官网四种写法都要认：Geom=ModelA、Geom=(ModelA,Print)、Geom(ModelA)、Geom(ModelA,Print)
+  if (/\bgeom\s*=?\s*\(?[^)\n]*\bmodel[ab]\b/i.test(routeBeforeCS))
+    return bad('Geom=ModelA/ModelB 无真实坐标（仅短式矩阵），本查看器不支持');
+  // Geom=Check / Geom=AllCheck：坐标（及电荷/基组）从 checkpoint 读取，输入里没有分子规格
+  if (/\bgeom\s*=?\s*\(?[^)\n]*\b(allcheck|check)\b/i.test(routeBeforeCS))
+    return bad('Geom=Check/AllCheck：坐标来自 checkpoint 文件，输入中无坐标');
   for (let i = ci + 1; i < Math.min(lines.length, ci + 12); i++) {
     const t = lines[i].trim();
     if (!t || t === '-' || t.startsWith('!')) continue;
     if (/^tv\b/i.test(t)) continue;                    // PBC 平移向量
     const p = splitGJF(t);
     if (!parseAtomLabel(p[0])) return bad(`坐标节首行「${t.slice(0, 30)}」不像原子行`);
+    // 单原子体系（如 test0141 只有一个 N）：整行只有元素符号，没有坐标也合法
+    if (p.length === 1) return { ok: true, chargeSpinLine: ci };
     for (let k = i; k < Math.min(lines.length, i + 4); k++) {
       const q = splitGJF(lines[k]);
       if (q.length > 1 && (isNum(q[1]) || /^[A-Za-z_]/.test(q[1]))) return { ok: true, chargeSpinLine: ci };
@@ -206,16 +225,50 @@ function zmatrixToCartesian(rows) {
   const atoms = [];
   const deg = (d) => d * Math.PI / 180;
   for (let i = 0; i < rows.length; i++) {
-    const { Z, vals, cart, alternate } = rows[i];
+    const { Z, vals, cart, formatCode } = rows[i];
     if (cart) { atoms.push({ Z, xyz: cart }); continue; }   // 混合输入中的笛卡尔行（绝对坐标）
     if (i === 0) { atoms.push({ Z, xyz: [0, 0, 0] }); continue; }
     const r1 = vals[0];
     if (!r1 || !Number.isFinite(r1.v)) return null;
-    if (i === 1) { atoms.push({ Z, xyz: [r1.v, 0, 0] }); continue; }
+    // 第 2 个原子：距 ref1 为 r，方向任取（世界 +x）。ref1 未必是原点（混合输入/Z-matrix 不按
+    // 行序引用时），必须从 ref1 实际位置出发 —— 旧代码写死原点会把原子放错地方。
+    if (i === 1) {
+      const p1 = atoms[r1.ref >= 0 ? r1.ref : 0];
+      if (!p1) return null;                              // 引用尚未定义的原子
+      atoms.push({ Z, xyz: [p1.xyz[0] + r1.v, p1.xyz[1], p1.xyz[2]] });
+      continue;
+    }
+    // 第 3 个原子：距 ref1 为 r、与 ref1→ref2 夹角 θ，落在该平面内（φ=0）。
+    // 同样必须用 ref1/ref2 的真实位置构造局部坐标系。
     if (i === 2) {
       const a = deg(vals[1]?.v);
       if (!Number.isFinite(a)) return null;
-      atoms.push({ Z, xyz: [r1.v * Math.cos(a), r1.v * Math.sin(a), 0] });
+      const a1 = atoms[r1.ref >= 0 ? r1.ref : 0];
+      if (!a1) return null;                              // ref1 尚未定义
+      // ref2 无效或指向自身（前向/自引用）时退化为「只有 ref1」：沿 +x 放 r。
+      // 真实文件不会这么写，但容错可避免整个文件因一行坏数据失败。
+      const a2 = atoms[vals[1].ref >= 0 ? vals[1].ref : 0];
+      if (!a2 || a2 === a1) {
+        atoms.push({ Z, xyz: [a1.xyz[0] + r1.v, a1.xyz[1], a1.xyz[2]] });
+        continue;
+      }
+      const p1 = a1.xyz, p2 = a2.xyz;
+      let z = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
+      const zl = Math.hypot(...z);
+      if (zl < 1e-12) return null;
+      z = z.map(v => v / zl);
+      // 垂直于 z 的稳定方向 x̂（优先世界 +x，退化时用 +y）
+      let x = Math.abs(z[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+      const xd = x[0] * z[0] + x[1] * z[1] + x[2] * z[2];
+      x = x.map((v, k) => v - xd * z[k]);
+      const xl = Math.hypot(...x);
+      x = x.map(v => v / xl);
+      const sr = r1.v * Math.sin(a), cr = r1.v * Math.cos(a);
+      atoms.push({ Z, xyz: [
+        p1[0] + sr * x[0] + cr * z[0],
+        p1[1] + sr * x[1] + cr * z[1],
+        p1[2] + sr * x[2] + cr * z[2],
+      ] });
       continue;
     }
     const i1 = r1.ref, rVal = r1.v;
@@ -225,7 +278,8 @@ function zmatrixToCartesian(rows) {
     const p1 = atoms[i1].xyz, p2 = atoms[i2].xyz, p3 = atoms[i3].xyz;
     // Alternate Z-matrix 格式（官网：格式码 1）：第三个分量是相对 ref3 的**第二个键角**，
     // 不是二面角。新原子到 ref1 距离 r、与 ref1-ref2 夹角 θ1、与 ref1-ref3 夹角 θ2（三球交汇）。
-    if (alternate) {
+    if (formatCode === '1' || formatCode === '-1') {
+      const altSign = formatCode === '-1' ? -1 : 1;
       let z = [p2[0]-p1[0], p2[1]-p1[1], p2[2]-p1[2]];
       const zl = Math.hypot(...z);
       if (zl < 1e-12) return null;
@@ -248,7 +302,7 @@ function zmatrixToCartesian(rows) {
       const sx = Math.sqrt(Math.max(0, 1 - cz*cz));
       const ux = sx > 1e-9 ? (c2 - c1*cz) / sx : 0;
       const uy2 = Math.max(0, 1 - c1*c1 - ux*ux);
-      const uy = Math.sqrt(uy2);   // 两解（±），取 + 与常规 Z-matrix 一致性
+      const uy = altSign * Math.sqrt(uy2);  // ±1 格式码 = 两个镜像解
       const loc = [rVal*ux, rVal*uy, rVal*c1];
       atoms.push({ Z, xyz: [
         p1[0] + loc[0]*xp[0] + loc[1]*yp[0] + loc[2]*z[0],
@@ -292,99 +346,252 @@ function zmatrixToCartesian(rows) {
  */
 function collectHeader(lines) {
   const link0 = [], route = [];
-  let inRoute = false;
+  let inRoute = false, inLink0 = false;
   for (const L of lines) {
     const t = L.trim();
-    if (t.startsWith('%')) { link0.push(t); inRoute = false; continue; }
-    if (t.startsWith('#')) { route.push(t); inRoute = true; continue; }
-    if (inRoute && t) { route[route.length - 1] += ' ' + t; continue; }
-    if (t && link0.length && !t.startsWith('%')) break;
+    if (t.startsWith('%')) { link0.push(t); inLink0 = true; inRoute = false; continue; }
+    if (t.startsWith('#')) { route.push(t); inRoute = true; inLink0 = false; continue; }
+    if (!t) { inRoute = false; inLink0 = false; continue; }   // 空行结束 Link 0 / 路由节
+    if (inRoute) { route[route.length - 1] += ' ' + t; continue; }
+    if (inLink0) continue;                                    // Link 0 后的标题行
+    break;                                                    // 已进入标题/分子说明
   }
   return { link0, route: route.map(s => s.trim()) };
 }
 
 /**
+
+/**
+ * 按 `--Link1--` 分作业块（官网：每个作业从 Link 0 重新开始）。
+ * 只解析第一个作业块的分子规格；其余块的分子规格不参与（查看器一次显示一个结构）。
+ */
+function splitJobs(lines) {
+  const jobs = []; let cur = [];
+  for (const l of lines) {
+    if (/^--\s*link1\s*--$/i.test(l.trim())) { jobs.push(cur); cur = []; }
+    else cur.push(l);
+  }
+  if (cur.some(l => l.trim())) jobs.push(cur);
+  return jobs;
+}
+
+/** 坐标行：首 token 是合法原子标签 / 原子序数 / `-` 占位 */
+function isAtomLine(p) {
+  if (!p.length) return false;
+  if (p[0] === '-') return true;
+  return !!parseAtomLabel(p[0]);
+}
+
+/** 变量定义行（严格结尾，避免把 `H 1 0.96` 坐标行误判） */
+function isVarLine(t) { return VAR_DECL_RE.test(t) || VAR_DRIFT_RE.test(t); }
+
+/** Connectivity 行：整数 + 若干 (整数 浮点) 对；孤立原子只写一个整数 */
+function isConnLine(p) {
+  if (!p.length || !/^\d+$/.test(p[0])) return false;
+  if (p.length === 1) return true;
+  if ((p.length - 1) % 2 !== 0) return false;
+  for (let k = 1; k < p.length; k += 2) {
+    if (!/^\d+$/.test(p[k]) || !isNum(p[k + 1])) return false;
+  }
+  return true;
+}
+
+/**
+ * 电荷自旋行之后的内容分类。**严格边界**（见 docs/GAUSSIAN_INPUT.md §3.8）：
+ *   · 坐标行 = 第一个空行之前的全部合法原子行，**连续收集、不跳过**；
+ *   · 空行之后进入附加区：变量段 / Connectivity / 其余（未识别一律记 warning，不静默丢弃）。
+ * @returns {{coordLines:string[], tvLines:number[][], varLines:string[], connLines:string[],
+ *            unknown:{line:string,no:number,reason:string}[]}}
+ */
+function classifyBody(lines, from, geomConn) {
+  const out = { coordLines: [], tvLines: [], varLines: [], connLines: [], unknown: [], tailExtra: 0 };
+  let sawCoord = false, tail = false;
+  for (let i = from; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (!t) { if (sawCoord) tail = true; continue; }
+    if (/^%|^#|^--|^\$\$/.test(t)) break;          // 下一个作业块 / 输入结束
+    if (t.startsWith('!')) continue;                // 注释行
+    const p = splitGJF(t);
+    // PBC 平移向量（电荷自旋后、坐标前，1~3 行）
+    if (/^tv$/i.test(p[0]) && !tail) {
+      out.tvLines.push(p.slice(1, 4).map(x => toNum(x)));
+      sawCoord = true; continue;
+    }
+    // 变量/常数段标签（可不前置空行）
+    if (/^(Variables?|Constants?)\s*:?\s*$/i.test(t)) { tail = true; continue; }
+    if (!tail) {
+      // 坐标区：只收合法原子行，**连续**
+      if (isAtomLine(p)) { out.coordLines.push(t); sawCoord = true; continue; }
+      out.unknown.push({ line: t, no: i + 1, reason: '坐标节里出现无法识别的行' });
+      continue;
+    }
+    // 附加区
+    if (isVarLine(t)) { out.varLines.push(t); continue; }
+    // 连接表只在 Geom=Connectivity 声明时才解析：否则 `2 1 3` / `5 6` 这类
+    // ModRedundant 行会被误当成连接（造出错误键）。
+    if (geomConn && isConnLine(p)) { out.connLines.push(t); continue; }
+    out.tailExtra++;                               // 附加节本就不解析（ModRedundant/NBO 等），只计数
+  }
+  return out;
+}
+
+/**
+ * 解析一行坐标，统一判据（docs/GAUSSIAN_INPUT.md §3.6）。
+ * 返回 { Z, label, cart? } 或 { Z, label, vals, formatCode }；无法解析返回 null 并记 warning。
+ */
+function parseCoordLine(p, vars, nat, labelMap, lineNo, warnings, SCALE) {
+  const label = parseAtomLabel(p[0]);
+  if (!label) { warnings.push(`第 ${lineNo} 行无法识别元素「${p[0]}」`); return null; }
+  const num = (tok) => resolveZVal(tok, vars);
+
+  // 1) 符号笛卡尔：格式码 0 或 -1（MM 电荷码），后跟 3 个坐标
+  if ((p[1] === '0' || p[1] === '-1') && p.length >= 5) {
+    const xyz = [p[2], p[3], p[4]].map(t => num(t) * SCALE);
+    if (!xyz.every(Number.isFinite)) { warnings.push(`第 ${lineNo} 行符号笛卡尔坐标无法求值：${p.join(' ')}`); return null; }
+    return { Z: label.Z, label, cart: xyz, tailFrom: 5 };
+  }
+  // 2) 单原子（Z-matrix 首行或单原子体系）
+  if (p.length === 1) return { Z: label.Z, label, cart: [0, 0, 0], tailFrom: 1 };
+  // 3) 标准 4 字段笛卡尔
+  if (p.length === 4) {
+    const xyz = [p[1], p[2], p[3]].map(t => num(t) * SCALE);
+    if (xyz.every(Number.isFinite)) return { Z: label.Z, label, cart: xyz, tailFrom: 4 };
+    warnings.push(`第 ${lineNo} 行笛卡尔坐标无法求值：${p.join(' ')}`);
+    return null;
+  }
+  // 4) Z-matrix：引用位是「整数行号或标签」、与数值成对；末尾可再跟格式码（故字段数可为奇/偶）
+  const isRefTok = (tok) => /^\d+$/.test(tok) || !!(labelMap && labelMap.has(String(tok).toLowerCase()));
+  if (isRefTok(p[1]) && p.length >= 3) {
+    const vals = []; let consumed = 1;
+    for (let k = 1; k + 1 < p.length && vals.length < 3; k += 2) {
+      if (!isRefTok(p[k])) break;
+      const v = num(p[k + 1]);
+      vals.push({ v: v * (vals.length === 0 ? SCALE : 1), ref: refOf(p[k], nat, labelMap) });
+      consumed = k + 2;
+    }
+    if (vals.length) {
+      let formatCode = null;
+      const fc = p[consumed];
+      if (fc === '0' || fc === '1' || fc === '-1') { formatCode = fc; consumed++; }
+      return { Z: label.Z, label, vals, formatCode, tailFrom: consumed };
+    }
+  }
+  // 5) 小数开头的笛卡尔（MM 原子类型 + 3 坐标 + 尾部）
+  if (p.length >= 4) {
+    const xyz = [p[1], p[2], p[3]].map(t => num(t) * SCALE);
+    if (xyz.every(Number.isFinite)) return { Z: label.Z, label, cart: xyz, tailFrom: 4 };
+  }
+  warnings.push(`第 ${lineNo} 行既不像 Cartesian 也不像 Z-matrix：${p.join(' ')}`);
+  return null;
+}
+
+/**
  * 解析 Gaussian 输入文件 → viewer 结构记录（molResult 形状）。
+ * 流程：按 --Link1-- 分块 → 常规作业分节（Link0/路由/标题/电荷自旋/坐标+附加）→
+ *       逐行严格解析坐标 → 语法校验（不合语法进 warnings，不静默漏过）。
+ * 详见 docs/GAUSSIAN_INPUT.md。
  */
 export function readGJF(text, name) {
   const sn = sniffGJF(text);
   if (!sn.ok) throw new Error(`Gaussian 输入解析失败：${sn.reason}`);
-  const lines = text.split(/\r?\n/);
+  const allLines = text.split(/\r?\n/);
+  const jobs = splitJobs(allLines);
+  const lines = jobs[0] || allLines;                 // 只取第一个作业块
+
   const { link0, route } = collectHeader(lines);
   const routeText = route.join(' ');
-  const oniom = /oniom\s*\(/i.test(routeText);
+  const oniom = /oniom\s*=?\s*\(/i.test(routeText);   // ONIOM(...) 与 ONIOM=(...) 两种写法
+  const geomConn = /\bgeom\s*=?\s*\(?[^)\n]*\bconnect/i.test(routeText);
   // Gaussian 默认长度 Å；units=bohr/au 时坐标与 TV 都要转 Å（与 cube_reader 一致）
   const unitsBohr = /units\s*=\s*(bohr|au)\b/i.test(routeText);
   const SCALE = unitsBohr ? BOHR2ANG : 1;
 
-  // 电荷/自旋：每组两个整数（ONIOM 多层可多组）
-  const csTokens = splitGJF(lines[sn.chargeSpinLine]);
+  // 电荷/自旋：每组两个整数（ONIOM 多层可多组）。行号相对 job 块。
+  const warnings = [];
+  const csLine = lines[sn.chargeSpinLine] || '';
+  const csTokens = splitGJF(csLine);
   const chargeSpinPairs = [];
   for (let i = 0; i + 1 < csTokens.length; i += 2) {
-    chargeSpinPairs.push([parseInt(csTokens[i], 10), parseInt(csTokens[i+1], 10)]);
+    const q = parseInt(csTokens[i], 10), m = parseInt(csTokens[i + 1], 10);
+    if (Number.isFinite(q) && Number.isFinite(m)) chargeSpinPairs.push([q, m]);
   }
+  if (!chargeSpinPairs.length) warnings.push(`电荷自旋行无法解析：${csLine.trim()}`);
   const [charge, mult] = chargeSpinPairs[0] || [0, 1];
 
-  // 坐标节 + 变量段
-  const coordLines = [], tvLines = [], tailLines = [];
-  let seenCoord = false, varSection = false, tail = false;
-  for (let i = sn.chargeSpinLine + 1; i < lines.length; i++) {
-    const t = lines[i].trim();
-    if (!t) { if (seenCoord) tail = true; continue; }
-    if (/^%|^#|^--|^\$\$/.test(t)) break;
-    if (t.startsWith('!')) continue;
-    const p = splitGJF(t);
-    // PBC 平移向量 TV：紧跟分子说明（无空行），1/2/3 行表示 1D/2D/3D 周期
-    if (/^tv\b/i.test(p[0]) && !tail) { tvLines.push(p.slice(1, 4).map(t => toNum(t) * SCALE)); seenCoord = true; continue; }
-    if (/^(Variables?|Constants?)\s*:?\s*$/i.test(t)) { varSection = true; tail = true; continue; }
-    // 带括号参数的原子标签（C(Iso=13,...)）含 '=' 与 ','，不能当变量行
-    const varLine = !p[0].includes('(') && (VAR_DECL_RE.test(t) || /^[A-Za-z_][\w()+-]*\s*=/i.test(t));
-    const atomLike = (t === '-' || !!parseAtomLabel(p[0]) || (/^\d+$/.test(p[0]) && +p[0] >= 1 && +p[0] <= 118))
-      && !varLine;
-    if (!varSection && atomLike && !tail) { coordLines.push(t); seenCoord = true; }
-    else if ((varSection || tail) && (VAR_DECL_RE.test(t) || VAR_DRIFT_RE.test(t))) tailLines.push(t);
-    else break;
-  }
+  // 分节：坐标 / TV / 变量 / Connectivity / 未识别
+  const cls = classifyBody(lines, sn.chargeSpinLine + 1, geomConn);
+  const coordLines = cls.coordLines;
+  const tvLines = cls.tvLines.map(v => v.map(x => x * SCALE));
   if (!coordLines.length) throw new Error('Gaussian 输入解析失败：没有坐标行');
-  const vars = parseGaussianVars(tailLines);
+  for (const u of cls.unknown) warnings.push(`第 ${u.no} 行${u.reason}：${u.line}`);
+  const tailExtra = cls.tailExtra;
 
-  // Cartesian 判据（官网：笛卡尔是 Z-matrix 的特例，可带格式码 0）：
-  //   普通：元素 x y z          → 坐标 p[1..3]
-  //   带格式码：元素 0 x y z     → 坐标 p[2..4]（0 是普通 Z-matrix 格式码）
-  //   坐标可为变量（V1 / -V1），用 resolveZVal 代入。
-  const cartRows = coordLines.map(l => {
-    const p = splitGJF(l);
-    const coordAt = [1, 2, 3];
-    let ci = 1;
-    // 官网：元素后的整数 0 表示后续是（符号）笛卡尔坐标。
-    // 普通笛卡尔可带 ONIOM 层标记等尾部字段（C -0.006 0 0.06 H）→ 坐标是前 3 个数值。
-    // Z-matrix 的引用是整数、字段成对（H 1 0.96 2 109.47）→ 排除。
-    const symbolicCart = p[1] === '0' && p.length >= 5;
-    if (symbolicCart) ci = 2;
-    const raw = p.slice(ci, ci + 3);
-    const vals = raw.map(t => resolveZVal(t, vars) * SCALE);
-    const refLike = /^\d+$/.test(p[ci] || '') && p.length > ci + 3;   // 整数引用 + 成对字段 → Z-matrix
-    const ok = !refLike && raw.length === 3 && vals.every(Number.isFinite);
-    return { p, isCart: ok, ci, vals };
+  const vars = parseGaussianVars(cls.varLines);
+
+  // Geom=Connectivity 显式键表（官网：原子 邻居 键级 ...）→ 0-based bond
+  const explicitBonds = [];
+  if (cls.connLines.length) {
+    for (const l of cls.connLines) {
+      const p = splitGJF(l);
+      const ci = parseInt(p[0], 10) - 1;
+      for (let k = 1; k + 1 < p.length; k += 2) {
+        const cj = parseInt(p[k], 10) - 1, order = toNum(p[k + 1]);
+        if (ci < 0 || cj < 0 || ci === cj || !Number.isFinite(order)) continue;
+        explicitBonds.push({ i: Math.min(ci, cj), j: Math.max(ci, cj), order, type: 'explicit' });
+      }
+    }
+  }
+
+  // 逐行解析坐标（引用标签映射：标签 → 0-based 行索引）
+  const nat = coordLines.length;
+  const labelMap = new Map();
+  coordLines.forEach((l, idx) => {
+    const first = splitGJF(l)[0];
+    if (first && first !== '-') labelMap.set(first.toLowerCase(), idx);
   });
-  const isCart = cartRows.every(r => r.isCart);
+  const rows = [];
+  for (let i = 0; i < coordLines.length; i++) {
+    const p = splitGJF(coordLines[i]);
+    const r = parseCoordLine(p, vars, nat, labelMap, i + 1, warnings, SCALE);
+    if (r) rows.push({ ...r, p, meta: parseTail(p, r.tailFrom) });
+  }
+  if (!rows.length) throw new Error('Gaussian 输入解析失败：所有坐标行都无法解析');
 
-  // 每条坐标行的尾部元数据（ONIOM layer / link atom / bonded-to / scale factors）
-  const atomMeta = [];
+  // 有任一行是 Z-matrix → 整体走内坐标转换（笛卡尔行作为绝对值落位）
+  const allCart = rows.every(r => r.cart);
+  let atoms;
+  if (allCart) {
+    atoms = rows.map((r, i) => ({
+      Z: r.Z, xyz: r.cart,
+      gjfMeta: { ...r.label, ...r.meta, line: i + 1 },
+    }));
+  } else {
+    const built = zmatrixToCartesian(rows);
+    if (!built) throw new Error('Gaussian 输入解析失败：Z-matrix 内坐标无法转换为笛卡尔坐标');
+    atoms = built.map((a, i) => ({
+      ...a,
+      gjfMeta: { ...(rows[i].label || {}), ...(rows[i].meta || {}),
+        ...(rows[i].formatCode ? { formatCode: rows[i].formatCode } : {}), line: i + 1 },
+    }));
+    if (built.length !== rows.length) warnings.push('Z-matrix 转换后原子数与坐标行数不一致');
+  }
+
+  if (!allCart) warnings.push('Z-matrix（内坐标）已转换为笛卡尔坐标（Å）');
+
+  // 每条坐标行的尾部元数据（ONIOM layer / link atom / bonded-to / scale factors / 片段号）
   function parseTail(p, from) {
     const rest = p.slice(from);
     const meta = { layer: 'H', linkAtom: null, bondedTo: null, scaleFactors: null };
     if (!rest.length) return meta;
     const li = rest.findIndex(x => LAYER_RE.test(x));
     if (li < 0) {
-      // 非 ONIOM 行但有多余字段（如 MM 参数）：原样保留，不解释
-      if (rest.length) meta.extra = rest.slice();
+      // 非 ONIOM 行但有多余字段（MM 参数 / Counterpoise 片段号）：原样保留
+      meta.extra = rest.slice();
       return meta;
     }
     meta.layer = layerOf(rest[li]);
     const after = rest.slice(li + 1);
     if (after.length) {
-      // link-atom（可含类型/电荷），bonded-to（数字或标签），scale factors（至多 3 个数值）
       let k = 0;
       if (after[k] && !isNum(after[k])) {
         const la = parseAtomLabel(after[k]);
@@ -403,88 +610,32 @@ export function readGJF(text, name) {
     return meta;
   }
 
-  let atoms;
-  if (isCart) {
-    atoms = [];
-    for (let idx = 0; idx < cartRows.length; idx++) {
-      const r = cartRows[idx], p = r.p;
-      const label = parseAtomLabel(p[0]);
-      if (!label) throw new Error(`Gaussian 输入解析失败：未知元素「${p[0]}」`);
-      const meta = parseTail(p, r.ci + 3);
-      atoms.push({ Z: label.Z, xyz: r.vals, gjfMeta: { ...label, ...meta, line: idx + 1 } });
-    }
-  } else {
-    const labelMap = new Map();
-    coordLines.forEach((l, idx) => {
-      const first = splitGJF(l)[0];
-      if (first && first !== '-') labelMap.set(first.toLowerCase(), idx);
-    });
-    const rows = coordLines.map(l => {
-      const p = splitGJF(l);
-      const label = parseAtomLabel(p[0]);
-      const vals = [];
-      // 混合输入：某行直接给出 3 个坐标值（可含变量）→ 当作笛卡尔绝对坐标
-      // 仅「元素 + 恰好 3 个坐标」才算笛卡尔行；Z-matrix 行有 5/7 个字段（引用/值成对）不会命中
-      const zCartCI = p[1] === '0' && p.length >= 5 ? 2 : 1;
-      if (p.length === 4 || (p[1] === '0' && p.length === 5)) {
-        const raw = p.slice(zCartCI, zCartCI + 3).map(t => resolveZVal(t, vars) * SCALE);
-        if (raw.every(Number.isFinite)) return {
-          Z: label ? label.Z : 0, vals: [], cart: raw, label,
-          meta: parseTail(p, zCartCI + 3),
-        };
-      }
-      // 按官网：引用/数值成对出现（最多 3 对），其后可选单个格式码 0（普通）或 1（alternate 双键角），
-      // 格式码之后才是 ONIOM 层标记等额外参数。
-      let alternate = false, consumed = 1;
-      for (let k = 1; k + 1 < p.length && vals.length < 3; k += 2) {
-        // 引用/数值对；格式码在循环之后单独识别（引用号本身也可能是 0/1，不能在此 break）
-        const val = resolveZVal(p[k+1], vars);
-        vals.push({ v: val * (vals.length === 0 ? SCALE : 1), ref: refOf(p[k], coordLines.length, labelMap) });
-        consumed = k + 2;
-      }
-      if (p[consumed] === '0' || p[consumed] === '1') {
-        alternate = p[consumed] === '1'; consumed++;
-      }
-      return { Z: label ? label.Z : 0, vals, label, alternate, meta: parseTail(p, consumed) };
-    });
-    const built = zmatrixToCartesian(rows);
-    if (!built) throw new Error('Gaussian 输入解析失败：Z-matrix 内坐标无法转换为笛卡尔坐标');
-    atoms = built.map((a, i) => ({
-      ...a,
-      gjfMeta: { ...(rows[i].label || {}), ...(rows[i].meta || {}), line: i + 1 },
-    }));
-  }
-
-  // warnings 只保留用户需要知道的格式限制，不显示计算元数据
-  const warnings = [];
-  if (!isCart) warnings.push('Z-matrix（内坐标）已转换为笛卡尔坐标（Å）');
-
   return {
     name,
     atoms,
     dims: [1, 1, 1],
     origin: [0, 0, 0],
-    axes: [[0,0,0],[0,0,0],[0,0,0]],
     vol: new Float32Array(0),
     n: 0,
     inBohr: false,                 // 内部已转 Å（cube_reader 同约定）
     hasGrid: false,
-    // PBC：TV 行给出平移向量（Å；若 route 含 units=bohr 则需换算）
     hasCell: tvLines.length > 0,
-    axes: tvLines.length ? [...tvLines, ...Array(3 - tvLines.length).fill([0,0,0])] : [[0,0,0],[0,0,0],[0,0,0]],
+    axes: tvLines.length ? [...tvLines, ...Array(3 - tvLines.length).fill([0, 0, 0])] : [[0, 0, 0], [0, 0, 0], [0, 0, 0]],
     cell: null,
-    bondOrderSource: 'none',
-    // 全部语法信息存这里，不显示
+    bonds: explicitBonds.length ? explicitBonds : null,
+    bondOrderSource: explicitBonds.length ? 'explicit' : 'none',
     gaussian: {
       charge, mult, chargeSpinPairs, link0, route, oniom,
-      cartesian: isCart,
+      cartesian: allCart,
       translationVectors: tvLines, unitsBohr,
-      vars: Object.fromEntries(vars),          // {name: {value, steps, stepSize, constant, section}}
+      vars: Object.fromEntries(vars),
+      jobCount: jobs.length,
       layers: atoms.reduce((m, a) => { const l = a.gjfMeta?.layer || 'H'; (m[l] ??= []).push(a.gjfMeta.line); return m; }, {}),
     },
     warnings,
   };
 }
+
 
 // 变量声明正则（严格结尾：坐标行 `H 1 0.96` 不能误判为变量）
 const VAR_DECL_RE = /^[A-Za-z_][\w()+-]*\s*(=|\s)\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[EeDd][+-]?\d+)?([,;]|$)/;

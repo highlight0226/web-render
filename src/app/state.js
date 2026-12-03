@@ -131,6 +131,14 @@ export const MOL_DISP_DEFAULTS = {
   frameLoop: true,
   cellMode: 'params',
   atomWrap: 'off',
+  // 分层显示（模仿 GaussView：H 球棍 / M 管状 / L 线框），只对含层标记的文件生效
+  oniomLayers: false,
+  layerIdx: 0,                     // 当前编辑的层：0=H, 1=M, 2=L
+  layerModes: {                    // 每层独立的显示模式与尺寸（GaussView 风格默认值）
+    H: { molMode:'bs',    ballScale:1.35, bondRadius:0.13, visible:true },
+    M: { molMode:'stick', ballScale:1.35, bondRadius:0.13, visible:true },
+    L: { molMode:'line',  ballScale:1.35, bondRadius:0.13, visible:true },
+  },
   // 周期性镜像：每轴 [负向镜像数, 正向镜像数]，含 0 即单元本身（每分子独立）
   molP: { xLo: 0, xHi: 0, yLo: 0, yHi: 0, zLo: 0, zHi: 0 },
 };
@@ -164,7 +172,11 @@ export function paneDisp(pane) {
 /** 新建子窗口时用来继承「当前窗口」的窗口级设置 */
 export function currentDisp() { return { ...paneDisp() }; }
 
-const cloneMolDisp = (d) => ({ ...d, molP: { ...(d.molP || MOL_DISP_DEFAULTS.molP) } });
+const cloneMolDisp = (d) => ({
+  ...d,
+  molP: { ...(d.molP || MOL_DISP_DEFAULTS.molP) },
+  layerModes: Object.fromEntries(['H','M','L'].map(k => [k, { ...((d.layerModes || MOL_DISP_DEFAULTS.layerModes)[k]) }])),
+});
 
 /** 新建子窗口时继承「当前分子」的分子级设置（第一个 cube 会用它初始化自己的那份） */
 export function currentMolDisp() { return cloneMolDisp(activeMolDisp()); }
@@ -242,6 +254,59 @@ for (const k of MOL_P_KEYS) {
   });
 }
 Object.defineProperty(state, 'molP', { value: molPProxy, enumerable: true, configurable: true });
+
+// 分层显示：GUI 控件抓住的是稳定的 layerModesProxy 引用，内部按当前分子 + 当前编辑层路由。
+// 切分子/切层都不换对象，否则 lil-gui 会继续写旧层。
+export const LAYER_KEYS = ['H', 'M', 'L'];
+const layerModesProxy = {};
+for (const k of ['molMode', 'ballScale', 'bondRadius', 'visible']) {
+  Object.defineProperty(layerModesProxy, k, {
+    get() {
+      const d = activeMolDisp(), key = LAYER_KEYS[d.layerIdx || 0];
+      return (d.layerModes && d.layerModes[key] && d.layerModes[key][k]) ?? MOL_DISP_DEFAULTS.layerModes[key][k];
+    },
+    set(v) {
+      const d = activeMolDisp(), key = LAYER_KEYS[d.layerIdx || 0];
+      if (!d.layerModes) d.layerModes = cloneMolDisp(MOL_DISP_DEFAULTS).layerModes;
+      d.layerModes[key][k] = v;
+    },
+    enumerable: true, configurable: true,
+  });
+}
+Object.defineProperty(state, 'layerModes', { value: layerModesProxy, enumerable: true, configurable: true });
+
+// GUI 的显示模式/球大小/棍粗细控件：分层开启且文件可分层时读写当前层，否则读写全局 disp。
+// 做成稳定代理，控件装配后无需重建（切分子/切层自动跟随）。
+const layerUIProxy = {};
+for (const k of ['molMode', 'ballScale', 'bondRadius', 'visible']) {
+  Object.defineProperty(layerUIProxy, k, {
+    get() {
+      const d = activeMolDisp();
+      if (d.oniomLayers && hasLayers(currentCube())) return layerModesProxy[k];
+      // 非分层模式：visible 恒为 true（所有原子都显示），其余读全局 disp
+      return k === 'visible' ? true : d[k];
+    },
+    set(v) {
+      const d = activeMolDisp();
+      if (d.oniomLayers && hasLayers(currentCube())) layerModesProxy[k] = v;
+      else if (k === 'visible') { /* 非分层模式不可关闭，忽略 */ }
+      else d[k] = v;
+    },
+    enumerable: true, configurable: true,
+  });
+}
+Object.defineProperty(state, 'layerUI', { value: layerUIProxy, enumerable: true, configurable: true });
+
+/** 当前活动子窗口的「分子来源」cube */
+export function currentCube() {
+  const p = session.active;
+  return p ? p.cubes[p.molCube || 0] : null;
+}
+
+
+/** 分子是否可分层显示（含 ONIOM 层标记） */
+export function hasLayers(cube) { return !!(cube && cube.gaussian && cube.gaussian.oniom); }
+
 
 
 
@@ -342,8 +407,8 @@ export const BG_FITS = { '裁剪填满 cover': 'cover', '完整显示 contain': 
 export const PROJ_MODES = { '正交 Orthographic': 'ortho', '透视 Perspective': 'persp' };
 
 /** 显示模式：lil-gui 的 OptionController 用「键=标签、值=代码」→ 键必须可读、值必须是 buildMolecule 认识的代码 */
-export const MODES = { '球棍式': 'bs', '空间填充(CPK)': 'cpk', '棍式': 'stick', '线式': 'line' };
-export const MODE_NAMES = { bs: '球棍式', cpk: '空间填充(CPK)', stick: '棍式', line: '线式' };
+export const MODES = { '球棍式': 'bs', 'CPK': 'cpk', '棍式': 'stick', '线式': 'line' };
+export const MODE_NAMES = { bs: '球棍式', cpk: 'CPK', stick: '棍式', line: '线式' };
 
 /**
  * 键级来源（v1.14.0，验收 v1.11.0 ② 时新增；2026-11-13 简化为三档并收紧「基于文件」）：

@@ -19,9 +19,12 @@ import { buildCustomLookUI, setCustomVisible, atomLookOptions, bindAtomLookCtrl,
 import {
   state, MODES, BG_MODES, BG_DIRS, BG_FITS, PROJ_MODES, ATOM_COLORS, ATOM_LOOK_NAMES,
   RAMPS, ISO_PRESET_NAMES, ISO_PRESET_OPTIONS, CELL_MODES, BOND_ORDER_MODES, LOD_MODES, molDispFor,
+  hasLayers, currentCube, LAYER_KEYS,
 } from '../app/state.js';
 import { store, molOptions, gridOptions } from '../app/store.js';
 import { session } from '../app/session.js';
+
+const LAYER_LABEL = { H: '高层 H', M: '中层 M', L: '低层 L' };
 import { hooks } from '../app/hooks.js';
 import { status } from '../app/status.js';
 import { removeCurrentCube, loadExtraCube, setCubeCell, clearCubeCell, restoreCubeCell, gotoFrame,
@@ -135,16 +138,69 @@ export function buildGUI() {
   U.gui = gui;
 
   // ---------------------------------------------------------------- 分子
+  /** 控件锁定：棍式/线式锁球大小（球=键半径），CPK 锁棍粗细（CPK 无棍） */
+  U.syncMolSizeControls = function syncMolSizeControls() {
+    const mode = state.layerUI.molMode;
+    const ballLocked = (mode === 'stick' || mode === 'line');
+    if (U.ballScaleCtrl) {
+      if (ballLocked) U.ballScaleCtrl.disable(); else U.ballScaleCtrl.enable();
+      U.ballScaleCtrl.domElement.classList.toggle('locked', ballLocked);
+    }
+    const bondLocked = (mode === 'cpk');
+    if (U.bondRadiusCtrl) {
+      if (bondLocked) U.bondRadiusCtrl.disable(); else U.bondRadiusCtrl.enable();
+      U.bondRadiusCtrl.domElement.classList.toggle('locked', bondLocked);
+    }
+  };
+
+  /** 分层控件显隐：仅可分层文件显示开关；开关开时显示「编辑层」下拉 */
+  U.syncLayerControls = function syncLayerControls() {
+    const cube = currentCube(), can = hasLayers(cube);
+    const on = can && !!state.oniomLayers;
+    if (U.layerCtrl) U.layerCtrl.domElement.style.display = can ? '' : 'none';
+    if (U.layerIdxCtrl) U.layerIdxCtrl.domElement.style.display = on ? '' : 'none';
+    if (U.layerVisibleCtrl) U.layerVisibleCtrl.domElement.style.display = on ? '' : 'none';
+    if (!on || !cube || !cube.gaussian || !cube.gaussian.layers) return;
+    // 层选项按文件实际存在的层生成（如 0706 只有 H/M，不显示 L）
+    const present = Object.keys(cube.gaussian.layers).filter(k => ['H','M','L'].includes(k));
+    // 用 DOM 隐藏不存在的层选项（不能调 controller.options()——它会销毁并新建 controller）
+    const sel = U.layerIdxCtrl?.domElement?.querySelector('select');
+    if (sel) {
+      for (const o of sel.options) {
+        const k = LAYER_KEYS.find(k => LAYER_LABEL[k] === o.textContent);
+        o.hidden = !!k && !present.includes(k);
+      }
+    }
+    // 当前层不在文件里 → 回到第一层
+    const cur = LAYER_KEYS[state.layerIdx || 0];
+    if (present.length && !present.includes(cur)) state.layerIdx = LAYER_KEYS.indexOf(present[0]);
+  };
+
   U.molFolder = gui.addFolder('分子 Molecule');
   U.molFolder.add(state, 'molCube', molOptions()).name('分子来源').onChange(v => selectMolecule(v));
-  U.molFolder.add(state, 'molMode', MODES).name('显示模式').onChange(v => {
-    state.ballScale = (v === 'cpk') ? 0.85 : 1.35;   // CPK 用 vdW 半径，尺度不同
+  U.molModeCtrl = U.molFolder.add(state.layerUI, 'molMode', MODES).name('显示模式').onChange(v => {
+    state.layerUI.ballScale = (v === 'cpk') ? 0.85 : 1.35;   // CPK 用 vdW 半径，尺度不同
+    // 棍式/线式的球半径 = 该模式键半径（与元素无关、与键相切），球大小不可调
+    U.syncMolSizeControls();
     buildMolecule();
     hooks.refreshMolUI();
-    frameCamera();   // 切到更大的模式（cpk/球棍）后分子会超出紧凑取景视野 → 重新取景，避免"消失"
+    // 切显示模式不重新取景：保留用户当前视角（与周期设置一致）
   });
-  addFineTuneInline(U.molFolder.add(state, 'ballScale', 0.1, 3.0, 0.01).name('球大小').onFinishChange(buildMolecule).listen(), 0.05);
-  addFineTuneInline(U.molFolder.add(state, 'bondRadius', 0.02, 0.5, 0.005).name('棍粗细').onFinishChange(buildMolecule).listen(), 0.01);
+  // 分层显示（GaussView 风格）；仅对含层标记的文件出现，且默认开启
+  U.layerCtrl = U.molFolder.add(state, 'oniomLayers').name('分层显示')
+    .onChange(() => { U.syncLayerControls(); buildMolecule(); hooks.refreshMolUI(); }).listen();
+  U.layerIdxCtrl = U.molFolder.add(state, 'layerIdx',
+    { '高层 H': 0, '中层 M': 1, '低层 L': 2 }).name('编辑层')
+    .onChange(() => { hooks.refreshMolUI(); }).listen();
+  U.layerVisibleCtrl = U.molFolder.add(state.layerUI, 'visible').name('显示该层')
+    .onChange(() => { buildMolecule(); hooks.refreshMolUI(); }).listen();
+  U.ballScaleCtrl = U.molFolder.add(state.layerUI, 'ballScale', 0.1, 3.0, 0.01).name('球大小')
+    .onFinishChange(buildMolecule).listen();
+  addFineTuneInline(U.ballScaleCtrl, 0.05);
+  U.bondRadiusCtrl = U.molFolder.add(state.layerUI, 'bondRadius', 0.02, 0.5, 0.005).name('棍粗细')
+    .onFinishChange(buildMolecule).listen();
+  addFineTuneInline(U.bondRadiusCtrl, 0.01);
+  U.syncMolSizeControls();
   // 原子质感：预设（塑料/金属/玻璃/陶土/荧光）+ 自定义（选中即展开就地编辑面板）
   const atomLookCtrl = U.molFolder.add(state, 'atomLook', atomLookOptions())
     .name('原子质感').onChange(v => {
@@ -161,12 +217,9 @@ export function buildGUI() {
   U.atomLookCtrl = atomLookCtrl;
   bindAtomLookCtrl(atomLookCtrl);
   buildCustomLookUI(U.molFolder, U);
-  // 配色：球/棍是材质着色 → 就地改色（不重建几何）；线式是顶点色 → 必须重建
+  // 配色：所有模式（含线式的细棍）都是材质着色 → 就地改色，不重建几何
   U.molFolder.add(state, 'atomColor', ATOM_COLORS).name('原子配色').onChange(() => {
     updateAtomColor();
-    // 线式分子的颜色烘在顶点色里；同窗其它分子为 line 时也要重建，不能只看活动分子来源
-    const anyLine = store.cubes.some(c => (molDispFor(session.active, c) || {}).molMode === 'line');
-    if (anyLine) buildMolecule();
   });
   // 成键比例：共价半径和的倍数上限。调大能补上长一点的键（金属-金属、氢键争议键），
   // 调小能去掉勉强够得着的接触。改完必须重建（键的几何要重算）。
@@ -1404,6 +1457,8 @@ export function refreshMolCubeDropdown() {
 export function refreshMolUI() {
   if (!U.molFolder) return;
   for (const c of U.molFolder.controllers) c.updateDisplay();
+  if (U.syncLayerControls) U.syncLayerControls();
+  if (U.syncMolSizeControls) U.syncMolSizeControls();
   const lk = state.atomLook;
   setCustomVisible(lk === 'custom' || !!state.customSlots[lk]);
   syncAtomLookDeleteButton();

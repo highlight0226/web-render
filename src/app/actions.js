@@ -300,7 +300,9 @@ export async function adoptCubes(cubes, opts = {}) {
   for (const c of (cubes || [])) {
     store.cubes.push(c);
     initSymmetryState(c);
-    molDispFor(pane, c, template);
+    const d = molDispFor(pane, c, template);
+    // 可分层显示结构（ONIOM）：默认开启分层显示（GaussView 风格，用户可再关）
+    if (c.gaussian && c.gaussian.oniom) d.oniomLayers = true;
     added.push(c);
   }
   if (!added.length) return;
@@ -1168,6 +1170,7 @@ export async function rebuildAll(reframe = true) {
     buildMolecule();
     for (const e of store.isos) rebuildIsoNow(e);
     hooks.refreshMolCubeDropdown();
+    hooks.refreshMolUI();              // 分层控件按当前文件是否可分层显隐、尺寸控件按层锁定
     hooks.rebuildIsoGUI();
     hooks.refreshCellUI();
     hooks.refreshBZUI();

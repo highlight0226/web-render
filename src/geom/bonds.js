@@ -252,7 +252,7 @@ export const AROM_INSET = 1.15;
  *   由 `bond_order.js::ringDirs()` 给出「指向环心」的方向、再由调用方与 perp 对比符号得到。
  *   不给时退回 +1（单侧）。
  */
-export function bondStrands(a, b, order, type, sep, perp, sides) {
+export function bondStrands(a, b, order, type, sep, perp, sides, layout) {
   let p = perp;
   if (p) {
     // 指定方向也必须严格垂直于键轴（跨周期截断键会换方向，旧 perp 可能不再垂直）
@@ -273,6 +273,21 @@ export function bondStrands(a, b, order, type, sep, perp, sides) {
   // 常数取自化学绘图的观感（两股加起来 ≈ 单股宽的 1.6 倍，不会糊成一根粗棒）。
   const rMulti = (cnt) => (cnt >= 3 ? 0.62 : (cnt === 2 ? 0.78 : 1));
   const mk = (t, dash, cnt) => ({ off: [p[0] * t, p[1] * t, p[2] * t], dash, rScale: rMulti(cnt) });
+  // 双键两种画法：
+  //   · 'axis-side'（棍式/线式）：第一股留在键轴（单键位置，被原子球覆盖），
+  //     第二股偏 `s * AROM_INSET`（同芳香键内圈）。只有偏移股需要端帽。
+  //   · 'symmetric'（球棍式，默认）：两股对称偏 ±s/2。球棍式的原子球很大（元素半径×scale），
+  //     两股都埋在球里，不需要任何端帽，也不必为了封口改变经典画法。
+  const DBL_OFF = s * AROM_INSET;
+  // axis-side 的双键两股：
+  //   · 第一股在键轴上（就是单键该在的位置）→ **与单键同粗**（rScale=1），
+  //     它的封口球就是原子位置那颗，球与股严格相切；
+  //   · 第二股平移到旁边 → 收细到 0.78×，它的端帽也是 0.78×，同样与股相切。
+  //   两股粗细不同、两颗球大小也不同，但各自贴合（此前两股都缩细，导致第一股"球比股粗"）。
+  const mkFull = (t, dash) => ({ off: [p[0] * t, p[1] * t, p[2] * t], dash, rScale: 1 });
+  const dblStrands = (dash) => (layout === 'axis-side')
+    ? [mkFull(0, dash), mk(DBL_OFF, dash, 2)]
+    : [mk(-s / 2, dash, 2), mk(s / 2, dash, 2)];
   if (type === 'mixed' || type === 'aromatic') {
     if (n === 1) {
       // 芳香键（与「强制一实一虚」共用）：**实线留在键轴上**、虚线朝**环内侧**偏移。
@@ -293,14 +308,22 @@ export function bondStrands(a, b, order, type, sep, perp, sides) {
       }
       return out;
     }
-    return [-s / 2, s / 2].map((t, k) => mk(t, k > 0, 2));
+    // 芳香 Kekulé 双键：axis-side 时实线在轴、虚线偏移；symmetric 时两股对称（一实一虚）
+    return (layout === 'axis-side')
+      ? [mk(0, false, 2), mk(DBL_OFF, true, 2)]
+      : [mk(-s / 2, false, 2), mk(s / 2, true, 2)];
   }
+  // 三键：中间那股在键轴上（单键位置）→ 与单键同粗；两侧平移出去的收细。
+  // 与双键同一套规则（否则中间股 0.62× 而原子位球是单键粗细，又会出现"球套细棍"）。
+  const tripleStrands = (dash) => [mk(-s, dash, 3), mkFull(0, dash), mk(s, dash, 3)];
   if (type === 'dashed') {
-    const ts = n === 1 ? [0] : (n === 2 ? [-s / 2, s / 2] : [-s, 0, s]);
-    return ts.map(t => mk(t, true, n));
+    if (n === 2) return dblStrands(true);
+    if (n === 3) return tripleStrands(true);
+    return [mk(0, true, 1)];
   }
-  const ts = n === 1 ? [0] : (n === 2 ? [-s / 2, s / 2] : [-s, 0, s]);
-  return ts.map(t => mk(t, false, n));
+  if (n === 2) return dblStrands(false);
+  if (n === 3) return tripleStrands(false);
+  return [mk(0, false, 1)];
 }
 
 /**

@@ -67,7 +67,12 @@ serve.bat 8010       # 换端口
 > > ONIOM 多层坐标（H/M/L 层标记、link atom、bonded-to、scale factors）与多层电荷/自旋完整读入；
 > PBC 平移向量 `TV` 按官网识别为**晶胞向量（不是原子）**，1/2/3 行对应 1D/2D/3D 周期，`units=bohr` 自动转 Å；
 > 扫描变量的步数/步长等配套信息也完整存储（不显示，结构只用初值）。
-> 不做量化计算、不导出 `.gjf`（导出继续用 xyz/mol2/pdb）。实测 g16 自带 1156 个 `.com`：1134 个可读（98%）。
+> 「分层显示」开关模仿 GaussView：仅对含 ONIOM 层标记的文件出现且默认开启；可逐层设置显示模式/球大小/棍粗细/是否显示，层选项按文件实际存在的层生成。
+> 显示模式外观：球棍式 1.0× / 棍式 1.7× 粗棍 / 线式 0.4× 细棍（均为圆柱），空间填充即 CPK；
+> 所有模式都画球：球棍式/CPK 按元素半径，**棍式/线式球半径锁定为该模式键半径**（与键相切、与元素无关），
+> 此时「球大小」控件自动禁用。实测棍式/线式三角形数 1440→16160（与球棍式相同），draw call 3→6；大体系 LOD 低模球（96 三角形/个），开销可控。
+> 不做量化计算、不导出 `.gjf`（导出继续用 xyz/mol2/pdb）。实测 g16 自带 1156 个 `.com`：883 个有真实坐标的**全部**可读（100%）、273 个无坐标（ModelA 265 + Restart 6 + Check/AllCheck 2）正确拒绝；
+使用 `node tools/regress_g16_com.mjs` 做全量交叉校验（原子数/坐标值/键长），格式规范见 `docs/GAUSSIAN_INPUT.md`。
 > GROMACS `.gro` 支持固定列宽原子行、nm→Å、3/9 值盒向量；`.top/.itp` 可解析拓扑键并与同原子数的 `.gro` 配对载入。多帧 `.gro` 目前只读第 0 帧。验证夹具可由回归脚本现场合成。
 
 识别策略：**扩展名优先 + 内容嗅探兜底**；大网格（任一维 > 160）自动块平均降采样，保证浏览器流畅。
@@ -368,7 +373,7 @@ web-render/
 │  ├─ regress_animation.mjs 多帧动画导出回归（WebM / GIF / PNG 序列，6 项）
 │  ├─ make_bond_fixtures.mjs ★ 生成 atest/_tmp 键级/芳香环验证文件集
 │  ├─ geom_fixtures.mjs    ★ 上述夹具的理想化几何（与 selftest 共用同一份）
-│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，802 项）
+│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，811 项）
 │  ├─ verify_geometry.mjs  ★ 3D/2D k-path + BZ + 真空检测的纯 Node 功能核对（13 项，无需浏览器）
 │  ├─ check_syntax.mjs     ★ 全源码按 ES 模块语法校验（93 文件；node --check 会把 .js 当 CJS 漏错）
 │  ├─ check_refs.mjs       ★ 静态查跨模块调用是否漏 import（补语法检查抓不到的运行时错）
@@ -394,7 +399,7 @@ web-render/
 **单元自检（纯 Node，不需要浏览器，几秒钟）**
 
 ```bash
-node tools/selftest.mjs      # 802 项：元素表 / 成键 / ghost-shell 与单胞跨胞键 / H2 / 成键方式 / 大文本嗅探 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
+node tools/selftest.mjs      # 811 项：元素表 / 成键 / ghost-shell 与单胞跨胞键 / H2 / 成键方式 / 大文本嗅探 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
 node tools/tif_test.mjs      # TIFF 产物校验（tiffinfo 解析 + 像素回读）
 node tools/verify_geometry.mjs  # 3D/2D k-path + BZ 不变量核对（13 项）
 node tools/check_syntax.mjs     # 按 **ES 模块** 语法校验全部 src/tools（改动后必跑）
@@ -421,7 +426,7 @@ node tools/push_via_api.mjs --tag v1.22.26 # 推送并创建/更新 tag
 
 浏览器 / CDP 回归需 **Node ≥ 22**（脚本用全局 `WebSocket`）；纯 Node 的 selftest / verify_* 无此要求。
 
-浏览器（CDP）回归共 **327 项**（不含 `wrap_perf`）：`regress.mjs` 72 + `regress_features.mjs` 113 +
+浏览器（CDP）回归共 **330 项**（不含 `wrap_perf`）：`regress.mjs` 72 + `regress_features.mjs` 122 +
 `regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 61 + `regress_2d_cif.mjs` 24 +
 `regress_animation.mjs` 6（都连同一个 CDP 端口，顺次运行；夹具由脚本现场合成到 `atest/_tmp/`）。
 `regress_wrap_perf.mjs` 另有 33 项，需要 6.3 MB 的 `atest/System_27.xtd`（不入库），
@@ -438,7 +443,7 @@ node tools/run_browser_regress.mjs --port 8000 --cdp 9282
 
 前置：本机有 Edge 或 Chrome（找不到时用 `BROWSER_PATH` 指定）、python（没有则自动改用
 node 内置静态服务器）。端口已被占用时直接复用现成服务。
-加上 `selftest.mjs` 的 802 项，全套共 **1127 项**（含 wrap_perf 则 1160 项），全部通过。
+加上 `selftest.mjs` 的 811 项，全套共 **1146 项**（含 wrap_perf 则 1179 项），全部通过。
 
 **夹具目录 `atest/`**（`.gitignore` 忽略整目录；下列是需要保留的资产，其余都是运行时产物）：
 
