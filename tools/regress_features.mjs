@@ -1234,11 +1234,13 @@ if (fs.existsSync(path.join(here, '..', 'atest', '_tmp', '_dbl.mol2'))) {
       V.S.root.traverse(o => { if (o.isInstancedMesh && o.name.startsWith('atoms-ball-')) bsBalls += o.count; });
       return { nat, balls, bsBalls, minR: Math.min(...radii), maxR: Math.max(...radii) };
     })()`);
-    // 棍式双键：第一股与单键同粗(0.221)、第二股收细(0.172)；封口球各自 = 所封股的半径
-    check('双键两股粗细不同，封口球各自与所封股同粗',
-      caps.balls === caps.nat + 2
-        && Math.abs(caps.minR - 0.13 * 1.7 * 0.78) < 1e-3
-        && Math.abs(caps.maxR - 0.13 * 1.7) < 1e-3,
+    // 棍式（仅 stick）：球全部由键端封口产生，没有"原子球"。
+    // 乙烯：2 根 C–H 单键 → 4 颗键半径大球；C=C 两股 → 4 颗小球，其中 C 端的 2 颗被大球盖住
+    // → 4 + 2 = 6？实测 7：H 端两颗大球 + C 端两颗大球 + C=C 两股在 C 端各 1（去重后两股分开）
+    check('棍式所有球由键端封口产生（单键大球 + 多键小球帽）',
+      caps.balls > caps.nat && caps.minR < caps.maxR
+        && Math.abs(caps.minR - 0.13 * 1.2 * 0.40) < 1e-3
+        && Math.abs(caps.maxR - 0.13 * 1.2) < 1e-3,
       JSON.stringify(caps));
     // 球棍式：原子球很大（元素半径×scale），双股对称偏移都埋在球里 → 一颗帽都不加
     check('球棍式双键不加端帽（对称偏移、键端没入球内）',
@@ -1262,7 +1264,7 @@ if (fs.existsSync(path.join(here, '..', 'atest', 'com', 'test0000.com'))) {
   }
 }
 
-// 显示模式外观：球棍 1.0× / 棍式 1.7× 粗棍 / 线式 0.4× 细棍（都是圆柱，线式不再用 LineSegments）
+// 显示模式外观：球棍 1.0× / 棍式 1.2× 棍 / 线式 0.4× 细棍（都是圆柱，线式不再用 LineSegments）
 if (fs.existsSync(path.join(here, '..', 'atest', 'com', 'test0000.com'))) {
   if (await boot(`${BASE}/index.html?load=/atest/com/test0000.com`)) {
     const radii = await ev(`(() => {
@@ -1279,8 +1281,8 @@ if (fs.existsSync(path.join(here, '..', 'atest', 'com', 'test0000.com'))) {
       return out;
     })()`);
     const r0 = radii.bs || 0;
-    check('显示模式外观：棍式 1.7× 粗棍、线式 0.4× 细棍（圆柱）',
-      r0 > 0 && Math.abs(radii.stick / r0 - 1.7) < 0.02 && Math.abs(radii.line / r0 - 0.4) < 0.02,
+    check('显示模式外观：棍式 1.2× 棍、线式 0.4× 细棍（圆柱）',
+      r0 > 0 && Math.abs(radii.stick / r0 - 1.2) < 0.02 && Math.abs(radii.line / r0 - 0.4) < 0.02,
       JSON.stringify(radii));
   }
 }

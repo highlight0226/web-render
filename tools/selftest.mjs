@@ -2638,6 +2638,33 @@ Amber=On
     }
   }
 
+    // balanced layout 仅棍式使用：双键对称等粗 0.40R、三键平面 ±0.70R 等粗 0.25R
+    {
+      const R = 0.221, d2s = R * 0.50, d3s = R * 0.70;
+      const v2 = bondStrands([0,0,0], [1.4,0,0], 2, 'solid', d2s, null, null, 'balanced');
+      const v3 = bondStrands([0,0,0], [1.4,0,0], 3, 'solid', d3s, null, null, 'balanced');
+      eq('balanced 双键 2 股', v2.length, 2);
+      eq('balanced 双键等粗 0.40', v2[0].rScale, 0.40);
+      ok('balanced 双键对称 ±0.50R',
+        Math.abs(Math.hypot(...v2[0].off) - d2s) < 1e-9 && Math.abs(Math.hypot(...v2[1].off) - d2s) < 1e-9,
+        JSON.stringify(v2.map(x => x.off)));
+      eq('balanced 三键 3 股', v3.length, 3);
+      eq('balanced 三键等粗 0.25', v3[1].rScale, 0.25);
+      ok('balanced 三键平面 -s,0,+s',
+        v3[1].off.every(v => v === 0) && Math.abs(Math.hypot(...v3[0].off) - d3s) < 1e-9
+          && Math.abs(Math.hypot(...v3[2].off) - d3s) < 1e-9,
+        JSON.stringify(v3.map(x => x.off)));
+      ok('balanced 端帽完全没入原子球帽',
+        d2s + R * 0.40 < R && d3s + R * 0.25 < R,
+        JSON.stringify({ double: +(d2s + R*0.40).toFixed(4), triple: +(d3s + R*0.25).toFixed(4), R }));
+      // 其他 layout 不受影响
+      const old2 = bondStrands([0,0,0], [1.4,0,0], 2, 'solid', 0.619, null, null, 'axis-side');
+      eq('axis-side（线式）双键第一股仍 1.0', old2[0].rScale, 1);
+      eq('axis-side（线式）双键第二股仍 0.78', old2[1].rScale, 0.78);
+      const oldS = bondStrands([0,0,0], [1.4,0,0], 2, 'solid', 0.24, null, null, 'symmetric');
+      eq('symmetric（球棍式）双键仍是 0.78', oldS[0].rScale, 0.78);
+    }
+
   // 官网语法合规：混合坐标 / 原子序数标签 / 括号参数 / MM 电荷 / alternate 格式码
   {
     const mixed = `#p test

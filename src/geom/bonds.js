@@ -262,7 +262,7 @@ export const AROM_INSET = 1.15;
  *   由 `bond_order.js::ringDirs()` 给出「指向环心」的方向、再由调用方与 perp 对比符号得到。
  *   不给时退回 +1（单侧）。
  */
-export function bondStrands(a, b, order, type, sep, perp, sides, layout) {
+export function bondStrands(a, b, order, type, sep, perp, sides, layout, aromSep) {
   let p = perp;
   if (p) {
     // 指定方向也必须严格垂直于键轴（跨周期截断键会换方向，旧 perp 可能不再垂直）
@@ -305,7 +305,10 @@ export function bondStrands(a, b, order, type, sep, perp, sides, layout) {
       // 结果同一张图里有的虚线在环内、有的跑到环外（用户实测 bond_naphthalene 就是如此）。
       // 现在实线构成环的清晰轮廓，虚线是内圈弧（ChemDraw 的芳香环画法）；
       // 稠环共用边两侧都属于环内 → sides 会给出两个符号，两侧各画一条内圈虚线。
-      const d = s * AROM_INSET;
+      // 芳香键虚线偏移必须独立于双键/三键的 s：balanced 下 s = 0.50R 很小，
+      // 若用它算偏移，虚线会整根埋在实线里。第 9 参 aromSep 由调用侧传
+      // bondRadius × bondSep；缺省时保持旧行为（s * AROM_INSET）。
+      const d = (aromSep !== undefined ? aromSep : s) * AROM_INSET;
       const signs = (sides && sides.length) ? sides : [1];
       // 内圈虚线比双键那两股更细、虚线段更长（step 0.40 vs 默认 0.30），
       // 否则短段 + 细半径会像一串珠子，而不是一条「内圈弧」。
@@ -318,10 +321,12 @@ export function bondStrands(a, b, order, type, sep, perp, sides, layout) {
       }
       return out;
     }
-    // 芳香 Kekulé 双键：axis-side 时实线在轴、虚线偏移；symmetric 时两股对称（一实一虚）
-    return (layout === 'axis-side')
-      ? [mk(0, false, 2), mk(DBL_OFF, true, 2)]
-      : [mk(-s / 2, false, 2), mk(s / 2, true, 2)];
+    // 芳香 Kekulé 双键：symmetric（球棍式）两股对称一实一虚；其余（含 balanced 棍式、
+    // axis-side 线式）实线留在键轴、虚线朝环内侧偏移。
+    // balanced 下 s = 0.50R 已比旧 sep 小，虚线偏移用固定系数保证与实线分得开。
+    return (layout === 'symmetric')
+      ? [mk(-s / 2, false, 2), mk(s / 2, true, 2)]
+      : [mkFull(0, false), { off: [p[0]*DBL_OFF, p[1]*DBL_OFF, p[2]*DBL_OFF], dash: true, rScale: 0.55, dashOpts: { step: 0.42, duty: 0.50, trim: 0.16 } }];
   }
   // 三键：中间那股在键轴上（单键位置）→ 与单键同粗；两侧平移出去的收细。
   // 与双键同一套规则（否则中间股 0.62× 而原子位球是单键粗细，又会出现"球套细棍"）。
@@ -330,6 +335,14 @@ export function bondStrands(a, b, order, type, sep, perp, sides, layout) {
     if (n === 2) return dblStrands(true);
     if (n === 3) return tripleStrands(true);
     return [mk(0, true, 1)];
+  }
+  // 'balanced'（仅棍式 stick 使用）：对称等粗多股，股端球帽没入原子处的单键球帽。
+  // 参数由调用侧按 s = 0.50R(双键) / 0.70R(三键) 传入；股半径 r = 0.40R / 0.25R。
+  // 三键取平面 -s,0,+s（不用 120° 三角分布）。
+  if (layout === 'balanced' && n >= 2) {
+    const rr = n === 3 ? 0.25 : 0.40;
+    const mkB = (t) => ({ off: [p[0] * t, p[1] * t, p[2] * t], dash: false, rScale: rr });
+    return n === 3 ? [mkB(-s), mkB(0), mkB(s)] : [mkB(-s), mkB(s)];
   }
   if (n === 2) return dblStrands(false);
   if (n === 3) return tripleStrands(false);
