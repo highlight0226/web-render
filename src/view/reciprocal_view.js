@@ -1,12 +1,15 @@
-// reciprocal_view.js -- 第一布里渊区 + k-path 的绘制（v1.21.0：倒空间浮动小窗）
+// reciprocal_view.js -- 第一布里渊区 + k-path 的绘制（v1.21.0 起画在倒空间小窗）
 //
 // ⚠ 量纲：倒空间是 2π/Å、实空间是 Å，不能画在同一坐标系。v1.21.0 起 BZ 不再按 Å
-//   平移到晶胞旁边，而是**归一到半径 1、以原点为中心**，画在独立的浮动小窗
-//   （session.overlay，独立相机/控制器）里；形状与夹角准确，真实 k 值一律看导出的
-//   分数坐标 / JSON（geom/kpath.js）。
+//   平移到晶胞旁边，而是**归一到半径 1、以原点为中心**，画在子窗口左上角的小窗里；
+//   形状与夹角准确，真实 k 值一律看导出的分数坐标 / JSON（geom/kpath.js）。
 //
-// per-pane 约定：BZ 对象（p.bz）归**倒空间小窗**所有（bzState() 默认返回 session.overlay.bz）；
-// 原胞小盒（p.primitiveCell）仍归各自子窗口。切窗不动别人的 group，只刷新 GUI。
+// per-pane 约定（v1.23.2 严格按子窗口）：**内容与机位都归各自子窗口**——
+//   · 内容：`p.bz.group`（本文件的 bzState()）；
+//   · 机位：`p.bzView`（相机 + OrbitControls + 平面锁定 + 缩放，见 view/panes.js 的 bzViewFor）。
+// 于是切窗不复位视角、二维平面锁定只作用于那一块、两个窗口转动/缩放互不联动；
+// 没开或没有有效晶胞的窗口不建 group，也不会出现"空白占位小窗"。
+// 原胞小盒（p.primitiveCell）同样按子窗口存。
 // 高分点绘制前经 geom/fold_bz.js 折回第一 BZ（只改绘制，不改 plan/导出）。
 // 只增删显示对象，绝不调用 frameCamera()（会重置用户视角）。
 
@@ -16,16 +19,12 @@ import { store } from '../app/store.js';
 import { session } from '../app/session.js';
 import { cellVectors, cellVolume } from '../geom/cell.js';
 import { SPHERE_GEO, CYL_GEO, UP_CYL } from './primitives.js';
+import { S } from './scene.js';
 import { makeFolder } from '../geom/fold_bz.js';
 
-/** 倒空间浮动窗（由 view/panes.js 的 ensureOverlayPane 在 boot 时创建；这里只读） */
-function ensureOverlay() {
-  return session.overlay || null;
-}
-
-/** BZ 显示对象归**倒空间浮动窗**所有（v1.21.0）；pane 参数仅作兼容，忽略 */
+/** BZ 显示对象归**该子窗口**所有；小窗机位（相机/控制器）在 view/panes.js 的 bzViewFor() 里，按窗口独立 */
 export function bzState(pane) {
-  const p = session.overlay || pane || session.active;
+  const p = pane || session.active;
   if (!p) return { group: null, mats: [], geos: [], textures: [] };
   if (!p.bz) p.bz = { group: null, mats: [], geos: [], textures: [] };
   return p.bz;
@@ -55,7 +54,7 @@ export function disposePrimitiveCell(pane) {
 export function disposeBZ(pane) {
   const p = pane || session.active;
   if (!p) return;
-  const st = bzState(session.overlay || p);  // v1.21.0：BZ 归倒空间浮动窗所有
+  const st = bzState(p);
   if (st.group) {
     st.group.parent && st.group.parent.remove(st.group);
     st.group = null;
@@ -65,19 +64,23 @@ export function disposeBZ(pane) {
   for (const t of st.textures) t.dispose();
   st.geos = []; st.mats = []; st.textures = [];
   st.faceMat = st.wireMat = st.pathMat = st.pointMat = null;
+  st.spin = 0;                     // 2D 平面内转角是 per-pane 的，随 group 一起清
 }
 
 /** 只更新 BZ 材质（颜色/透明度），不重建几何与 canvas 标签纹理 —— GUI 拖动颜色时的轻量路径 */
 export function updateBZMaterial() {
-  const st = bzState(session.overlay);
-  if (!st.group) return;
-  if (st.faceMat) {
-    st.faceMat.color.set(state.bzColor);
-    st.faceMat.opacity = Math.max(0.02, Math.min(0.85, state.bzOpacity));
+  // 颜色/透明度是全局设置：所有子窗口的小窗一起改（各自几何不同、材质各自持有）
+  for (const p of session.panes) {
+    const st = bzState(p);
+    if (!st.group) continue;
+    if (st.faceMat) {
+      st.faceMat.color.set(state.bzColor);
+      st.faceMat.opacity = Math.max(0.02, Math.min(0.85, state.bzOpacity));
+    }
+    if (st.wireMat) st.wireMat.color.set(state.bzColor);
+    if (st.pathMat) st.pathMat.color.set(state.bzPathColor);
+    if (st.pointMat) st.pointMat.color.set(state.bzPathColor);
   }
-  if (st.wireMat) st.wireMat.color.set(state.bzColor);
-  if (st.pathMat) st.pathMat.color.set(state.bzPathColor);
-  if (st.pointMat) st.pointMat.color.set(state.bzPathColor);
 }
 
 /**
@@ -171,13 +174,12 @@ export function buildBZ(plan, opts = {}) {
   const pane = opts.pane || session.active;
   disposeBZ(pane);
   const c = store.cubes[state.molCube];
-  if (!pane || !state.showBZ || !plan || !plan.bz || !c || c.hasCell === false) return null;
+  const on = !!(pane && pane.disp && pane.disp.showBZ);
+  if (!pane || !on || !plan || !plan.bz || !c || c.hasCell === false) return null;
 
-  // v1.21.0：BZ 画在**独立的倒空间浮动子窗口**里，以原点为中心、归一半径 1；
-  // 不再按 Å 平移到实空间晶胞旁边（那套示意缩放只适用于与主画面同坐标系的旧实现）。
-  const ov = ensureOverlay();
-  if (!ov) return null;
-  const targetR = 1;                       // 与 camera.js 的 overlay 半高 1.35 配套
+  // v1.21.0：BZ 画在倒空间小窗里，以原点为中心、归一半径 1；
+  // v1.23.2：内容与机位**都归各自子窗口**（p.bz / p.bzView），渲染时每个开了开关的窗口各画一份。
+  const targetR = 1;                       // 与 panes.js 的小窗半高 1.35 配套
   const center = [0, 0, 0];
   const s = targetR / Math.max(1e-12, plan.bz.radius);
   const w = k => [s * k[0], s * k[1], s * k[2]];
@@ -186,9 +188,11 @@ export function buildBZ(plan, opts = {}) {
   const folder = makeFolder(plan);
   const fold = folder.fold;
 
-  const st = bzState(ov);
+  const st = bzState(pane);
   const g = new THREE.Group();
   g.name = 'first-brillouin-zone';
+  g.userData.paneId = pane.id;
+  g.visible = false;                 // 只在 renderAll 的"小窗这一遍"临时打开，不进主画面/出图
 
   // ---- 半透明面 ----
   const faceMat = new THREE.MeshBasicMaterial({
@@ -252,9 +256,16 @@ export function buildBZ(plan, opts = {}) {
   // 折叠失败的点是真异常（旧实现静默留在 BZ 外）：控制台明确报出，便于定位。
   if (folder.failed() > 0) console.warn(`[BZ] ${folder.failed()} 个高分点无法用倒格矢折回第一 BZ（仅在绘制层，导出不受影响）`);
   st.group = g;
-  ov.group.add(g);
-  // 二维平面内转角存在 overlay 上（group 重建不丢），面板拖拽只改这一个数
-  if (plan.dim === '2d' && ov.planarSpin) g.rotation.z = ov.planarSpin;
+  // 挂在 paneRoot 下（与子窗口的 group 同级）：pane.group 是实空间分子/晶胞盒，
+  // 两者生命周期不同，混在一起会让"隐藏分子"顺手把 BZ 也关了。
+  const root = (pane.group && pane.group.parent) || pane.group;
+  root.add(g);
+  // 内容一出现就把该窗口自己的机位建好：机位是懒建的，而 refreshBZUI 里
+  // 「二维平面锁 / 缩放」都写在建机位之前（那时还没有 bzView 可写），
+  // 这里补建能保证它们按 p.bzPlanar / p.disp.bzScale 立刻生效，也避免首帧拿不到机位不画。
+  if (S.bzViewFor) S.bzViewFor(pane);
+  // 二维平面内转角存在 pane.bz 上（group 重建不丢），面板拖拽只改这一个数
+  if (plan.dim === '2d' && st.spin) g.rotation.z = st.spin;
   // 坐标轴：k 空间的 a*、b*、c*（倒格矢方向），随 BZ 一起显示；2D 俯视只画面内的 a*/b*
   addAxes(g, st, targetR, plan.dim === '2d');
   return {

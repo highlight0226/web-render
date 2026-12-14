@@ -7,7 +7,7 @@
 
 ![技术栈](https://img.shields.io/badge/three.js-0.169-blue) ![WebGL2](https://img.shields.io/badge/WebGL2-required-green) ![no build](https://img.shields.io/badge/build-none-lightgrey) ![离线](https://img.shields.io/badge/offline-ready-brightgreen)
 
-> **当前版本 `v1.23.1`（2026-12-04）** —— 分层显示 + 多键/封口球重构 + GJF 读取校对：
+> **当前版本 `v1.23.2`（2026-12-14）** —— 倒空间小窗按子窗口（内容 + 机位各自独立）+ 跨胞键截断修复：
 > 分层显示逐层独立模式/球大小/棍粗细/可见性；棍式下没有元素球，球只由键端封口产生，
 > 多键在棍式下改为对称等粗多股（双键 0.40R / 三键 0.25R，股各有端帽），球棍式/线式画法不变。
 > 前版：Gaussian 输入文件（`.gjf`/`.com`）读入 —— 笛卡尔 / Z-矩阵（变量、扫描、Alternate 双键角）/
@@ -227,8 +227,12 @@ cube 的负格点数表示 Å、PDB 的 altLoc 过滤…… 逐条写在 `src/io
   高对称点与 k-path 线段，缩放/偏移/透明度/配色都可调，按子窗口独立保存。
   ⚠ 倒空间是 2π/Å、实空间是 Å —— 场景里画的 BZ 已按归一半径 1 放进**独立的浮动小窗**，
   形状/夹角准确、绝对尺寸只是排版；真实 k 值以导出文件为准。显示开关不重置主画面视角。
-  - **倒空间浮动小窗（v1.21.0）**：点「显示倒空间与k-path」后，BZ 画在活动子窗口左上角的小窗里
-    （约 1/3 宽，独立相机/坐标轴 a*b*c*），鼠标在小窗内可旋转/平移/缩放，不影响主画面。
+  - **倒空间小窗（v1.21.0 / v1.23.2 起内容与机位都按子窗口）**：点「显示倒空间与k-path」后，BZ 画在**该子窗口**左上角的小窗里
+    （约 1/3 宽，独立坐标轴 a*b*c*），鼠标在小窗内可旋转/平移/缩放，不影响主画面。
+    分屏时**每个开了开关且确有 BZ 内容的窗口各画一份**（内容/几何按子窗口存，互不覆盖、互不借用）；
+    只开开关但没有内容（空窗 / 无晶胞）不画，不留空白占位方块。新开窗口不继承这个开关。
+    **各窗口的小窗机位也是自己的**：切窗回来视角原样保留（不重定位）、缩放/复位只动自己那块、
+    两块窗口里拖小窗各转各的不联动；二维窗口的正俯视锁定只属于它自己，切到三维窗口不会被解开。
     二维 BZ 锁正俯视、左键绕中心转（转盘手势）、中键平移；三维自由旋转。点「⤢ 倒空间小窗复位视角」恢复机位。
   - **二维检测**：沿 c 轴找连续真空层；检测到层状结构后状态栏提示，并出现二维专用开关
     「按【2D / 3D】生成 BZ/k-path」（勾选=ASE 5 种 2D Bravais：HEX2D/SQR/RECT/CRECT/OBL，
@@ -369,14 +373,14 @@ web-render/
 │  ├─ regress.mjs          端到端冒烟回归（无头 Edge + CDP，72 项）
 │  ├─ regress_features.mjs 晶胞参数 / 键型 / 成键方式 / 芳香环 / 多帧 / 导入方式定向回归（111 项，夹具自合成）
 │  ├─ regress_ms_crystal.mjs  MS 格式 + moyo 对称性判定回归（51 项）
-│  ├─ regress_bz_kpath.mjs 布里渊区 / k-path 回归（61 项；含 29 个真实 3D CIF 全量扫描「点不越界」）
+│  ├─ regress_bz_kpath.mjs 布里渊区 / k-path 回归（74 项；含 29 个真实 3D CIF 全量扫描「点不越界」、小窗按窗口独立）
 │  ├─ regress_2d_cif.mjs  ★ 二维材料 / 维度显示回归（24 项；73 个真实单层 + 载入策略）
 │  ├─ make_layer_fixtures.py ★ 从 2DMatPedia 整库重建 atest/layer_cif（spglib 判层群）
 │  ├─ regress_wrap_perf.mjs ★ 真实 System_27.xtd 折叠 / 性能回归（33 项，--shots 出三张对照图）
 │  ├─ regress_animation.mjs 多帧动画导出回归（WebM / GIF / PNG 序列，6 项）
 │  ├─ make_bond_fixtures.mjs ★ 生成 atest/_tmp 键级/芳香环验证文件集
 │  ├─ geom_fixtures.mjs    ★ 上述夹具的理想化几何（与 selftest 共用同一份）
-│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，825 项）
+│  ├─ selftest.mjs         解析器 + 几何纯函数自检（Node，827 项）
 │  ├─ verify_geometry.mjs  ★ 3D/2D k-path + BZ + 真空检测的纯 Node 功能核对（13 项，无需浏览器）
 │  ├─ check_syntax.mjs     ★ 全源码按 ES 模块语法校验（93 文件；node --check 会把 .js 当 CJS 漏错）
 │  ├─ check_refs.mjs       ★ 静态查跨模块调用是否漏 import（补语法检查抓不到的运行时错）
@@ -402,7 +406,7 @@ web-render/
 **单元自检（纯 Node，不需要浏览器，几秒钟）**
 
 ```bash
-node tools/selftest.mjs      # 825 项：元素表 / 成键 / ghost-shell 与单胞跨胞键 / H2 / 成键方式 / 大文本嗅探 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
+node tools/selftest.mjs      # 827 项：元素表 / 成键 / ghost-shell 与单胞跨胞键 / H2 / 成键方式 / 大文本嗅探 / 解析器 / 晶胞·晶系 / 多帧（含懒解析）/ 折叠（含跨周期键截断）/ 布里渊区 / k-path / TIFF
 node tools/tif_test.mjs      # TIFF 产物校验（tiffinfo 解析 + 像素回读）
 node tools/verify_geometry.mjs  # 3D/2D k-path + BZ 不变量核对（13 项）
 node tools/check_syntax.mjs     # 按 **ES 模块** 语法校验全部 src/tools（改动后必跑）
@@ -429,8 +433,8 @@ node tools/push_via_api.mjs --tag v1.22.26 # 推送并创建/更新 tag
 
 浏览器 / CDP 回归需 **Node ≥ 22**（脚本用全局 `WebSocket`）；纯 Node 的 selftest / verify_* 无此要求。
 
-浏览器（CDP）回归共 **338 项**（不含 `wrap_perf`）：`regress.mjs` 73 + `regress_features.mjs` 123 +
-`regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 61 + `regress_2d_cif.mjs` 24 +
+浏览器（CDP）回归共 **352 项**（不含 `wrap_perf`）：`regress.mjs` 73 + `regress_features.mjs` 124 +
+`regress_ms_crystal.mjs` 51 + `regress_bz_kpath.mjs` 74 + `regress_2d_cif.mjs` 24 +
 `regress_animation.mjs` 6（都连同一个 CDP 端口，顺次运行；夹具由脚本现场合成到 `atest/_tmp/`）。
 `regress_wrap_perf.mjs` 另有 33 项，需要 6.3 MB 的 `atest/System_27.xtd`（不入库），
 缺失时打印 `SKIP` 并以 0 退出（与「有失败」的 2 区分）。
@@ -446,7 +450,7 @@ node tools/run_browser_regress.mjs --port 8000 --cdp 9282
 
 前置：本机有 Edge 或 Chrome（找不到时用 `BROWSER_PATH` 指定）、python（没有则自动改用
 node 内置静态服务器）。端口已被占用时直接复用现成服务。
-加上 `selftest.mjs` 的 825 项，全套共 **1163 项**（含 wrap_perf 则 1196 项），全部通过。
+加上 `selftest.mjs` 的 827 项，全套共 **1179 项**（含 wrap_perf 则 1212 项），全部通过。
 另有 `node tools/regress_g16_com.mjs`：1156 个 Gaussian 输入夹具全量交叉校验（883 可读 / 273 无坐标正确拒绝 / 0 失败，6 项断言全过）。
 
 ⚠ 选 CDP 端口时避开 Windows 为 Hyper-V 保留的排除段（用 `netsh interface ipv4 show excludedportrange protocol=tcp` 查看）。

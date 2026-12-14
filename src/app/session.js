@@ -14,12 +14,10 @@
 export const session = {
   panes: [],
   active: null,
-  /**
-   * 倒空间专用**浮动子窗口**（v1.21.0）：不属于 panes 列表（不参与分屏排布/标签/联动），
-   * 渲染时叠加在活动子窗口左上角。结构由 view/panes.js 创建，字段与 pane 同构
-   * （camera/controls/group/bz/primitiveCell…），但 cubes 恒为空——它只画 k 空间。
-   */
-  overlay: null,
+  // 倒空间小窗没有独立条目：**每块子窗口各带一份**
+  //   · 内容 `p.bz`（view/reciprocal_view.js）
+  //   · 机位 `p.bzView`（相机/控制器，view/panes.js::bzViewFor）
+  // 两者都由子窗口的生命周期管理（关窗时一起释放），不再有全局共享的 overlay。
 };
 
 /** 当前活动子窗口（没有子窗口时为 null） */

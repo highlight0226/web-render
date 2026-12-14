@@ -137,15 +137,22 @@ if (await boot('_bz_fcc.cif')) {
     const st = V.bz.state(), g = st && st.group;
     const kinds = { mesh: 0, sprite: 0 };
     if (g) g.traverse(o => { if (o.isSprite) kinds.sprite++; else if (o.isMesh) kinds.mesh++; });
-    const ov = V.session.overlay;
+    // v1.23.2：小窗机位按子窗口独立（p.bzView），不再有全局 overlay
+    const p0 = V.panes.active(), view = p0.bzView;
     return { name: g && g.name, n: g ? g.children.length : 0, kinds,
       parent: g && g.parent && g.parent.name, mats: st.mats.length,
       geos: st.geos.length, tex: st.textures.length,
-      hasOverlay: !!ov, overlayControls: !!(ov && ov.controls) };
+      paneId: g && g.userData.paneId, curId: p0.id,
+      visible: !!(g && g.visible),
+      hasView: !!view, viewControls: !!(view && view.controls),
+      viewPane: !!(view && view.pane === p0) };
   })()`);
   check('打开开关 → 生成 BZ 组', b.name === 'first-brillouin-zone' && b.n > 10, JSON.stringify([b.name, b.n]));
-  check('BZ 组挂在倒空间浮动窗 group 下', b.parent === 'bz-overlay', String(b.parent));
-  check('倒空间浮动窗有自己的控制器（可独立旋转）', b.hasOverlay && b.overlayControls, JSON.stringify([b.hasOverlay, b.overlayControls]));
+  check('BZ 组挂在该子窗口名下（paneRoot 下，不在任何实空间 group 里）',
+    b.parent === 'pane-root' && b.paneId === b.curId, JSON.stringify([b.parent, b.paneId, b.curId]));
+  check('BZ 组平时恒隐藏（只在小窗那一遍临时打开，不进主画面/出图）', b.visible === false, String(b.visible));
+  check('倒空间小窗有自己的机位与控制器（按子窗口，可独立旋转）',
+    b.hasView && b.viewControls && b.viewPane, JSON.stringify([b.hasView, b.viewControls, b.viewPane]));
   check('BZ 含面/棱/线段/点的 Mesh 与文字 Sprite', b.kinds.mesh > 20 && b.kinds.sprite >= 5, JSON.stringify(b.kinds));
   check('自建几何/材质/纹理都登记待释放', b.geos >= 1 && b.mats >= 4 && b.tex >= 5, JSON.stringify([b.geos, b.mats, b.tex]));
 
@@ -155,9 +162,10 @@ if (await boot('_bz_fcc.cif')) {
     const R0 = V.S.R;
     V.frameCamera();
     const R1 = V.S.R;
-    const z0 = V.session.overlay.camera.zoom;
+    const view = V.panes.active().bzView;
+    const z0 = view.camera.zoom;
     V.state.bzScale = 2; V.hooks.refreshBZUI();
-    const z1 = V.session.overlay.camera.zoom;
+    const z1 = view.camera.zoom;
     V.state.bzScale = 1; V.state.showBZ = false; V.hooks.refreshBZUI();
     const after = V.bz.state();
     return { R0, R1, z0, z1, cleared: after.group === null,
@@ -284,19 +292,166 @@ if (await boot('_bz_fcc.cif')) {
     const g1 = V.bz.state(p1).group;
     V.panes.setActive(p0);
     const back = V.U.bzInfoCtrl.getValue();
+    const st0 = V.bz.state(p0), st1 = V.bz.state(p1);
     return { two: V.panes.list().length, diff: p0 !== p1, txt0, txt1, back,
       lat0: p0.disp.kLattice, lat1: p1.disp.kLattice,
       g0: !!g0, g1: !!g1, g0Still: !!V.bz.state(p0).group,
+      stDistinct: st0 !== st1, gDistinct: st0.group !== st1.group,
+      hosts2: V.panes.bzHosts().length,
       show0: p0.disp.showBZ, show1: p1.disp.showBZ };
   })()`);
   check('载入第二个文件 → 新子窗口（共 2 个）', s.two === 2 && s.diff, JSON.stringify([s.two, s.diff]));
   check('窗口 1 显示 fcc 的 14 面 / 窗口 2 显示六方 8 面',
     s.txt0.includes('14 面') && s.txt1.includes('8 面'), `${s.txt0} || ${s.txt1}`);
   check('两个窗口各自持有 BZ 组，互不覆盖', s.g0 && s.g1 && s.g0Still, JSON.stringify([s.g0, s.g1, s.g0Still]));
+  check('BZ 状态/几何对象按子窗口分开（不是同一个引用）', s.stDistinct && s.gDistinct,
+    JSON.stringify([s.stDistinct, s.gDistinct]));
+  check('单窗模式只算活动窗口的小窗宿主（不重复画）', s.hosts2 === 1, String(s.hosts2));
   check('切回窗口 1 → 面板回填它自己的格型与面数（不串台）',
     s.back.includes('14 面') && s.back.includes('面心立方'), s.back);
   check('格型设置按子窗口存', s.lat0 === 'fcc' && s.lat1 === 'auto', `${s.lat0}/${s.lat1}`);
   check('显示开关按子窗口存', s.show0 === true && s.show1 === true);
+}
+
+// ---- 分屏：每块窗口各自的小窗 + 没有内容不留空白占位（v1.23.2）----
+if (await boot('_bz_fcc.cif')) {
+  const q = await ev(`(async () => {
+    const V = __viewer;
+    const a = V.panes.active();
+    V.state.showBZ = true; V.hooks.refreshBZUI();
+    const t = await (await fetch('/atest/_tmp/_bz_hex.cif')).text();
+    await V.loadFiles([new File([t], '_bz_hex.cif')]);
+    const b = V.panes.active();
+    V.state.showBZ = true; V.hooks.refreshBZUI();
+    // 第三个窗口：无晶胞的 xyz，开关强行打开 —— 应"有开关、无内容"，不建组、不占位
+    const xyz = '2\\nno cell\\nC 0 0 0\\nO 1.2 0 0\\n';
+    await V.loadFiles([new File([xyz], '_bz_nocell2.xyz')]);
+    const c = V.panes.active();
+    c.disp.showBZ = true; V.hooks.refreshBZUI();
+    V.panes.setSplit('grid');
+    const hosts = V.panes.bzHosts().map(x => x.id);
+    return {
+      n: V.panes.list().length,
+      hasGroup: [!!a.bz.group, !!b.bz.group, !!c.bz.group],
+      hosts, ids: [a.id, b.id, c.id], split: V.state.split,
+      show: [a.disp.showBZ, b.disp.showBZ, c.disp.showBZ],
+    };
+  })()`);
+  check('三窗 grid：有晶胞的两块各自建 BZ 组，无晶胞那块不建',
+    q.n === 3 && q.hasGroup[0] && q.hasGroup[1] && q.hasGroup[2] === false,
+    JSON.stringify([q.n, q.hasGroup]));
+  check('分屏时每块开着的窗口都是独立小窗宿主（不再只有活动窗口）',
+    q.split === 'grid' && q.hosts.length === 2 && q.hosts.includes(q.ids[0]) && q.hosts.includes(q.ids[1]),
+    JSON.stringify([q.split, q.hosts, q.ids]));
+  check('没有 BZ 内容时不留空白占位小窗（宿主不含它）',
+    !q.hosts.includes(q.ids[2]) && q.show[2] === true, JSON.stringify([q.hosts, q.ids[2], q.show[2]]));
+}
+
+// ---- 小窗机位按子窗口独立：切窗不复位、二维锁定只管自己、两窗转动不联动（v1.23.2）----
+if (await boot('_bz_2d.poscar')) {
+  const v = await ev(`(async () => {
+    const V = __viewer;
+    const a = V.panes.active();
+    V.state.bzDimMode = '2d';                 // 二维结构：BZ 走平面路径
+    V.state.showBZ = true; V.hooks.refreshBZUI();
+    if (!a.bzView && V.S.bzViewFor) V.S.bzViewFor(a);
+    const planA = V.kpath.current();
+    // 把 A 的小窗转到一个"非默认"机位，切窗后必须原样保留
+    a.bzView.camera.position.set(1.2, 2.0, 1.4);
+    a.bzView.controls.target.set(0, 0, 0); a.bzView.controls.update();
+    const camA0 = a.bzView.camera.position.clone();
+    // 第二个窗口：三维（fcc），小窗也打开
+    const t = await (await fetch('/atest/_tmp/_bz_fcc.cif')).text();
+    await V.loadFiles([new File([t], '_bz_fcc.cif')]);
+    const b = V.panes.active();
+    V.state.showBZ = true; V.hooks.refreshBZUI();
+    if (!b.bzView && V.S.bzViewFor) V.S.bzViewFor(b);
+    const planB = V.kpath.current();
+    // 转 B 的小窗 → A 的机位不能被带着动
+    b.bzView.camera.position.set(2.4, -1.1, 1.7);
+    b.bzView.controls.target.set(0, 0, 0); b.bzView.controls.update();
+    const camB0 = b.bzView.camera.position.clone();
+    const aMovedByB = a.bzView.camera.position.distanceTo(camA0);
+    // 来回切窗：两边各自的机位与平面锁定都必须原样
+    V.panes.setActive(a);
+    const aKeep = a.bzView.camera.position.distanceTo(camA0);
+    const aPlanar = !!a.bzView.planar2D;
+    V.panes.setActive(b);
+    const bKeep = b.bzView.camera.position.distanceTo(camB0);
+    const bPlanar = !!b.bzView.planar2D;
+    return {
+      dimA: planA && planA.dim, dimB: planB && planB.dim,
+      distinct: a.bzView !== b.bzView && a.bzView.camera !== b.bzView.camera,
+      aMovedByB, aKeep, bKeep, aPlanar, bPlanar,
+    };
+  })()`);
+  check('两块窗口各持自己的倒空间机位（相机对象不同）', v.distinct, String(v.distinct));
+  check('转一块窗口的小窗不会联动另一块', v.aMovedByB < 1e-9, String(v.aMovedByB));
+  check('来回切窗 + 三维/二维互切后，各自小窗机位完全不变（不复位）',
+    v.aKeep < 1e-9 && v.bKeep < 1e-9, JSON.stringify([v.aKeep, v.bKeep]));
+  check('二维窗口的平面锁定保持，切到三维窗口不会把它解开',
+    v.dimA === '2d' && v.aPlanar === true && v.bPlanar === false,
+    JSON.stringify([v.dimA, v.dimB, v.aPlanar, v.bPlanar]));
+
+  // ---- 真实鼠标拖拽（不是程序化设机位）：在 A 的小窗里转平面，只有 A 转 ----
+  // 走完整链路（capture 阶段指针命中 → planarDrag → hbz.spin / group.rotation.z），
+  // 用户报的"不同窗口内小窗视角的转动是联动的"必须在这一层测到。
+  const mouseEv = (type, x, y, buttons = 1) => send('Input.dispatchMouseEvent',
+    { type, x, y, button: 'left', buttons, clickCount: 1 }, sessionId);
+  const dg = await ev(`(() => {
+    const V = __viewer, ps = V.panes.list(), a = ps[0], b = ps[1];
+    V.panes.setActive(a);
+    V.panes.setSplit('lr');
+    const rects = V.panes.rects();
+    const r = rects.find(x => x.pane === a);
+    const w = Math.round(Math.max(120, Math.min(r.w * 0.36, r.h * 0.5)));
+    const h = Math.round(w * 0.86);
+    const cr = V.S.renderer.domElement.getBoundingClientRect();
+    const oTopY = r.y + r.h - h - 12;                    // 小窗左下角的 y（原点在左下）
+    return {
+      cx: cr.left + r.x + 12 + w / 2,
+      cy: cr.top + (cr.height - oTopY - h / 2),
+      aSpin: (a.bz && a.bz.spin) || 0, bSpin: (b.bz && b.bz.spin) || 0,
+      aCam: a.bzView.camera.position.toArray(), bCam: b.bzView.camera.position.toArray(),
+    };
+  })()`);
+  if (dg && dg.cx) {
+    await mouseEv('mousePressed', dg.cx - 24, dg.cy - 24);
+    await mouseEv('mouseMoved', dg.cx + 24, dg.cy + 26);
+    await mouseEv('mouseReleased', dg.cx + 24, dg.cy + 26, 0);
+    await sleep(120);
+  }
+  const dg2 = await ev(`(() => {
+    const V = __viewer, ps = V.panes.list(), a = ps[0], b = ps[1];
+    return {
+      aSpin: (a.bz && a.bz.spin) || 0, bSpin: (b.bz && b.bz.spin) || 0,
+      aRotZ: a.bz && a.bz.group ? a.bz.group.rotation.z : null,
+      bRotZ: b.bz && b.bz.group ? b.bz.group.rotation.z : null,
+      aCamMoved: a.bzView.camera.position.distanceTo(new (V.S.root.position.constructor)(...${JSON.stringify(dg && dg.aCam || [0, 0, 0])})),
+      bCamMoved: b.bzView.camera.position.distanceTo(new (V.S.root.position.constructor)(...${JSON.stringify(dg && dg.bCam || [0, 0, 0])})),
+    };
+  })()`);
+  check('在小窗里拖拽：A 的平面转角真的变了（且落在自己的 BZ group 上）',
+    !!dg && Math.abs(dg2.aSpin - dg.aSpin) > 1e-3 && Math.abs(dg2.aRotZ - dg2.aSpin) < 1e-9,
+    JSON.stringify([dg && dg.aSpin, dg2.aSpin, dg2.aRotZ]));
+  check('在小窗里拖拽：B 的转角与两块机位都不动（转动不联动、相机不被拖走）',
+    !!dg && Math.abs(dg2.bSpin - dg.bSpin) < 1e-12 && dg2.aCamMoved < 1e-9 && dg2.bCamMoved < 1e-9,
+    JSON.stringify([dg && dg.bSpin, dg2.bSpin, dg2.aCamMoved, dg2.bCamMoved]));
+
+  // ---- 缩放同样按窗口：bzScale 只作用在活动窗口自己的相机 ----
+  const zm = await ev(`(() => {
+    const V = __viewer, ps = V.panes.list(), a = ps[0], b = ps[1];
+    V.panes.setActive(b);
+    const a0 = a.bzView.camera.zoom, b0 = b.bzView.camera.zoom;
+    V.state.bzScale = 2; V.hooks.refreshBZUI();
+    const a1 = a.bzView.camera.zoom, b1 = b.bzView.camera.zoom;
+    V.state.bzScale = 1; V.hooks.refreshBZUI();
+    V.panes.setActive(a);
+    return { a0, a1, b0, b1 };
+  })()`);
+  check('缩放在各窗口独立（改 B 的 bzScale 只动 B 的相机 zoom）',
+    Math.abs(zm.a1 - zm.a0) < 1e-12 && Math.abs(zm.b1 - zm.b0) > 1e-6,
+    JSON.stringify(zm));
 }
 
 // ---- 汇总 ----

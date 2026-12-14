@@ -942,18 +942,22 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_syn.cube`)) {
 // 倒空间小窗：切投影后 controls 必须绑定到当前相机
 if (await boot(`${BASE}/index.html?load=/atest/_tmp/_mini_cell.cif`)) {
   const proj = await ev(`(() => {
-    const V = __viewer, ov = V.session.overlay;
+    const V = __viewer, p = V.panes.active();
+    V.state.showBZ = true; V.hooks.refreshBZUI();
+    // v1.23.2：小窗机位按子窗口建（p.bzView）；先确保已建，别依赖 rAF 时序
+    if (!p.bzView && V.S.bzViewFor) V.S.bzViewFor(p);
     const out = { n: 0, same: [], centered: [] };
     for (const m of ['ortho', 'persp', 'ortho']) {
       const ctrl = V.U.envFolder.controllers.find(c => c.property === 'proj');
       ctrl.setValue(m);
-      const c = ov.controls;
-      out.n++; out.same.push(!!c && c.object === ov.camera);
-      out.centered.push(ov.camera.position.length() > 0.1);
+      const v = p.bzView, c = v.controls;
+      out.n++; out.same.push(!!c && c.object === v.camera);
+      out.centered.push(v.camera.position.length() > 0.1);
     }
+    V.state.showBZ = false; V.hooks.refreshBZUI();
     return out;
   })()`);
-  check('切投影后倒空间小窗 controls 绑定当前相机且机位有效',
+  check('切投影后倒空间小窗 controls 绑定当前相机且机位有效（按子窗口机位）',
     proj && proj.n === 3 && proj.same.every(Boolean) && proj.centered.every(Boolean), JSON.stringify(proj));
 }
 
@@ -1024,6 +1028,31 @@ if (await boot(`${BASE}/index.html?load=/atest/_tmp/_cross_cell.cif`)) {
   })()`);
   check('单胞无镜像也画最小镜像跨胞键（边界两截）',
     xb.bonds === 1 && xb.rods > 0, JSON.stringify(xb));
+}
+
+// oC2_COD1000280：C 心正交，晶胞向量带 1e-16 非对角项，盒壁 S 的分数坐标会算成 -2e-17。
+// 截断函数若把它当成"已出盒"，会整体返回 null → 渲染层按普通键画**未平移的整根**，
+// 于是跨胞键变成横穿同一晶胞的 11.3 Å 长棍（拆成两半后每截 5.6 Å）。
+if (await boot(`${BASE}/index.html?load=/atest/kpath_cif/oC2_COD1000280.cif`)) {
+  const oc = await ev(`(() => {
+    const V = __viewer, p = V.session.active, c = p.cubes[p.molCube];
+    V.state.bondOrderMode = 'file'; V.buildMolecule();
+    const view = p.mol.views.get(c);
+    let max = 0, rods = 0;
+    view.group.traverse(o => {
+      if (!(o.isInstancedMesh && o.name.startsWith('atoms-bond-'))) return;
+      const a = o.instanceMatrix.array;
+      for (let k = 0; k < o.count; k++) {
+        const m = a.subarray(k * 16, k * 16 + 16);
+        const L = Math.hypot(m[4], m[5], m[6]);
+        if (L > max) max = L;
+        rods++;
+      }
+    });
+    return { max:+max.toFixed(3), rods, bonds:view.stats.bonds.length };
+  })()`);
+  // 实心单键按 1/2 分色，最长 ≤ 最长键/2（La–S 3.168 → 1.584）；出现 >2 就是未平移长棍
+  check('oC2：跨胞键在盒壁截断，不再画成穿胞长棍', oc.max < 2.0, JSON.stringify(oc));
 }
 
 if (await boot(`${BASE}/index.html?load=/atest/_tmp/_mini_cell.cif`)) {
@@ -1162,13 +1191,16 @@ if (fs.existsSync(path.join(here, '..', 'atest', 'com', 'test0678.com'))) {
 // 0706 只有 H/M 两层：层下拉按实际层生成；每层显示开关生效
 if (fs.existsSync(path.join(here, '..', 'atest', 'com', 'test0706.com'))) {
   if (await boot(`${BASE}/index.html?load=/atest/com/test0706.com`)) {
-    const r = await ev(`(() => {
+    const r = await ev(`(async () => {
       const V = __viewer, U = V.U;
       const sel = U.layerIdxCtrl?.domElement?.querySelector('select');
       const opts = sel ? [...sel.options].filter(o => !o.hidden).map(o => o.textContent) : [];
       const hasL = opts.some(x => /低层 L/.test(x));
       // 关掉 M 层可见性，球数应减少
       const balls = () => { let n=0; V.S.root.traverse(o=>{ if(o.isInstancedMesh&&o.name.startsWith('atoms-ball-')) n+=o.count; }); return n; };
+      // ⚠ 分子是在载入后的下一帧才建出来的：不等它，before 会取到 0，
+      //   "隐藏后球数减少"就成了 0 → 56 的假阳性（v1.23.2 实测偶发一次）。
+      for (let i = 0; i < 60 && balls() === 0; i++) await new Promise(x => setTimeout(x, 50));
       const before = balls();
       V.state.layerIdx = 1; V.U.syncLayerControls && V.U.syncLayerControls();
       V.state.layerUI.visible = false; V.buildMolecule();

@@ -170,7 +170,14 @@ export function paneDisp(pane) {
 }
 
 /** 新建子窗口时用来继承「当前窗口」的窗口级设置 */
-export function currentDisp() { return { ...paneDisp() }; }
+export function currentDisp() {
+  const d = { ...paneDisp() };
+  // 「显示倒空间与k-path」「显示原胞（小盒）」是**窗口自己的展示物**，不随新窗口继承：
+  // 继承会让新开的窗口凭空多出一个自己没点过的小窗（没内容时还是个空白方块）。
+  d.showBZ = false;
+  d.showPrimitiveCell = false;
+  return d;
+}
 
 const cloneMolDisp = (d) => ({
   ...d,

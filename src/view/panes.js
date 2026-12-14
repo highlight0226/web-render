@@ -19,7 +19,7 @@ import { session, rectsOf, rectAt, overlayRect, overlayHit, paneIndex } from '..
 import { state, currentDisp, currentMolDisp } from '../app/state.js';
 import { hooks } from '../app/hooks.js';
 import { updateFrustumFor, refitAll } from './camera.js';
-import { disposePrimitiveCell } from './reciprocal_view.js';
+import { disposePrimitiveCell, disposeBZ } from './reciprocal_view.js';
 import { disposeSymmetry } from './symmetry_view.js';
 
 /** 子窗口自增 id（只用于日志/调试，不参与业务） */
@@ -31,107 +31,179 @@ const DEFAULT_DIR = new THREE.Vector3(1, -0.55, 0.45).normalize();
 /** 空的子窗口名 */
 export const EMPTY_NAME = '未命名';
 
-// ---------------------------------------------------------------- 倒空间浮动子窗口
+// ---------------------------------------------------------------- 倒空间小窗（按子窗口独立）
 //
-// 它不是 session.panes 的一员：不参与标签栏/分屏排布/联动，也不会被 setActive 切换。
-// 生命周期跟随整个会话（建一次），显示内容跟随**活动子窗口**的 k-path 规划。
-// 交互上它像一个普通子窗口：指针落进它的矩形 → 只有它的 controls 生效。
+// 每块子窗口**各有自己的小窗机位**：相机（正交/透视各一）、OrbitControls、二维平面锁定、缩放。
+// 内容（BZ 几何对象）也存在各自的 p.bz 里（见 reciprocal_view.js）。于是：
+//   · 切窗不再复位/重定位任何视角（refreshBZUI 只碰活动窗口自己的机位）；
+//   · 二维窗口的「平面锁定」只作用于它自己，切到三维窗口不会被解掉；
+//   · 两个窗口里的小窗旋转/缩放互不联动（各转各的相机）。
+//
+// 机位对象与「子窗口」同构（camOrtho/camPersp/camera/controls/center/aspect），
+// 所以 camera.js 的投影切换、panes.js 的焦点管理与普通子窗口复用同一套代码。
 
-/** 建倒空间浮动子窗口（幂等；相机/控制器/Group 结构与普通 pane 同构） */
-export function ensureOverlayPane() {
-  if (session.overlay) return session.overlay;
+/** 取/建某个子窗口的倒空间机位（lazy：第一次真要画小窗时才建相机） */
+export function bzViewFor(pane) {
+  const p = pane;
+  if (!p) return null;
+  if (p.bzView) return p.bzView;
   const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 10000);
   const persp = new THREE.PerspectiveCamera(state.fov, 1, 0.01, 10000);
   ortho.up.copy(WORLD_UP); persp.up.copy(WORLD_UP);
   S.scene.add(ortho, persp);
-  const group = new THREE.Group();
-  group.name = 'bz-overlay';
-  group.visible = false;            // 默认不画；只有 renderAll 叠加小窗时才临时打开（不进主画面/出图）
-  S.paneRoot.add(group);
-
-  const ov = {
-    id: 'bz', name: '倒空间', overlay: true,
-    cubes: [], isos: [], isoSeq: 0, molCube: 0, disp: {}, molDispTemplate: {},
-    mol: { molGroup: null, lineGroup: null, atomMats: [] },
-    cell: { cellGroup: null, cellMats: [] },
-    sym: { group: null, mats: [], geos: [], textures: [] },   // 点群对称元素（v1.21.3）
-    bz: { group: null, mats: [], geos: [], textures: [] },
-    primitiveCell: null,
-    group, camOrtho: ortho, camPersp: persp,
+  const v = {
+    id: 'bz', name: '倒空间', overlay: true, pane: p,
+    camOrtho: ortho, camPersp: persp,
     camera: state.proj === 'persp' ? persp : ortho,
     controls: null,
     center: new THREE.Vector3(), R: 1, H: 1, aspect: 1,
-    // 倒空间是独立坐标系：BZ 以原点为中心、半径归一到 1，不复用实空间的 Å 尺度
     radius: 1,
+    // ⚠ 平面锁定以**子窗口自己的 p.bzPlanar** 为准（refreshBZUI 在机位还没建出来时就已经
+    //   算好了该窗口是二维还是三维），机位第一次建出来时必须继承它 —— 否则先出现的窗口
+    //   一直是 false，等下次切回它才被判成"变化"，那一下就复位视角（用户报的"切窗重定位"）。
+    planar2D: !!p.bzPlanar,
+    // 缩放按窗口自己的 bzScale 初始化（切投影重建 controls 时两个相机都保留这个 zoom）
+    zoom: Math.max(0.2, Math.min(4, Number(p.disp && p.disp.bzScale) || 1)),
+    spin: 0,
   };
-  ov.camera.position.copy(DEFAULT_DIR).multiplyScalar(3);
-  ov.camera.lookAt(ov.center);
-  session.overlay = ov;
-  makeControlsFor(ov);
-  ov.controls.enabled = false;
-  updateFrustumFor(ov);
-  // 坐标轴（k 空间的 a*/b*/c* 方向）随 BZ 一起显示，用户可自由旋转查看
-  return ov;
+  v.camera.position.copy(DEFAULT_DIR).multiplyScalar(3);
+  v.camera.lookAt(v.center);
+  v.camOrtho.zoom = v.zoom; v.camPersp.zoom = v.zoom;
+  p.bzView = v;
+  makeControlsFor(v);
+  v.controls.enabled = false;
+  if (v.planar2D) applyPlanarTopDown(v);   // 二维窗口一建出来就是近俯视（而不是默认 3/4）
+  return v;
 }
 
-/** 倒空间小窗的焦点（鼠标在其内时独占 controls），由 bindPanePointer 维护 */
+/** 把机位摆成"二维近俯视"默认位（不改 disp.bzScale，避免覆盖用户缩放） */
+function applyPlanarTopDown(v) {
+  v.camera.up.set(0, 1, 0);   // 视线 −Z 与 up +Y 垂直，lookAt 稳定（绝不能说 WORLD_UP，别改常量）
+  v.camera.position.set(0, 0, 1).multiplyScalar(3);
+  v.camOrtho.zoom = v.zoom; v.camPersp.zoom = v.zoom;
+  v.camOrtho.updateProjectionMatrix(); v.camPersp.updateProjectionMatrix();
+  if (v.controls) { v.controls.target.copy(v.center); v.controls.update(); }
+  syncOrbitAxis(v);
+}
+
+/** 释放某个子窗口的倒空间机位（关窗/清空时） */
+export function disposeBzView(pane) {
+  const v = pane && pane.bzView;
+  if (!v) return;
+  if (v.controls) { v.controls.dispose(); v.controls = null; }
+  S.scene.remove(v.camOrtho, v.camPersp);
+  pane.bzView = null;
+  if (overlayHostPane === pane) overlayHostPane = null;
+}
+
+/** 倒空间小窗的焦点（鼠标在其内时独占该窗口小窗的 controls），由 bindPanePointer 维护 */
 let overlayFocused = false;
+/** 指针最后命中的小窗宿主（每块子窗口各有自己的小窗；焦点/中心点都按它算） */
+let overlayHostPane = null;
 export function isOverlayFocused() { return overlayFocused; }
+export function overlayHost() { return overlayHostPane; }
 export function setOverlayFocused(v) {
   overlayFocused = !!v;
-  const ov = session.overlay;
-  if (ov && ov.controls) ov.controls.enabled = overlayFocused;
-  for (const p of session.panes) if (p.controls) p.controls.enabled = (p === session.active && !overlayFocused);
+  if (overlayFocused && !overlayHostPane) overlayHostPane = session.active;
+  if (!overlayFocused) overlayHostPane = null;
+  for (const p of session.panes) {
+    if (p.controls) p.controls.enabled = (p === session.active && !overlayFocused);
+    if (p.bzView && p.bzView.controls) p.bzView.controls.enabled = (overlayFocused && p === overlayHostPane);
+  }
 }
 
-/** 倒空间小窗复位到默认机位（3/4 俯视；二维 BZ 时改成近正俯视） */
-export function resetOverlayView() {
-  const ov = session.overlay;
-  if (!ov) return;
-  ov.center.set(0, 0, 0);
+/** 这一块会画倒空间小窗吗（开关开着 **且** 真有 BZ 内容）—— 渲染/命中/空白占位判断的唯一口径 */
+function paneHasBz(p) {
+  return !!(p && p.disp && p.disp.showBZ && p.bz && p.bz.group);
+}
+
+/** 当前会显示倒空间小窗的子窗口列表（调试与回归用；分屏时可能多于一个） */
+export function bzHosts() {
+  return currentRects().map(r => r.pane).filter(paneHasBz);
+}
+
+/**
+ * 按每块小窗自己的矩形写死投影（半高固定 1.35：BZ 已归一到半径 1，量纲与实空间取景无关）。
+ * 顺带为「真要画」的窗口建机位；不画的窗口不建，避免白占相机。
+ * @param {{pane:object,x:number,y:number,w:number,h:number}[]} rects
+ */
+export function syncBzFrustums(rects) {
+  for (const r of (rects || currentRects())) {
+    if (!paneHasBz(r.pane)) continue;
+    const v = bzViewFor(r.pane);
+    const o = overlayRect(r);
+    const a = o.w / Math.max(1, o.h);
+    if (Math.abs((v.aspect || 0) - a) < 1e-6) continue;   // 宽高比没变就不重写矩阵（每帧省两次）
+    v.aspect = a;
+    const hh = 1.35;
+    v.camOrtho.top = hh; v.camOrtho.bottom = -hh;
+    v.camOrtho.left = -hh * a; v.camOrtho.right = hh * a;
+    v.camOrtho.updateProjectionMatrix();
+    v.camPersp.aspect = a; v.camPersp.fov = 45;
+    v.camPersp.updateProjectionMatrix();
+  }
+}
+
+/** 倒空间小窗复位到默认机位（3/4 俯视；二维 BZ 时改成近正俯视）——只复位**指定/活动**窗口 */
+export function resetOverlayView(pane) {
+  const p = pane || overlayHostPane || session.active;
+  const v = p && p.bzView;
+  if (!v) return;
+  v.center.set(0, 0, 0);
   // 二维俯视：up 必须用 +Y（视线是 −Z，两者垂直 → lookAt 稳定）；
   // 绝不能用 +Z：up 与视线共线会让画面翻滚/抖动，这就是之前"拖拽不对"的根因。
-  ov.camera.up.copy(ov.planar2D ? new THREE.Vector3(0, 1, 0) : WORLD_UP);
-  ov.camera.position.copy(ov.planar2D
+  v.camera.up.copy(v.planar2D ? new THREE.Vector3(0, 1, 0) : WORLD_UP);
+  v.camera.position.copy(v.planar2D
     ? new THREE.Vector3(0, 0, 1)
     : DEFAULT_DIR).multiplyScalar(3);
-  ov.camOrtho.zoom = 1; ov.camOrtho.updateProjectionMatrix();
-  ov.camPersp.zoom = 1; ov.camPersp.updateProjectionMatrix();
-  state.bzScale = 1;                    // 与缩放控件绑定值同步，避免 refreshBZUI 又把 zoom 设回去
-  ov.planarSpin = 0;                    // 复位时清掉平面内转角
-  if (ov.bz && ov.bz.group) ov.bz.group.rotation.set(0, 0, 0);
-  if (ov.controls) { ov.controls.target.copy(ov.center); ov.controls.update(); }
-  syncOrbitAxis(ov);
+  v.zoom = 1;
+  v.camOrtho.zoom = 1; v.camOrtho.updateProjectionMatrix();
+  v.camPersp.zoom = 1; v.camPersp.updateProjectionMatrix();
+  if (p.disp) p.disp.bzScale = 1;       // 与缩放控件绑定值同步，避免 refreshBZUI 又把 zoom 设回去
+  // 平面内转角也是 per-pane 的：只清这一块窗口自己的 BZ 转角
+  v.spin = 0;
+  if (p.bz && p.bz.group) p.bz.group.rotation.set(0, 0, 0);
+  if (v.controls) { v.controls.target.copy(v.center); v.controls.update(); }
+  syncOrbitAxis(v);
 }
 
 /**
  * 倒空间小窗的「二维 BZ」模式：锁近俯视视角，只允许在平面内转动。
- * 由 refreshBZUI 在 plan.dim 变化时调用；只在模式真的切换时复位机位，别每次刷新都把用户的转动清掉。
+ * 由 refreshBZUI 在 plan.dim 变化时调用；**只作用于活动窗口自己的机位** ——
+ * 别的窗口是二维还是三维与它无关，切窗也不会互相解开/重置。
+ *
+ * ⚠ 标记（p.bzPlanar）**无条件先写**：机位是懒建的，refreshBZUI 往往跑在
+ *   「打开 showBZ → 还没画过一帧」的时刻，此时 bzView 还不存在；若在这里 return，
+ *   这块窗口的平面锁就丢到下次切回来才补上，补的动作会被当成"维度变了"而复位视角。
  */
 export function setOverlayPlanar(is2D) {
-  const ov = session.overlay;
-  if (!ov) return;
-  const v = !!is2D;
-  const changed = !!ov.planar2D !== v;
-  ov.planar2D = v;
-  if (ov.controls) {
-    if (v) applyPlanarConstraint(ov.controls);
+  const p = session.active;
+  if (!p) return;
+  const val = !!is2D;
+  p.bzPlanar = val;
+  const v = p.bzView;
+  if (!v) return;                        // 还没建机位：等 bzViewFor 按 p.bzPlanar 初始化
+  const changed = !!v.planar2D !== val;
+  v.planar2D = val;
+  if (v.controls) {
+    if (val) applyPlanarConstraint(v.controls);
     else {
-      ov.controls.enableRotate = false;   // 三维旋转也交给轨迹球（arcball），见 app/bindings.js
-      ov.controls.enablePan = true;
-      ov.controls.enableZoom = true;
+      v.controls.enableRotate = false;   // 三维旋转也交给轨迹球（arcball），见 app/bindings.js
+      v.controls.enablePan = true;
+      v.controls.enableZoom = true;
     }
   }
-  if (changed) resetOverlayView();
+  if (changed) resetOverlayView(p);      // 只有这一块窗口的维度真的变了才复位
 }
 
-/** 倒空间小窗缩放（正交/透视都用 camera.zoom，连续可调） */
+/** 倒空间小窗缩放（正交/透视都用 camera.zoom，连续可调）——作用于活动窗口自己的机位 */
 export function setOverlayZoom(z) {
-  const ov = session.overlay;
-  if (!ov) return;
-  const v = Math.max(0.2, Math.min(4, Number(z) || 1));
-  ov.camOrtho.zoom = v; ov.camOrtho.updateProjectionMatrix();
-  ov.camPersp.zoom = v; ov.camPersp.updateProjectionMatrix();
+  const v = session.active && session.active.bzView;
+  if (!v) return;
+  const val = Math.max(0.2, Math.min(4, Number(z) || 1));
+  v.zoom = val;
+  v.camOrtho.zoom = val; v.camOrtho.updateProjectionMatrix();
+  v.camPersp.zoom = val; v.camPersp.updateProjectionMatrix();
 }
 
 /** 按给定宿主矩形算倒空间小窗矩形（scene.renderAll 已算好 rects，避免重复 currentRects） */
@@ -169,6 +241,10 @@ export function createPane(o = {}) {
     cell: { cellGroup: null, cellMats: [] },
     sym: { group: null, mats: [], geos: [], textures: [] },   // 点群对称元素（v1.21.3）
     bz: { group: null, mats: [], geos: [], textures: [] },   // v1.13.0 第一布里渊区 / k-path
+    // v1.23.2：这块窗口的倒空间小窗是否锁「二维平面」——标记独立于机位存在，
+    // 因为 refreshBZUI 会在机位还没建出来时先算好它（见 bzViewFor / setOverlayPlanar）
+    bzPlanar: false,
+    bzView: null,          // 倒空间小窗机位（相机/控制器，lazy 建，见 bzViewFor）
     // ---- 渲染外壳 ----
     group, camOrtho: ortho, camPersp: persp,
     camera: state.proj === 'persp' ? persp : ortho,
@@ -235,6 +311,8 @@ export function dropPane(pane) {
   if (pane.controls) { pane.controls.dispose(); pane.controls = null; }
   disposeSymmetry(pane);   // 对称元素的几何/材质/标签纹理，关窗兜底释放（否则 GPU 资源泄漏）
   disposePrimitiveCell(pane);  // 活动窗关闭时 setActive 自清理不会触发，这里兜底
+  disposeBZ(pane);             // 该窗口自己的倒空间几何（v1.23.2 起 BZ 按子窗口存）
+  disposeBzView(pane);         // 该窗口自己的倒空间机位（相机 + 控制器，v1.23.2 起按子窗口）
   S.scene.remove(pane.camOrtho, pane.camPersp);
   S.paneRoot.remove(pane.group);
   session.panes.splice(i, 1);
@@ -275,16 +353,20 @@ export function setSplit(mode) {
 
 /** 当前分屏的矩形划分（CSS px，原点左下）—— 供命中测试与外部查询用 */
 /**
- * 指针是否落在倒空间小窗的矩形内。
- * 供 app/bindings.js 的轨迹球判断「该转哪个相机」—— 小窗与分子视图必须各自独立旋转。
+ * 指针是否落在**某个**倒空间小窗的矩形内（分屏时可能有多个小窗）。
+ * 命中时顺手记下宿主子窗口，供轨迹球/平面拖拽使用。
  * @param {number} clientX
  * @param {number} clientY
  */
 export function isPointInOverlay(clientX, clientY) {
   const canvas = S.renderer && S.renderer.domElement;
-  if (!state.showBZ || !canvas || !session.overlay) return false;
-  const host = currentRects().find(r => r.pane === session.active);
-  return host ? overlayHit(host, canvas.getBoundingClientRect(), clientX, clientY) : false;
+  if (!canvas) return false;
+  const cr = canvas.getBoundingClientRect();
+  for (const r of currentRects()) {
+    if (!paneHasBz(r.pane)) continue;                 // 没开 / 没内容的窗口不参与命中（不占位）
+    if (overlayHit(r, cr, clientX, clientY)) { overlayHostPane = r.pane; return true; }
+  }
+  return false;
 }
 
 export function currentRects() {
@@ -310,20 +392,18 @@ export function bindPanePointer() {
     const rects = currentRects();
     return rectAt(rects, canvas.getBoundingClientRect(), e.clientX, e.clientY);
   };
-  // 倒空间小窗在活动子窗口上层：命中它时只切 controls 焦点，不改活动子窗口
-  const inOverlay = e => {
-    // 小窗关闭时不参与鼠标命中（scene.renderAll 也已完全跳过它）
-    if (!state.showBZ) return false;
-    const host = currentRects().find(r => r.pane === session.active);
-    return host ? overlayHit(host, canvas.getBoundingClientRect(), e.clientX, e.clientY) : false;
-  };
+  // 倒空间小窗盖在它所属子窗口的左上角：命中时只切 controls 焦点，不改活动子窗口。
+  // 分屏时每块可能各有一个小窗，命中测试按"先找到哪块"决定焦点宿主。
+  const inOverlay = e => isPointInOverlay(e.clientX, e.clientY);
 
   // 二维 BZ：OrbitControls 已关掉旋转（它没有 roll 自由度），平面内转动靠拖 BZ group 的 Z 角。
   // ⚠ 不能在 capture 阶段 stopPropagation：中键平移要靠 OrbitControls 自己处理（enablePan=true）。
   //   左键的旋转由下面的 window pointermove 处理 —— 与 OrbitControls 不冲突（它 enableRotate=false）。
   let planarDrag = null;
+  const hostOf = () => overlayHostPane || session.active;
   const overlayCenterClient = () => {
-    const host = currentRects().find(r => r.pane === session.active);
+    const owner = hostOf();
+    const host = currentRects().find(r => r.pane === owner);
     if (!host) return null;
     const o = overlayRect(host), cr = canvas.getBoundingClientRect();
     return { x: cr.left + o.x + o.w / 2, y: cr.top + (cr.height - o.y - o.h / 2) };
@@ -333,11 +413,12 @@ export function bindPanePointer() {
   canvas.addEventListener('pointerdown', e => {
     setOverlayFocused(inOverlay(e));
     if (overlayFocused) {
-      const ov = session.overlay;
+      const hp = hostOf(), hbz = hp && hp.bz;
+      const hv = hp && hp.bzView;
       // 只接管**左键**：中键/右键留给 OrbitControls 平移（右键菜单仍由 bindings 管理）
-      if (e.button === 0 && ov && ov.planar2D && ov.bz && ov.bz.group) {
+      if (e.button === 0 && hv && hv.planar2D && hbz && hbz.group) {
         const ctr = overlayCenterClient();
-        if (ctr) planarDrag = { id: e.pointerId, a0: pointerAngle(e, ctr), z0: ov.planarSpin || 0 };
+        if (ctr) planarDrag = { id: e.pointerId, pane: hp, a0: pointerAngle(e, ctr), z0: hbz.spin || 0 };
       }
       return;                          // 在倒空间窗里拖动 → 只动 BZ，不动主视角
     }
@@ -347,16 +428,17 @@ export function bindPanePointer() {
 
   window.addEventListener('pointermove', e => {
     if (!planarDrag || e.pointerId !== planarDrag.id) return;   // 多指/切窗时只认发起拖拽的那根指针
-    const ov = session.overlay;
-    if (!ov || !ov.bz || !ov.bz.group) { planarDrag = null; return; }
+    // 拖拽期间宿主被关窗/关开关（group 没了）→ 直接作废这次手势
+    const hbz = planarDrag.pane && planarDrag.pane.bz;
+    if (!hbz || !hbz.group) { planarDrag = null; return; }
     const ctr = overlayCenterClient();
     if (!ctr) { planarDrag = null; return; }
     // 绕小窗中心的转盘手势：鼠标转多少度，BZ 就转多少度（与当前角度无关，手感前后一致）
     let da = pointerAngle(e, ctr) - planarDrag.a0;
     while (da > Math.PI) da -= 2 * Math.PI;
     while (da < -Math.PI) da += 2 * Math.PI;
-    ov.planarSpin = planarDrag.z0 + da;
-    ov.bz.group.rotation.z = ov.planarSpin;
+    hbz.spin = planarDrag.z0 + da;      // 2D 转角按子窗口存，各小窗互不影响
+    hbz.group.rotation.z = hbz.spin;
   });
   window.addEventListener('pointerup', e => { if (planarDrag && e.pointerId === planarDrag.id) planarDrag = null; });
   window.addEventListener('pointercancel', e => { if (planarDrag && e.pointerId === planarDrag.id) planarDrag = null; });
@@ -420,3 +502,5 @@ S.mirrorPanes = mirrorPanesFrom;
 S.overlayRectFor = overlayRectForActive;
 S.resetOverlayView = resetOverlayView;
 S.setOverlayFocused = setOverlayFocused;
+S.syncBzFrustums = syncBzFrustums;    // 每帧为各窗口的小窗写投影（camera.js 不能 import 本模块）
+S.bzViewFor = bzViewFor;

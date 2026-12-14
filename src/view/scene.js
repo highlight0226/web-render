@@ -129,6 +129,7 @@ export function initScene(canvas) {
   scene.background = null;   // 注意：设为 Color 会在渲染时强制 clear，冲掉背景 quad；底色改走 setClearColor
   S.scene = scene;
   scene.add(S.paneRoot);
+  S.paneRoot.name = 'pane-root';   // 子窗口 group 与各窗口的 BZ 组都挂在这里（BZ 组平时恒隐藏）
 
   // 背景用独立的「全屏 quad 场景」：纯色/渐变/图片都能带进最终 PNG
   S.bgScene = new THREE.Scene();
@@ -267,6 +268,9 @@ export function renderAll(opts = {}) {
 
   renderer.setScissorTest(true);
 
+  // BZ 组挂在 paneRoot 下、平时恒隐藏：主画面/背景图片那几遍绝不能看见它。
+  for (const p of session.panes) if (p.bz && p.bz.group) p.bz.group.visible = false;
+
   for (const r of rects) {
     renderer.setViewport(r.x, r.y, r.w, r.h);
     renderer.setScissor(r.x, r.y, r.w, r.h);
@@ -283,25 +287,29 @@ export function renderAll(opts = {}) {
     renderer.render(S.scene, r.pane.camera);
   }
 
-  // ---- 倒空间浮动小窗：叠加在活动子窗口左上角（独立相机/控制器/group）----
-  // 必须是**最后一次**渲染：它要盖在主画面上层，且有独立的 scissor + 清屏。
-  const ov = session.overlay;
-  // ⚠ showBZ=false 时**完全跳过**小窗渲染：不清屏、不占左上角区域，避免遮挡主画面
-  if (ov && state.showBZ && session.active && !opts.hideGizmo && !transparent) {
-    const host = rects.find(x => x.pane === session.active);
-    if (host) {
-      const o = (S.overlayRectFor && S.overlayRectFor(host)) || null;
-      if (o) {
-        for (const q of session.panes) q.group.visible = false;
-        if (ov.group) ov.group.visible = true;
+  // ---- 倒空间小窗：**每个开了开关且确有 BZ 内容的子窗口**各画一份在自己左上角 ----
+  // ⚠ 判据是「这一块自己的 disp.showBZ + 自己的 p.bz.group」：
+  //   · 只开了开关、没内容（空窗 / 无晶胞 / 还没规划）→ 不画，绝不留空白占位方块；
+  //   · 分屏时几块都开着 → 各画各的（内容/机位都按子窗口存，互不覆盖、互不联动）。
+  if (session.active && !opts.hideGizmo && !transparent) {
+    const hosts = rects.filter(r => r.pane && r.pane.disp && r.pane.disp.showBZ && r.pane.bz && r.pane.bz.group);
+    if (hosts.length) {
+      // 各窗口小窗的投影先按自己的矩形写好（顺带为要画的窗口建机位）
+      if (S.syncBzFrustums) S.syncBzFrustums(rects);
+      for (const q of session.panes) q.group.visible = false;
+      for (const r of hosts) {
+        const v = r.pane.bzView;
+        const o = (S.overlayRectFor && S.overlayRectFor(r)) || null;
+        if (!o || !v) continue;
+        for (const q of session.panes) if (q.bz && q.bz.group) q.bz.group.visible = (q === r.pane);
         renderer.setViewport(o.x, o.y, o.w, o.h);
         renderer.setScissor(o.x, o.y, o.w, o.h);
         renderer.clear(true, true, false);            // 小窗自己的底色，盖住底下主画面
         if (S.bgFitFor) S.bgFitFor(o.w / Math.max(1, o.h));
         renderer.render(S.bgScene, S.bgCam);
-        if (S.lightForCamera) S.lightForCamera(ov.camera);
-        renderer.render(S.scene, ov.camera);
-        ov.group.visible = false;
+        if (S.lightForCamera) S.lightForCamera(v.camera);
+        renderer.render(S.scene, v.camera);
+        if (r.pane.bz.group) r.pane.bz.group.visible = false;
       }
     }
   }
@@ -311,6 +319,8 @@ export function renderAll(opts = {}) {
   // ⚠ 必须恢复成全部可见：frameCamera 用的是 group.traverseVisible，
   //   留着上一帧的「只有某一块可见」会让取景算不到任何对象（表现为 Fit 失效）。
   for (const p of session.panes) p.group.visible = true;
+  // BZ 组恒隐藏：出图/取景都不该把它算进去（它的量纲本来就不是实空间）
+  for (const p of session.panes) if (p.bz && p.bz.group) p.bz.group.visible = false;
 
   // ---- 坐标轴导航器：只画在**活动子窗口**的左下角（出图时不画，那是操作提示物）----
   if (state.showAxes && !opts.hideGizmo && session.active) {
@@ -336,7 +346,8 @@ export function renderPaneFull(pane, opts = {}) {
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, sz.x, sz.y);
   for (const q of session.panes) q.group.visible = (q === p);
-  if (session.overlay) session.overlay.group.visible = false;   // 倒空间小窗不进单窗出图
+  // 倒空间小窗（各窗自己的 BZ 组/机位）不进单窗出图
+  for (const q of session.panes) if (q.bz && q.bz.group) q.bz.group.visible = false;
   renderer.setClearColor(transparent ? 0x000000 : S.bgClear, transparent ? 0 : 1);
   renderer.clear(true, true, false);
   if (!transparent) {
@@ -369,10 +380,11 @@ export function startAnimation() {
     if (act && syncOn() && S.mirrorPanes) S.mirrorPanes(act);
     // 3) 其余子窗口各自 update（没有输入时是空转，只为把阻尼残量收干净）
     for (const p of session.panes) if (p !== act && p.controls) p.controls.update();
-    // 4) 倒空间小窗的阻尼单独收尾（不参与联动）
-    // 小窗没显示（无 BZ）时控制器不需要收敛阻尼，跳过省一次矩阵更新
-    if (session.overlay && session.overlay.controls && session.overlay.bz && session.overlay.bz.group)
-      session.overlay.controls.update();
+    // 4) 倒空间小窗的阻尼单独收尾（不参与联动）：只 update 真有内容的那些窗口自己的机位
+    for (const p of session.panes) {
+      const v = p.bzView;
+      if (v && v.controls && p.disp && p.disp.showBZ && p.bz && p.bz.group) v.controls.update();
+    }
     renderAll();
   };
   requestAnimationFrame(tick);

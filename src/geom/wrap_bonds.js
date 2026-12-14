@@ -13,21 +13,27 @@ import { axisMatrix, inv3 } from './linalg.js';
  * 把线段 (p0,p1) 夹到单位盒 [0,1]³（Liang–Barsky），返回裁剪后的两端分数坐标；无交返回 null。
  */
 export function clipToUnitBox(p0, p1) {
+  // 边界噪声：晶胞向量带 1e-16 量级非对角项时，落在盒壁上的原子会算成 -2e-17，
+  // 若按“已在盒外”处理，Liang–Barsky 会得到 t1 < 0 → 返回 null，调用方只能画未平移的
+  // 穿盒长键（oC2_COD1000280 实测）。这里把 |δ| < 1e-9 的端点夹回 [0,1]。
+  const EPS = 1e-9;
+  const snap = (v) => v < 0 ? (v > -EPS ? 0 : v) : (v > 1 ? (v < 1 + EPS ? 1 : v) : v);
+  const q0 = p0.map(snap), q1 = p1.map(snap);
   let t0 = 0, t1 = 1;
   for (let k = 0; k < 3; k++) {
-    const d = p1[k] - p0[k];
-    if (Math.abs(d) < 1e-12) { if (p0[k] < -1e-9 || p0[k] > 1 + 1e-9) return null; continue; }
+    const d = q1[k] - q0[k];
+    if (Math.abs(d) < 1e-12) { if (q0[k] < -EPS || q0[k] > 1 + EPS) return null; continue; }
     let ta, tb;
-    if (d > 0) { ta = (0 - p0[k]) / d; tb = (1 - p0[k]) / d; }
-    else { ta = (1 - p0[k]) / d; tb = (0 - p0[k]) / d; }
+    if (d > 0) { ta = (0 - q0[k]) / d; tb = (1 - q0[k]) / d; }
+    else { ta = (1 - q0[k]) / d; tb = (0 - q0[k]) / d; }
     if (ta > tb) { const t = ta; ta = tb; tb = t; }
     if (ta > t0) t0 = ta;
     if (tb < t1) t1 = tb;
     if (t0 > t1) return null;
   }
   const lerp = (a, b, t) => a + (b - a) * t;
-  return [[lerp(p0[0], p1[0], t0), lerp(p0[1], p1[1], t0), lerp(p0[2], p1[2], t0)],
-          [lerp(p0[0], p1[0], t1), lerp(p0[1], p1[1], t1), lerp(p0[2], p1[2], t1)]];
+  return [[lerp(q0[0], q1[0], t0), lerp(q0[1], q1[1], t0), lerp(q0[2], q1[2], t0)],
+          [lerp(q0[0], q1[0], t1), lerp(q0[1], q1[1], t1), lerp(q0[2], q1[2], t1)]];
 }
 
 /**

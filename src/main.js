@@ -30,7 +30,7 @@ import { buildExportUI } from './ui/export_ui.js';
 import { setCustomParams, saveCustomParams, resetCustomDraft, setCustomVisible, beginCustomEdit } from './ui/custom_look_ui.js';
 import { showMenu } from './app/menu.js';
 import { S, initScene, startAnimation } from './view/scene.js';
-import { createPane, setActive, dropPane, setSplit, bindPanePointer, currentRects, ensureOverlayPane } from './view/panes.js';
+import { createPane, setActive, dropPane, setSplit, bindPanePointer, currentRects, bzHosts } from './view/panes.js';
 import { initEnvironment, applyBackground, onResize } from './view/environment.js';
 import { updateFrustumAll, setProjection, setViewAxis, orbitBy, setViewPreset, frameCamera } from './view/camera.js';
 import { buildMolecule, updateAtomLook, updateAtomColor } from './view/molecule.js';
@@ -75,7 +75,6 @@ function boot() {
   initScene(canvas);        // 渲染器 + 场景 + 背景 quad + 坐标轴导航器（不含相机）
   initEnvironment();        // 灯光 + 环境反射（依赖 S.scene）
   createPane();             // 第一块（空）子窗口：保证任何时候都有一个活动窗口
-  ensureOverlayPane();      // 倒空间浮动小窗（不进 panes 列表，默认隐藏，开 BZ 时叠加显示）
   buildGUI();
   buildTabs();              // 顶部标签栏 + 分屏按钮
 
@@ -243,7 +242,7 @@ window.__viewer = {
   panes: {
     list: () => session.panes, active: () => session.active,
     create: createPane, setActive, drop: dropPane, close: closePane, setSplit,
-    rects: currentRects,
+    rects: currentRects, bzHosts,
   },
   // ★ 扩展点（第二阶段功能从这里挂进来）
   registerFormat, listFormats,

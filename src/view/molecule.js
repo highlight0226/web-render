@@ -560,15 +560,7 @@ function addAtomsTo(col, atoms, bonds, style, opts) {
 
     // 手动给无盒 XYZ 指定晶胞后，跨胞键的另一端可能写在相邻镜像里（坐标未折叠）。
     // 有 shift 时把 j 端平移到 i 端所在胞，并补一个 ghost 球，否则键会画成穿盒长棍。
-    if (!truncate && raw.shift && opts.C && !raw.ghostDrawn) {
-      const sh = raw.shift, d = [0, 1, 2].map(k =>
-        sh[0]*opts.C[0][k] + sh[1]*opts.C[1][k] + sh[2]*opts.C[2][k]);
-      const bj = { Z: aj.Z, xyz: [aj.xyz[0]+d[0], aj.xyz[1]+d[1], aj.xyz[2]+d[2]] };
-      // ghost 球用 j 端自己的渲染规格（此前用全局 mode 判半径，ONIOM 分层下会算错）
-      if (!style.noAtomBall[raw.j]) pushMatrix(col.spheres, bj.Z, sphereMatrix(bj.xyz, style.ballR[raw.j]));
-      addBondTo(col, ai, bj, bd, r, sp, perp, sides, bondLayout, capTarget, aromSep);
-      continue;
-    }
+    let drawAsGhost = !truncate && !!(raw.shift && opts.C && !raw.ghostDrawn);
     if (truncate) {
       const stubs = bondCrossStubs(ai.xyz, aj.xyz, opts.C, opts.origin);
       if (stubs) {   // 跨周期键：从每个原子沿真实键方向画到晶胞壁，不再穿盒相连
@@ -576,6 +568,18 @@ function addAtomsTo(col, atoms, bonds, style, opts) {
         addStub(col, stubs[1][0], stubs[1][1], aj.Z, bd, r, sp, perp, sides, bondLayout, capTarget, aromSep);
         continue;
       }
+      // 截断退化（端点恰在盒壁、浮点误差等）时不能按普通键画未平移的整根：
+      // 那会变成横穿同一晶胞的长棍。只要知道 shift，就退回周期镜像。
+      drawAsGhost = !!(raw.shift && opts.C && !raw.ghostDrawn);
+    }
+    if (drawAsGhost) {
+      const sh = raw.shift, d = [0, 1, 2].map(k =>
+        sh[0]*opts.C[0][k] + sh[1]*opts.C[1][k] + sh[2]*opts.C[2][k]);
+      const bj = { Z: aj.Z, xyz: [aj.xyz[0]+d[0], aj.xyz[1]+d[1], aj.xyz[2]+d[2]] };
+      // ghost 球用 j 端自己的渲染规格（此前用全局 mode 判半径，ONIOM 分层下会算错）
+      if (!style.noAtomBall[raw.j]) pushMatrix(col.spheres, bj.Z, sphereMatrix(bj.xyz, style.ballR[raw.j]));
+      addBondTo(col, ai, bj, bd, r, sp, perp, sides, bondLayout, capTarget, aromSep);
+      continue;
     }
     addBondTo(col, ai, aj, bd, r, sp, perp, sides, bondLayout, capTarget, aromSep);
   }

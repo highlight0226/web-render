@@ -14,7 +14,7 @@ import { state } from '../app/state.js';
 import { status } from '../app/status.js';
 import { hooks } from '../app/hooks.js';
 import { S, makeControlsFor, WORLD_UP, syncOrbitAxis } from './scene.js';
-import { session, rectsOf, overlayRect } from '../app/session.js';
+import { session, rectsOf } from '../app/session.js';
 
 /** 默认视角方向（相机相对旋转中心）：偏 +X、略偏 −Y、略高 → X 朝屏幕外，Y 向右，Z 向上 */
 const DEFAULT_DIR = new THREE.Vector3(1, -0.55, 0.45).normalize();
@@ -140,21 +140,8 @@ export function updateFrustumAll() {
 export function refitAll() {
   const rects = syncAspects();
   updateFrustumAll();
-  // 倒空间浮动窗：用自己小窗的宽高比；半高固定（BZ 已归一到半径≈1），与实空间取景无关
-  const ov = session.overlay;
-  if (ov && ov.camOrtho && ov.camPersp) {
-    const rect = rects.find(r => r.pane === session.active);
-    if (rect) {
-      const r2 = overlayRect(rect);
-      if (r2) ov.aspect = r2.w / Math.max(1, r2.h);
-    }
-    const a = ov.aspect > 0 ? ov.aspect : 1;
-    const hh = 1.35;                       // 容纳归一半径 1 的 BZ + 高对称点标签
-    ov.camOrtho.top = hh; ov.camOrtho.bottom = -hh;
-    ov.camOrtho.left = -hh * a; ov.camOrtho.right = hh * a;
-    ov.camOrtho.updateProjectionMatrix();
-    ov.camPersp.aspect = a; ov.camPersp.fov = 45; ov.camPersp.updateProjectionMatrix();
-  }
+  // 倒空间小窗的投影**按各自子窗口**写：由 panes.js 注入的 syncBzFrustums 负责
+  // （scene.renderAll 每帧调用；这里不碰别人的机位，切窗/分屏都不会重置视角）
   return rects;
 }
 
@@ -230,30 +217,32 @@ export function setProjection(mode) {
     makeControlsFor(p);
     updateFrustumFor(p);
   }
-  // 倒空间小窗也跟着切投影（它的 controls 焦点状态保持不变）
-  const ov = session.overlay;
-  if (ov) {
+  // 倒空间小窗也跟着切投影：**逐窗口**重建各自的 controls（各窗缩放/朝向互不影响）。
+  // 只处理已经存在机位的窗口，没开过小窗的不建。
+  for (const p of session.panes) {
+    const v = p.bzView;
+    if (!v) continue;
     // 快照旧机位（不能用引用：persp→ortho 时 oldCam===camPersp，交叉拷贝会改成拷自己）
-    const oldCam = ov.camera;
+    const oldCam = v.camera;
     const oldPos = oldCam.position.clone();
     const oldUp = oldCam.up.clone();
-    const oldTarget = ov.controls ? ov.controls.target.clone() : ov.center.clone();
-    ov.camera = (mode === 'persp') ? ov.camPersp : ov.camOrtho;
-    ov.camera.position.copy(oldPos);
-    makeControlsFor(ov);   // 重建 controls（会重置 up/target 并按 lookAt 重算四元数）
-    // 三维：恢复平移目标与翻滚过的 up，再显式 update 让 lookAt 按最终姿态重算（oldQuat 会被 lookAt 覆盖，无需拷贝）
-    if (!ov.planar2D) {
-      if (ov.controls) ov.controls.target.copy(oldTarget);
-      ov.camera.up.copy(oldUp);
-      syncOrbitAxis(ov);
-      if (ov.controls) ov.controls.update();
+    const oldTarget = v.controls ? v.controls.target.clone() : v.center.clone();
+    const wasEnabled = !!(v.controls && v.controls.enabled);
+    v.camera = (mode === 'persp') ? v.camPersp : v.camOrtho;
+    v.camera.position.copy(oldPos);
+    makeControlsFor(v);    // 重建 controls（会重置 up/target 并按 lookAt 重算四元数）
+    // 三维：恢复平移目标与翻滚过的 up，再显式 update 让 lookAt 按最终姿态重算
+    if (!v.planar2D) {
+      if (v.controls) v.controls.target.copy(oldTarget);
+      v.camera.up.copy(oldUp);
+      syncOrbitAxis(v);
+      if (v.controls) v.controls.update();
     }
     // makeControlsFor 会把 camera.up 重置成 WORLD_UP(+Z)；二维俯视需要 +Y，否则视线与 up 共线、
-    // lookAt 退化、拖拽乱翻。重建后按模式复位机位，并由焦点管理器统一同步 enabled。
-    // 通过 S 注入调用（camera ⇄ panes 不能互相 import，和 S.refitAll 同样的解耦方式）
-    if (ov.planar2D && S.resetOverlayView) S.resetOverlayView();
-    else syncOrbitAxis(ov);
-    if (S.setOverlayFocused) S.setOverlayFocused(false);   // 重建后清焦点，不绕过 overlayFocused 状态
+    // lookAt 退化、拖拽乱翻。只复位**这一块**窗口自己的机位（别动别的窗口的视角）。
+    if (v.planar2D && S.resetOverlayView) S.resetOverlayView(p);
+    else syncOrbitAxis(v);
+    if (v.controls) v.controls.enabled = wasEnabled;   // 焦点状态保持（重建后默认是 false）
   }
   frameCamera();
   status(`投影：${mode === 'persp' ? '透视 (fov ' + state.fov + '°)' : '正交'}`);

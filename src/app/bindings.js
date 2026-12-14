@@ -10,7 +10,7 @@ import { status } from './status.js';
 import { hitTest, setHover } from '../view/gizmo.js';
 import { orbitBy, setViewAxis } from '../view/camera.js';
 import { rotateByDrag } from '../view/arcball.js';
-import { isPointInOverlay } from '../view/panes.js';
+import { isPointInOverlay, overlayHost } from '../view/panes.js';
 import { session } from './session.js';
 
 let heldKey = null;
@@ -164,14 +164,15 @@ export function bindGizmoNav() {
       // 空白处左键拖动 → 轨迹球（PyMOL 的 virtual trackball）。
       // 按**指针所在区域**选相机：倒空间小窗内转小窗、其余转当前分子视图 —— 两者必须独立，
       // 否则在小窗里拖会把分子一起转了。
-      const ov = session.overlay;
       let cam = null, tgt = null, who = null;
       if (isPointInOverlay(e.clientX, e.clientY)) {
+        // 小窗机位按子窗口独立：用**指针命中的那一块**自己的相机（各转各的，互不联动）
+        const v = overlayHost() && overlayHost().bzView;
         // 二维 BZ 锁死俯视（平面内转动由 panes.js 的 planarDrag 负责）→ 不接管
-        if (!ov || !ov.camera || ov.planar2D) return;
-        cam = ov.camera;
-        tgt = ov.center || (ov.controls && ov.controls.target);
-        who = ov;
+        if (!v || !v.camera || v.planar2D) return;
+        cam = v.camera;
+        tgt = v.center || (v.controls && v.controls.target);
+        who = v;
       } else {
         const pane = session.active;
         if (!pane || !pane.camera) return;
